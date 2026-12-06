@@ -1,0 +1,1071 @@
+// AI 助理（v0.10.74）：对标 Obsidian Claudian 的库内 agent。
+//  - 工具集：list_files / search_text / read_file（只读）+ write_file / run_python（变更，需放行）
+//            + web_search / fetch_url（联网，Google CSE + 网页正文提取）
+//  - LLM 走 OpenAI 兼容 /chat/completions 的工具调用循环（SSE 流式，token 事件转发前端）；
+//  - 人工放行：变更类工具默认挂起，前端弹卡片征求用户同意；YOLO 模式全放行。
+//  - 状态（messages + pending）序列化为 JSON 字符串随命令往返，后端无会话残留。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+const MAX_ROUNDS: usize = 15;
+const PY_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Serialize, Clone)]
+pub struct AgentPendingAction {
+    pub id: usize,
+    pub tool: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Serialize)]
+pub struct AgentResponse {
+    pub kind: String, // final | approval | error
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Vec<AgentPendingAction>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AgentApproval {
+    pub id: usize,
+    pub approve: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct AgentState {
+    messages: Vec<Value>,
+    /// 待放行的变更类工具调用：{"idx":..,"call_id":..,"tool":..,"args":..}
+    #[serde(default)]
+    pending: Vec<Value>,
+}
+
+struct ToolCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+fn emit_status(app: &AppHandle, label: &str) {
+    let _ = app.emit("rh-agent-status", label);
+}
+
+fn emit_token(app: &AppHandle, delta: &str) {
+    let _ = app.emit("rh-agent-token", delta);
+}
+
+/// 推理型模型的思考过程走独立通道：前端默认折叠，不污染回答流
+fn emit_reasoning(app: &AppHandle, delta: &str) {
+    let _ = app.emit("rh-agent-reasoning", delta);
+}
+
+/// 构造带 tool_calls 的 assistant 消息（v0.10.75 修复：此前漏了这条消息，
+/// role=tool 无前置 tool_calls，DeepSeek 直接 400——首次提问即报错的主因）
+fn assistant_tool_message(content: &str, tool_calls: &[ToolCall]) -> Value {
+    json!({
+        "role": "assistant",
+        "content": if content.trim().is_empty() { Value::Null } else { Value::String(content.to_string()) },
+        "tool_calls": tool_calls.iter().map(|tc| json!({
+            "id": tc.id,
+            "type": "function",
+            "function": { "name": tc.name, "arguments": tc.args },
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(name, "write_file" | "run_python")
+}
+
+/// 变更类工具的放行卡片标题与详情预览
+fn describe_pending(pending: &[Value]) -> Vec<AgentPendingAction> {
+    pending
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let tool = p["tool"].as_str().unwrap_or("").to_string();
+            let args: Value = serde_json::from_str(p["args"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
+            let (title, detail) = match tool.as_str() {
+                "write_file" => {
+                    let path = args["path"].as_str().unwrap_or("?");
+                    let mode = args["mode"].as_str().unwrap_or("overwrite");
+                    let content = args["content"].as_str().unwrap_or("");
+                    let mode_cn = if mode == "append" { "追加" } else { "覆盖" };
+                    (
+                        format!("写文件 {path}（{mode_cn}）"),
+                        preview_str(content, 1200),
+                    )
+                }
+                "run_python" => {
+                    let code = args["code"].as_str().unwrap_or("");
+                    ("运行 Python 脚本".to_string(), preview_str(code, 1500))
+                }
+                _ => (format!("执行 {tool}"), args.to_string().chars().take(600).collect()),
+            };
+            AgentPendingAction { id: p["idx"].as_u64().unwrap_or(i as u64) as usize, tool, title, detail }
+        })
+        .collect()
+}
+
+fn preview_str(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push_str("\n…（内容过长，已截断预览）");
+    }
+    out
+}
+
+fn push_tool_result(st: &mut AgentState, call_id: &str, name: &str, result: Result<String, String>) {
+    let content = match result {
+        Ok(t) => t,
+        Err(e) => format!("错误：{e}"),
+    };
+    st.messages.push(json!({
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": name,
+        "content": content,
+    }));
+}
+
+// ---------- 主入口 ----------
+
+#[tauri::command]
+pub async fn agent_chat(
+    app: AppHandle,
+    root: String,
+    base_url: String,
+    api_key: String,
+    model: String,
+    cse_key: String,
+    cse_cx: String,
+    state: Option<String>,
+    message: Option<String>,
+    approvals: Option<Vec<AgentApproval>>,
+    mode: String,
+) -> Result<AgentResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_work(
+            &app, &root, &base_url, &api_key, &model, &cse_key, &cse_cx, state, message, approvals, &mode,
+        )
+    })
+    .await
+    .map_err(|e| format!("AI 助理任务异常：{e}"))?
+}
+
+fn agent_work(
+    app: &AppHandle,
+    root: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    cse_key: &str,
+    cse_cx: &str,
+    state: Option<String>,
+    message: Option<String>,
+    approvals: Option<Vec<AgentApproval>>,
+    mode: &str,
+) -> Result<AgentResponse, String> {
+    if base_url.trim().is_empty() || api_key.trim().is_empty() || model.trim().is_empty() {
+        return Err("请先在 设置 → 通用 填写 LLM Base URL / API Key / 模型（OpenAI 兼容端点）。".to_string());
+    }
+    let mut st: AgentState = match &state {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(s)
+            .map_err(|e| format!("对话状态损坏（{e}），请清空对话重试。"))?,
+        _ => AgentState {
+            messages: vec![json!({"role": "system", "content": system_prompt()})],
+            pending: vec![],
+        },
+    };
+
+    if let Some(msg) = message {
+        let text = msg.trim().to_string();
+        if text.is_empty() {
+            return Err("消息为空。".to_string());
+        }
+        st.messages.push(json!({"role": "user", "content": text}));
+    }
+
+    // 放行/拒绝续跑：先兑现上一批挂起的变更操作
+    if let Some(apprs) = approvals {
+        let pending = std::mem::take(&mut st.pending);
+        if pending.is_empty() {
+            return Err("没有待放行的操作（状态可能已被处理过）。".to_string());
+        }
+        for p in &pending {
+            let idx = p["idx"].as_u64().unwrap_or(usize::MAX as u64) as usize;
+            let call_id = p["call_id"].as_str().unwrap_or("").to_string();
+            let tool = p["tool"].as_str().unwrap_or("").to_string();
+            let args = p["args"].as_str().unwrap_or("{}").to_string();
+            let ap = apprs.iter().find(|a| a.id == idx);
+            match ap {
+                Some(a) if a.approve => {
+                    emit_status(app, &format!("已放行：{tool}"));
+                    let result = execute_tool(root, cse_key, cse_cx, &tool, &args);
+                    push_tool_result(&mut st, &call_id, &tool, result);
+                }
+                _ => {
+                    let note = ap
+                        .and_then(|a| a.note.as_deref())
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(|n| format!("（用户说明：{n}）"))
+                        .unwrap_or_default();
+                    push_tool_result(
+                        &mut st,
+                        &call_id,
+                        &tool,
+                        Ok(format!(
+                            "用户拒绝了此操作{note}。请调整方案：改用其他路径、先把内容输出到对话由用户自行保存，或向用户解释为什么需要这一步。"
+                        )),
+                    );
+                }
+            }
+        }
+    }
+
+    for _round in 0..MAX_ROUNDS {
+        emit_status(app, "正在思考…");
+        let (content, tool_calls) = llm_chat_stream(app, base_url, api_key, model, &st.messages)?;
+        if tool_calls.is_empty() {
+            let answer = content.trim().to_string();
+            if answer.is_empty() {
+                return Err("模型返回了空回答，请重试或换个问法。".to_string());
+            }
+            return Ok(AgentResponse {
+                kind: "final".to_string(),
+                state: serde_json::to_string(&st).unwrap_or_default(),
+                answer: Some(answer),
+                pending: None,
+                message: None,
+            });
+        }
+        // 关键：assistant 消息必须带 tool_calls 数组，否则下一轮 messages 里
+        // role=tool 的消息没有对应的 tool_calls 前缀，DeepSeek/OpenAI 一律 400
+        // （"Messages with role 'tool' must be a response to a preceding message with 'tool_calls'"）
+        st.messages.push(assistant_tool_message(&content, &tool_calls));
+        // 先执行只读工具；变更类工具按放行档位挂起：
+        //   strict 严格——写文件/跑 Python 都逐项确认（默认）
+        //   lenient 宽松——写文件自动放行（git 快照可回滚），跑 Python 仍需确认
+        //   yolo ——全部自动执行，不再询问
+        let needs_approval = |name: &str| match mode {
+            "yolo" => false,
+            "lenient" => name == "run_python",
+            _ => is_mutating_tool(name),
+        };
+        let mut stash: Vec<Value> = vec![];
+        for (i, tc) in tool_calls.iter().enumerate() {
+            if is_mutating_tool(&tc.name) && needs_approval(&tc.name) {
+                stash.push(json!({
+                    "idx": i,
+                    "call_id": tc.id,
+                    "tool": tc.name,
+                    "args": tc.args,
+                }));
+                continue;
+            }
+            emit_status(app, &format!("执行工具 {} …", tc.name));
+            let result = execute_tool(root, cse_key, cse_cx, &tc.name, &tc.args);
+            push_tool_result(&mut st, &tc.id, &tc.name, result);
+        }
+        if !stash.is_empty() {
+            st.pending = stash;
+            emit_status(app, "等待放行");
+            return Ok(AgentResponse {
+                kind: "approval".to_string(),
+                state: serde_json::to_string(&st).unwrap_or_default(),
+                answer: None,
+                pending: Some(describe_pending(&st.pending)),
+                message: None,
+            });
+        }
+    }
+    Err("工具调用轮数达到上限（15 轮），已停止。建议把任务拆小后再问。".to_string())
+}
+
+fn system_prompt() -> String {
+    "你是 ResearchFusion（本地数学科研工作台）内置的 AI 助理，工作目录是用户的项目根目录，\
+     里面是他的科研资料：Markdown 文献、手写笔记、BibTeX、Python 计算脚本等。\n\n\
+     可用工具：\n\
+     - list_files：列出项目文件（pattern 可过滤文件名，不区分大小写）\n\
+     - search_text：库内全文检索（Markdown/Bib/TeX，返回命中文件与上下文片段）\n\
+     - read_file：读文件全文或指定行段（offset/limit，1 起始行号）\n\
+     - write_file：写文件（覆盖或追加，路径相对项目根目录）\n\
+     - run_python：在项目根目录运行 Python 3 脚本（≤120 秒，适合批量统计/批量改名/格式整理）\n\
+     - web_search：联网搜索（Google，返回标题/链接/摘要）\n\
+     - fetch_url：抓取网页正文（去掉 HTML 标签）\n\n\
+     工作准则：\n\
+     1. 回答库内问题时先用 list_files/search_text 找依据，再 read_file 细读；引用库内内容注明相对路径。\n\
+     2. 批量任务优先写 Python 脚本交给 run_python；文件小改才用 write_file。\n\
+     3. write_file 和 run_python 会触发用户放行：动手前先用一两句话说明计划。\n\
+     4. 联网问题用 web_search，需要细节再 fetch_url；回答附来源链接。\n\
+     5. 归纳/总结用结构化中文，公式用 $...$ / $$...$$。\n\
+     6. 直接给结论，不要复述用户的问题。"
+        .to_string()
+}
+
+// ---------- LLM 流式调用（SSE） ----------
+
+fn tools_schema() -> Value {
+    json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "description": "列出项目内文件（不含隐藏文件与图片资源目录）。pattern 按文件名过滤（不区分大小写，可空）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "pattern": { "type": "string", "description": "文件名包含的子串，可省略" } },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_text",
+                "description": "在项目的 Markdown/Bib/TeX 文件里全文检索关键字，返回命中文件与上下文片段。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "query": { "type": "string", "description": "要检索的字串（不区分大小写）" } },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "读取项目内文件内容，返回带行号的文本；支持 offset/limit 分段读大文件。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "项目相对路径" },
+                        "offset": { "type": "integer", "description": "起始行号（1 起始，可省略）" },
+                        "limit": { "type": "integer", "description": "最多读多少行（默认 400，上限 1500，可省略）" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "写入项目内文件：mode=overwrite 覆盖（默认），mode=append 追加。父目录不存在会自动创建。【需要用户放行】",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "项目相对路径" },
+                        "content": { "type": "string", "description": "文件内容" },
+                        "mode": { "type": "string", "enum": ["overwrite", "append"], "description": "overwrite=覆盖（默认）/ append=追加" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_python",
+                "description": "在项目根目录运行 Python 3 代码（≤120 秒），返回 stdout/stderr。适合批量统计、批量改名、格式整理等。【需要用户放行】",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "code": { "type": "string", "description": "完整 Python 脚本" } },
+                    "required": ["code"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "联网搜索（Google），返回前 10 条标题/链接/摘要。需要在设置里配置 Google CSE Key/CX。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "query": { "type": "string", "description": "搜索词" } },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "抓取网页正文（去除 HTML 标签，截取前约 3 万字符）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "url": { "type": "string", "description": "http(s) 链接" } },
+                    "required": ["url"]
+                }
+            }
+        }
+    ])
+}
+
+struct PartialCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+/// 流式 /chat/completions：返回 (content, tool_calls)。
+/// content 增量经 rh-agent-token 事件转发前端做逐字渲染；tool_calls 增量在流内组装。
+fn llm_chat_stream(
+    app: &AppHandle,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Value],
+) -> Result<(String, Vec<ToolCall>), String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let url = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", api_key.trim()))
+        .json(&serde_json::json!({
+            "model": model,
+            "temperature": 0.3,
+            "max_tokens": 16384,
+            "stream": true,
+            "messages": messages,
+            "tools": tools_schema(),
+            "tool_choice": "auto",
+        }))
+        .send()
+        .map_err(|e| format!("LLM 请求失败：{e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().unwrap_or_default();
+        let tail: String = body.chars().take(400).collect();
+        return Err(format!("LLM HTTP {status}：{tail}"));
+    }
+
+    let mut content = String::new();
+    let mut calls: std::collections::BTreeMap<usize, PartialCall> = std::collections::BTreeMap::new();
+    let reader = BufReader::new(resp);
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("读取 LLM 流失败：{e}"))?;
+        let line = line.trim();
+        if !line.starts_with("data:") {
+            continue;
+        }
+        let payload = line[5..].trim();
+        if payload == "[DONE]" {
+            break;
+        }
+        let ev: Value = match serde_json::from_str(payload) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if let Some(err) = ev.pointer("/error/message").and_then(|m| m.as_str()) {
+            return Err(format!("LLM 流式错误：{err}"));
+        }
+        let delta = &ev["choices"][0]["delta"];
+        // 推理型模型（DeepSeek-R1 等）：思考过程走独立事件，前端默认折叠；最终答案只取 content
+        if let Some(d) = delta.get("reasoning_content") {
+            let text = delta_text(d);
+            if !text.is_empty() {
+                emit_reasoning(app, &text);
+            }
+        }
+        if let Some(d) = delta.get("content") {
+            let text = delta_text(d);
+            if !text.is_empty() {
+                content.push_str(&text);
+                emit_token(app, &text);
+            }
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in tcs {
+                let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                let entry = calls.entry(idx).or_insert(PartialCall {
+                    id: String::new(),
+                    name: String::new(),
+                    args: String::new(),
+                });
+                if let Some(id) = tc["id"].as_str() {
+                    if !id.is_empty() {
+                        entry.id = id.to_string();
+                    }
+                }
+                if let Some(name) = tc.pointer("/function/name").and_then(|n| n.as_str()) {
+                    if !name.is_empty() {
+                        entry.name = name.to_string();
+                    }
+                }
+                if let Some(args) = tc.pointer("/function/arguments").and_then(|a| a.as_str()) {
+                    entry.args.push_str(args);
+                }
+            }
+        }
+    }
+    let tool_calls = calls
+        .into_iter()
+        .filter(|(_, c)| !c.name.is_empty())
+        .map(|(_, c)| ToolCall { id: c.id, name: c.name, args: c.args })
+        .collect();
+    Ok((content, tool_calls))
+}
+
+fn delta_text(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        s.to_string()
+    } else if let Some(parts) = v.as_array() {
+        parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("")
+    } else {
+        String::new()
+    }
+}
+
+// ---------- 工具实现 ----------
+
+fn execute_tool(root: &str, cse_key: &str, cse_cx: &str, name: &str, args_json: &str) -> Result<String, String> {
+    let args: Value = serde_json::from_str(args_json).unwrap_or(json!({}));
+    let arg_str = |k: &str| args[k].as_str().map(str::trim).unwrap_or("").to_string();
+    match name {
+        "list_files" => tool_list_files(root, &arg_str("pattern")),
+        "search_text" => tool_search_text(root, &arg_str("query")),
+        "read_file" => tool_read_file(
+            root,
+            &arg_str("path"),
+            args["offset"].as_u64().map(|n| n as usize),
+            args["limit"].as_u64().map(|n| n as usize),
+        ),
+        "write_file" => tool_write_file(root, &arg_str("path"), args["content"].as_str().unwrap_or(""), &arg_str("mode")),
+        "run_python" => tool_run_python(root, args["code"].as_str().unwrap_or("")),
+        "web_search" => tool_web_search(cse_key, cse_cx, &arg_str("query")),
+        "fetch_url" => tool_fetch_url(&arg_str("url")),
+        _ => Err(format!("未知工具：{name}")),
+    }
+}
+
+/// list_files/search_text 跳过的目录：版本控制/依赖/构建产物/派生数据/图片资源
+fn skip_dir(name: &str) -> bool {
+    matches!(name, ".git" | "node_modules" | "target" | "dist" | "build" | ".researchfusion" | ".research-hub" | "__pycache__")
+}
+
+fn tool_list_files(root: &str, pattern: &str) -> Result<String, String> {
+    let base = crate::proj_abs(root, "")?;
+    let mut out: Vec<String> = vec![];
+    let pat = pattern.trim().to_lowercase();
+    let mut stack: Vec<PathBuf> = vec![base.clone()];
+    while let Some(dir) = stack.pop() {
+        if out.len() >= 400 {
+            out.push("…（文件过多，已截断；可用 pattern 缩小范围）".to_string());
+            break;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for e in items {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                if skip_dir(&name) || name == "imgs" {
+                    continue;
+                }
+                stack.push(p);
+            } else {
+                if !pat.is_empty() && !name.to_lowercase().contains(&pat) {
+                    continue;
+                }
+                let rel = p
+                    .strip_prefix(&base)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                out.push(rel);
+            }
+        }
+    }
+    out.sort();
+    if out.is_empty() {
+        return Ok(if pat.is_empty() {
+            "项目里没有可见文件。".to_string()
+        } else {
+            format!("没有文件名匹配「{pat}」的文件。")
+        });
+    }
+    Ok(out.join("\n"))
+}
+
+fn tool_search_text(root: &str, query: &str) -> Result<String, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Err("查询字串为空。".to_string());
+    }
+    let base = crate::proj_abs(root, "")?;
+    let mut files = vec![base.clone()];
+    let mut results: Vec<String> = vec![];
+    let mut total_hits = 0usize;
+    while let Some(dir) = files.pop() {
+        if total_hits >= 60 {
+            results.push("…（命中过多，已截断；可换更精确的关键字）".to_string());
+            break;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                if !skip_dir(&name) {
+                    files.push(p);
+                }
+                continue;
+            }
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            if !matches!(ext.as_str(), "md" | "txt" | "bib" | "tex" | "csv") {
+                continue;
+            }
+            let meta = match fs::metadata(&p) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.len() > 1_000_000 {
+                continue;
+            }
+            let text = match fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let lower = text.to_lowercase();
+            if !lower.contains(&q) {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(&base)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            // 全部走 char 序列：小写化可能改变字节长度，按 char 索引切片不会越界
+            let text_chars: Vec<char> = text.chars().collect();
+            let lower_chars: Vec<char> = text_chars.iter().flat_map(|c| c.to_lowercase()).collect();
+            let q_chars: Vec<char> = q.chars().collect();
+            let mut lines = vec![format!("◆ {rel}")];
+            let mut pos = 0usize;
+            let mut hits = 0usize;
+            while hits < 3 {
+                let Some(rel_pos) = find_sub(&lower_chars[pos..], &q_chars) else { break };
+                let idx = pos + rel_pos;
+                let line_no = text_chars[..idx.min(text_chars.len())].iter().filter(|&&c| c == '\n').count() + 1;
+                let ctx_start = idx.saturating_sub(60);
+                let ctx_end = (idx + 160).min(text_chars.len());
+                let ctx: String = text_chars[ctx_start..ctx_end].iter().collect();
+                let ctx = ctx.replace('\n', " ");
+                lines.push(format!("  L{line_no}: …{ctx}…"));
+                hits += 1;
+                pos = idx + q_chars.len();
+                if pos >= lower_chars.len() {
+                    break;
+                }
+            }
+            total_hits += hits;
+            results.push(lines.join("\n"));
+        }
+    }
+    if results.is_empty() {
+        return Ok(format!("库内没有命中「{query}」。"));
+    }
+    Ok(results.join("\n"))
+}
+
+/// char 子串查找（朴素实现，查询串短、每文件最多 3 次命中，足够快）
+fn find_sub(hay: &[char], needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn tool_read_file(root: &str, path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String, String> {
+    if path.trim().is_empty() {
+        return Err("path 为空。".to_string());
+    }
+    let abs = crate::proj_abs(root, path)?;
+    if !abs.is_file() {
+        return Err(format!("{path} 不是文件（不存在或是个目录）。"));
+    }
+    let text = fs::read_to_string(&abs).map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let start = offset.unwrap_or(1).max(1);
+    let take = limit.unwrap_or(400).clamp(1, 1500);
+    if start > lines.len() {
+        return Ok(format!("{path} 共 {} 行，offset={start} 超出范围。", lines.len()));
+    }
+    let end = (start - 1 + take).min(lines.len());
+    let mut out = String::new();
+    for (i, l) in lines[start - 1..end].iter().enumerate() {
+        out.push_str(&format!("{}|{}\n", start + i, l));
+    }
+    let mut note = format!("（{path} 第 {start}-{end} 行，共 {} 行）", lines.len());
+    if end < lines.len() {
+        note.push_str(&format!("，后续还有 {} 行未读，可加大 offset 续读", lines.len() - end));
+    }
+    Ok(format!("{note}\n{out}"))
+}
+
+fn tool_write_file(root: &str, path: &str, content: &str, mode: &str) -> Result<String, String> {
+    if path.trim().is_empty() {
+        return Err("path 为空。".to_string());
+    }
+    let abs = crate::proj_abs(root, path)?;
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let mode_cn = if mode == "append" {
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(&abs)
+            .map_err(|e| format!("打开 {path} 失败：{e}"))?;
+        use std::io::Write;
+        f.write_all(content.as_bytes()).map_err(|e| format!("追加写入失败：{e}"))?;
+        "追加"
+    } else {
+        fs::write(&abs, content).map_err(|e| format!("写入 {path} 失败：{e}"))?;
+        "覆盖"
+    };
+    Ok(format!("已{mode_cn}写入 {} 字节 → {path}", content.len()))
+}
+
+fn tool_run_python(root: &str, code: &str) -> Result<String, String> {
+    if code.trim().is_empty() {
+        return Err("代码为空。".to_string());
+    }
+    let cwd = crate::proj_abs(root, "")?;
+    let child = Command::new("python3")
+        .arg("-c")
+        .arg(code)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动 python3 失败：{e}（请确认已安装 Python 3）"))?;
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let out = child.wait_with_output();
+        let _ = tx.send(out);
+    });
+    let output = match rx.recv_timeout(PY_TIMEOUT) {
+        Ok(o) => o.map_err(|e| format!("等待 python3 结束失败：{e}"))?,
+        Err(_) => {
+            // 超时：杀进程（先子进程本人；POSIX 下进程组处理交给 shell=-c 的场景较少，尽力而为）
+            let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
+            return Err(format!("Python 脚本运行超过 {} 秒，已终止。", PY_TIMEOUT.as_secs()));
+        }
+    };
+    let code_out = String::from_utf8_lossy(&output.stdout).into_owned();
+    let code_err = String::from_utf8_lossy(&output.stderr).into_owned();
+    let mut out = format!("退出码 {}\n", output.status.code().unwrap_or(-1));
+    if !code_out.trim().is_empty() {
+        out.push_str(&format!("--- stdout ---\n{}", tail_chars(&code_out, 4000)));
+    }
+    if !code_err.trim().is_empty() {
+        out.push_str(&format!("--- stderr ---\n{}", tail_chars(&code_err, 4000)));
+    }
+    Ok(out)
+}
+
+fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else {
+        format!("…（输出过长，仅显示末尾 {max} 字符）\n{}", s.chars().skip(n - max).collect::<String>())
+    }
+}
+
+fn tool_web_search(cse_key: &str, cse_cx: &str, query: &str) -> Result<String, String> {
+    let key = cse_key.trim();
+    let cx = cse_cx.trim();
+    if key.is_empty() || cx.is_empty() {
+        return Err("未配置联网搜索：请在 设置 → 通用 填写 Google CSE Key 与 CX。".to_string());
+    }
+    if query.trim().is_empty() {
+        return Err("搜索词为空。".to_string());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .get("https://www.googleapis.com/customsearch/v1")
+        .query(&[("key", key), ("cx", cx), ("q", query.trim()), ("num", "10")])
+        .send()
+        .map_err(|e| format!("搜索请求失败：{e}"))?;
+    let status = resp.status();
+    let body = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        let tail: String = body.chars().take(300).collect();
+        return Err(format!("搜索 HTTP {status}：{tail}"));
+    }
+    let data: Value = serde_json::from_str(&body).map_err(|e| format!("搜索结果非 JSON（{e}）"))?;
+    let items = data["items"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        return Ok(format!("「{query}」没有搜索到结果。"));
+    }
+    let mut out = String::new();
+    for (i, it) in items.iter().enumerate() {
+        let title = it["title"].as_str().unwrap_or("");
+        let link = it["link"].as_str().unwrap_or("");
+        let snippet = it["snippet"].as_str().unwrap_or("");
+        out.push_str(&format!("{}. {}\n{}\n{}\n\n", i + 1, title, link, snippet));
+    }
+    Ok(out.trim_end().to_string())
+}
+
+fn tool_fetch_url(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    if !u.starts_with("https://") && !u.starts_with("http://") {
+        return Err("只允许 http(s) 链接。".to_string());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .get(u)
+        .header("User-Agent", "Mozilla/5.0 (ResearchFusion AI 助理)")
+        .send()
+        .map_err(|e| format!("抓取失败：{e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("抓取 HTTP {status}"));
+    }
+    let body = resp.text().unwrap_or_default();
+    Ok(preview_str(&html_to_text(&body), 30_000))
+}
+
+/// 无依赖的 HTML → 纯文本：去 script/style/noscript，块级标签换行，解码常见实体，折叠空白。
+/// '<'/'>' 是单字节 ASCII，UTF-8 中不可能出现在多字节字符内部，因此按字节定位标签再按切片取原文是安全的。
+fn html_to_text(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut i = 0usize;
+    let mut text_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if let Some(end_rel) = lower[i..].find('>') {
+                let end = i + end_rel; // '>' 的字节位置
+                out.push_str(&html[text_start..i]);
+                let tag = &lower[i + 1..end];
+                let tag_name: String = tag
+                    .chars()
+                    .skip_while(|c| !c.is_alphanumeric())
+                    .take_while(|c| c.is_alphanumeric())
+                    .collect();
+                if matches!(
+                    tag_name.as_str(),
+                    "script" | "style" | "noscript" | "template" | "svg" | "head" | "header" | "footer" | "nav"
+                ) {
+                    // 跳过整段元素（到对应结束标签；找不到就跳过开标签本身）
+                    let close = format!("</{tag_name}");
+                    let from = end + 1;
+                    i = lower[from..].find(&close).map(|rel| from + rel + close.len()).unwrap_or(from);
+                    text_start = i;
+                    continue;
+                }
+                if matches!(
+                    tag_name.as_str(),
+                    "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" | "blockquote"
+                ) {
+                    out.push('\n');
+                }
+                i = end + 1;
+                text_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&html[text_start..]);
+    decode_entities(&out)
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .lines()
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&ldquo;", "“")
+        .replace("&rdquo;", "”")
+        .replace("&mdash;", "—")
+}
+
+// ---------- 测试 ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutating_classification() {
+        assert!(is_mutating_tool("write_file"));
+        assert!(is_mutating_tool("run_python"));
+        assert!(!is_mutating_tool("read_file"));
+        assert!(!is_mutating_tool("search_text"));
+        assert!(!is_mutating_tool("web_search"));
+    }
+
+    #[test]
+    fn html_to_text_strips_scripts_and_tags() {
+        let html = r#"<html><head><title>t</title><script>var a=1;</script></head>
+<body><h1>标题</h1><p>Hello&nbsp;<b>world</b></p><style>.x{}</style><p>第二段</p></body></html>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("标题"));
+        assert!(text.contains("Hello world"));
+        assert!(text.contains("第二段"));
+        assert!(!text.contains("var a"));
+        assert!(!text.contains(".x{}"));
+        assert!(!text.contains("<b>"));
+    }
+
+    #[test]
+    fn html_to_text_keeps_utf8_intact() {
+        let html = "<p>数学 ∑∫ ≠ 𝑥² 测试</p>";
+        let text = html_to_text(html);
+        assert!(text.contains("数学 ∑∫ ≠ 𝑥² 测试"));
+    }
+
+    #[test]
+    fn find_sub_works() {
+        let hay: Vec<char> = "abc中文def".chars().collect();
+        let needle: Vec<char> = "中文".chars().collect();
+        assert_eq!(find_sub(&hay, &needle), Some(3));
+        assert_eq!(find_sub(&hay, &vec![]), None);
+    }
+
+    #[test]
+    fn describe_pending_write_file() {
+        let pending = vec![json!({
+            "idx": 0,
+            "call_id": "call_1",
+            "tool": "write_file",
+            "args": r##"{"path":"notes/a.md","content":"# 你好\n","mode":"append"}"##,
+        })];
+        let d = describe_pending(&pending);
+        assert_eq!(d[0].id, 0);
+        assert!(d[0].title.contains("notes/a.md"));
+        assert!(d[0].title.contains("追加"));
+        assert!(d[0].detail.contains("# 你好"));
+    }
+
+    #[test]
+    fn tools_schema_is_valid_openai_shape() {
+        let s = tools_schema();
+        let arr = s.as_array().unwrap();
+        assert_eq!(arr.len(), 7);
+        for t in arr {
+            assert_eq!(t["type"], "function");
+            assert!(t["function"]["name"].as_str().unwrap().len() > 1);
+            assert!(t["function"]["parameters"]["type"] == "object");
+        }
+    }
+
+    #[test]
+    fn preview_and_tail_caps() {
+        let long: String = (0..5000).map(|i| (i % 10).to_string()).collect();
+        assert!(preview_str(&long, 100).chars().count() < 140);
+        assert!(tail_chars(&long, 100).chars().count() <= 100 + 40);
+        let short = "abc";
+        assert_eq!(preview_str(short, 100), "abc");
+    }
+
+    #[test]
+    fn decode_entities_common() {
+        assert_eq!(decode_entities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39;"), "a & b <c> \"d\" 'e'");
+    }
+
+    /// v0.10.75 回归：assistant 消息必须带 tool_calls（此前缺失导致 role=tool 无前置，DeepSeek 400）
+    #[test]
+    fn assistant_tool_message_shape() {
+        let calls = vec![
+            ToolCall { id: "call_1".into(), name: "search_text".into(), args: r#"{"query":"x"}"#.into() },
+            ToolCall { id: "call_2".into(), name: "write_file".into(), args: "{}".into() },
+        ];
+        let m = assistant_tool_message("先看再写", &calls);
+        assert_eq!(m["role"], "assistant");
+        assert_eq!(m["content"], "先看再写");
+        let tcs = m["tool_calls"].as_array().unwrap();
+        assert_eq!(tcs.len(), 2);
+        assert_eq!(tcs[0]["id"], "call_1");
+        assert_eq!(tcs[0]["type"], "function");
+        assert_eq!(tcs[0]["function"]["name"], "search_text");
+        assert_eq!(tcs[1]["function"]["arguments"], "{}");
+        // 空 content → Null（OpenAI 规范允许）
+        let m2 = assistant_tool_message("", &calls);
+        assert!(m2["content"].is_null());
+    }
+
+    /// 工具链端到端：临时项目目录上跑 write→read→list→search→python→append→越界拒绝
+    #[test]
+    fn tools_roundtrip_on_temp_project() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        let r = tool_write_file(&root, "notes/a.md", "# 标题\n内容行\n", "overwrite").unwrap();
+        assert!(r.contains("覆盖"), "{r}");
+        let r = tool_read_file(&root, "notes/a.md", None, None).unwrap();
+        assert!(r.contains("1|# 标题"), "{r}");
+        assert!(tool_list_files(&root, "").unwrap().contains("notes/a.md"));
+        assert!(tool_search_text(&root, "内容行").unwrap().contains("notes/a.md"));
+        assert!(tool_run_python(&root, "print('hi')").unwrap().contains("hi"));
+        let r = tool_write_file(&root, "notes/a.md", "追加行\n", "append").unwrap();
+        assert!(r.contains("追加"), "{r}");
+        assert!(tool_read_file(&root, "notes/a.md", None, None).unwrap().contains("追加行"));
+        // 越界与目录当文件读
+        assert!(tool_read_file(&root, "../outside.md", None, None).is_err());
+        assert!(tool_read_file(&root, "notes", None, None).is_err());
+        // python 报错也返回结构化结果（退出码非 0 + stderr）
+        let r = tool_run_python(&root, "import sys; print('oops', file=sys.stderr); sys.exit(3)").unwrap();
+        assert!(r.contains("退出码 3") && r.contains("oops"), "{r}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

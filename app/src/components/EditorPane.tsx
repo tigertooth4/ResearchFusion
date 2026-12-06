@@ -1,0 +1,3163 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Decoration, EditorView, ViewPlugin, keymap, drawSelection, highlightActiveLine } from "@codemirror/view";
+import type { DecorationSet, ViewUpdate } from "@codemirror/view";
+import { EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { search, searchKeymap } from "@codemirror/search";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import { tags } from "@lezer/highlight";
+import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
+import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
+import { envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projRead, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
+import { completeFrontMatter } from "../lib/fmComplete";
+import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
+import { emitOcrDone } from "../lib/proofreadBus";
+import {
+  closeAtPopup,
+  getAtPopup,
+  openAtPopup,
+  patchAtPopup,
+  subscribeAtPopup,
+  toggleAtSelected,
+  type AtPopupState,
+  type AtRow,
+} from "../lib/atPopupStore";
+import type { FusionNote } from "../lib/types";
+import FusionView from "./FusionView";
+import FlipCompare from "./FlipCompare";
+import PaperReader from "./PaperReader";
+import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
+import { EDITOR_THEME_CSS } from "../lib/themeCss";
+import type { ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
+
+// —— @ 文献补全：全库条目缓存（编辑器挂载时后台预热，Zotero 未配置则为空） ——
+let zotCache: ZoteroItem[] | null = null;
+
+/** v0.11.57：悬停未解析 @slug 的 Zotero 查询缓存（命中/未命中都记）与在飞去重；
+ *  zotLookupSrc 记命中走的数据源，「拉取到项目」用同一路径导入 */
+const zotLookupCache = new Map<string, ZoteroItem | null>();
+const zotLookupInflight = new Map<string, Promise<ZoteroItem | null>>();
+const zotLookupSrc = new Map<string, "local" | "web">();
+
+/** 渲染模式 @ 弹窗的 DOM 渲染上限：匹配不设限，但 3000 个按钮的 DOM 会卡输入——
+ *  只渲染前 500 条并提示"继续输入缩小范围"；CodeMirror 补全无此问题（它只渲染可视项） */
+const AT_POPUP_RENDER_CAP = 500;
+let zotLoading: Promise<void> | null = null;
+/** 上次加载失败时间戳（0=未失败）；60 秒冷却期后自动重试 */
+let zotFailedAt = 0;
+/** v0.10.67：Web 数据源（Zotero Web API + WebDAV）。null=未尝试；尝试后无论成败都缓存 Promise 防重复 */
+let zotWebPromise: Promise<{ cfg: ZotWebConfig } | null> | null = null;
+
+function loadZotWebCfgOnce(): Promise<{ cfg: ZotWebConfig } | null> {
+  zotWebPromise ??= (async () => {
+    const cfg = loadZotWebConfig();
+    if (!cfg) return null;
+    try {
+      await zoteroWebList(cfg); // 探测连通性（列第一页）
+      return { cfg };
+    } catch {
+      return null; // Web 源也不通 → 维持本地失败提示
+    }
+  })();
+  return zotWebPromise;
+}
+
+/** 当前生效的文献数据源（决定 @ 弹窗选中后的导入路径） */
+let zotSource: "local" | "web" | null = null;
+
+function ensureZotero(zoteroDir: string): Promise<void> {
+  if (zotCache !== null) return Promise.resolve();
+  if (!isTauri) return Promise.resolve();
+  // 上次失败 60 秒内不重复打扰（避免每次击键都弹横幅），之后自动重试
+  if (zotFailedAt && Date.now() - zotFailedAt < 60_000) return Promise.resolve();
+  zotLoading ??= zoteroList(zoteroDir.trim())
+    .then((list) => {
+      zotCache = list;
+      zotFailedAt = 0;
+      zotSource = "local";
+    })
+    .catch((e) => {
+      // 本地 sqlite 源失败（iPad 无本地库 / Zotero 未装）：回退 Web API 数据源
+      void loadZotWebCfgOnce().then(async (web) => {
+        if (!web) {
+          zotFailedAt = Date.now();
+          atCtx.onError(`Zotero 文献库加载失败，@ 补全暂不可用：${e instanceof Error ? e.message : String(e)}`);
+          return;
+        }
+        try {
+          zotCache = await zoteroWebList(web.cfg);
+          zotSource = "web";
+          zotFailedAt = 0;
+        } catch (e2) {
+          zotFailedAt = Date.now();
+          atCtx.onError(`Zotero Web 文献库加载失败：${e2 instanceof Error ? e2.message : String(e2)}`);
+        }
+      });
+    })
+    .finally(() => {
+      zotLoading = null;
+    });
+  return zotLoading;
+}
+
+/** 标题前两个实词（跳过 The/A/An 等冠词、跳数字开头的词）；无空格标题（中文等）返回空 */
+function titleWords(title: string): string[] {
+  const t = title.trim();
+  if (!t || t === "（无标题）" || !/\s/.test(t)) return [];
+  return t
+    .split(/\s+/)
+    .filter((w) => !/^(the|a|an)$/i.test(w) && /^[A-Za-z]/.test(w))
+    .slice(0, 2);
+}
+
+/** 括号内标注：标题前两个实词（中文标题退化为前 12 字） */
+function titleLead(title: string): string {
+  const ws = titleWords(title);
+  if (ws.length) return ws.join(" ");
+  const t = title.trim();
+  return t && t !== "（无标题）" && !/\s/.test(t) ? t.slice(0, 12) : "";
+}
+
+/** @ 锚点后缀：标题实词首字母大写、连字符连接（Optimal-Transport） */
+function titleSlugSuffix(title: string): string {
+  return titleWords(title)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join("-");
+}
+
+/** 括号内作者段（可读形式，与 slug 规则同源）：1 作者=姓；2 作者=姓 姓（顺序）；≥3=各姓首字母拼接（如 SYS） */
+function authorLabel(creators: string): string {
+  const names = creators
+    .split(";")
+    .map((s) => (s.split(",")[0]?.trim() || "").replace(/\s+/g, ""))
+    .filter(Boolean);
+  if (names.length === 0) return "ref";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} ${names[1]}`;
+  return names
+    .map((n) => n.charAt(0).toUpperCase())
+    .join("");
+}
+
+/** 引用显示文本（作者段 年份 标题前两个实词）——括号内部分，slug 由导入结果决定 */
+function citeLabel(it: ZoteroItem): string {
+  const lead = titleLead(it.title);
+  return `${authorLabel(it.creators)}${it.year ? ` ${it.year}` : ""}${lead ? ` ${lead}` : ""}`;
+}
+
+/** YAML front matter 简单解析：每行 `key: value`，值去引号；tags 支持 `[a, b]` 或 `[]`。
+ *  citeKey：文献引用编号（literature/<slug> → @slug），作为首行注入属性面板 */
+function renderFrontMatter(src: string, citeKey: string | null): string {
+  const rows: { key: string; value: string }[] = [];
+  let tags: string[] | null = null;
+  let refs: string[] | null = null;
+  for (const line of src.split(/\r?\n/)) {
+    const m = line.match(/^([A-Za-z_一-龥][\w一-龥-]*)\s*:\s*(.*)$/);
+    if (!m) continue;
+    const key = m[1];
+    let value = m[2].trim();
+    if (key === "tags") {
+      const t = value.match(/^\[(.*)\]$/);
+      tags = t ? t[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
+      continue;
+    }
+    if (key === "refs") {
+      // v0.10.54：手写笔记的出站引用（机器维护），同 tags 渲染为 chip
+      const t = value.match(/^\[(.*)\]$/);
+      refs = t ? t[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
+      continue;
+    }
+    value = value.replace(/^["'](.*)["']$/, "$1");
+    if (!value) continue;
+    rows.push({ key, value });
+  }
+  if (rows.length === 0 && (tags === null || tags.length === 0) && (refs === null || refs.length === 0)) return fmWithCite("", citeKey);
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const refChips =
+    refs !== null && refs.length > 0
+      ? `<div class="md-fm-row"><span class="md-fm-key">refs</span><span class="md-fm-tags">${refs.map((r) => `<span class="md-fm-chip">${esc(r)}</span>`).join("")}</span></div>`
+      : "";
+  const chips =
+    tags !== null
+      ? `<div class="md-fm-row"><span class="md-fm-key">tags</span><span class="md-fm-tags">${
+          tags.length ? tags.map((t) => `<span class="md-fm-chip">${esc(t)}</span>`).join("") : '<span class="md-fm-empty">无标签</span>'
+        }</span></div>`
+      : "";
+  return fmWithCite(
+    `<div class="md-fm">${rows
+      .map((r) => `<div class="md-fm-row"><span class="md-fm-key">${esc(r.key)}</span><span class="md-fm-value">${esc(r.value)}</span></div>`)
+      .join("")}${chips}${refChips}</div>`,
+    citeKey,
+  );
+}
+
+/** 渲染模式文档：front matter 属性面板 HTML + 可编辑正文 HTML（页锚点转零宽 span、@引用气泡） */
+function renderPreviewDoc(text: string, rel: string): { fmHtml: string; bodyHtml: string } {
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const fmHtml = fm ? renderFrontMatter(fm[1], citeKeyOfRel(rel)) : fmWithCite("", citeKeyOfRel(rel));
+  const body = fm ? text.slice(fm[0].length) : text;
+  let html = renderMdHtml(body);
+  html = bodyToEditableHtml(html); // 页锚点注释 → 零宽 span（contenteditable 会丢注释）
+  // v0.10.73：公式标签可视化（可逆——编辑回写时由 editableHtmlToBody 按 data-eq-src 还原）：
+  //  display 公式后的 {#eq:auto-N} → 右侧 (N) 编号；正文 [@eq:auto-N] → (N) 引用
+  //  必须在 @ 气泡之前处理，且气泡正则要跳过 eq:/fig:/tbl:/sec: 等引用前缀（见下）
+  html = html.replace(
+    /\{#eq:(auto-\d{1,2}[a-z]?'?)\}/g,
+    (_a, n: string) =>
+      `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`,
+  );
+  html = html.replace(
+    /\[@eq:(auto-\d{1,2}[a-z]?'?)\]/g,
+    (_a, n: string) =>
+      `<span class="md-eqref" data-eq-src="[@eq:${n}]">(${n.slice("auto-".length)})</span>`,
+  );
+  // @slug（标签）→ 气泡高亮（@ 前不能紧跟字母数字，避免误伤邮箱等；
+  // v0.10.73：eq:/fig:/tbl:/sec:/thm: 等是 Pandoc 交叉引用前缀，不做文献气泡）
+  html = html.replace(
+    /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g,
+    (_all, pre: string, slug: string, label: string) =>
+      `${pre}<span class="md-mention">@${slug}${label ?? ""}</span>`,
+  );
+  return { fmHtml, bodyHtml: html };
+}
+
+/** @ 补全的运行时上下文：组件渲染时注入，模块函数调用时读取（避开闭包陈旧值） */
+const atCtx = {
+  root: "",
+  zoteroDir: "",
+  /** 当前编辑的文件 rel（判断手写笔记语境用；relRef 变更处同步） */
+  rel: "",
+  onChanged: () => {},
+  onSnapshot: async () => {},
+  onError: (_msg: string) => {},
+};
+
+/** v0.10.54：项目文件候选缓存（@ 补全第一阶段）；null = 未拉取/需重拉 */
+let refCandCache: RefCandidate[] | null = null;
+let refCandRoot = "";
+/** 选中的候选文件 → 进入锚点第二阶段（存 null 表示未在选锚） */
+let pendingAnchor: { rel: string; slug: string; anchors: RefAnchor[] } | null = null;
+
+/** 手写笔记语境：notes/ 下的 md（refs 字段只在这类文件维护，项目文件组也只在这里出现） */
+function isNoteRel(rel: string): boolean {
+  return rel.toLowerCase().endsWith(".md") && (rel.startsWith("notes/") || rel.includes("/notes/"));
+}
+
+const REF_KIND_LABEL: Record<string, string> = { literature: "文献", note: "笔记", file: "文件" };
+
+/** v0.10.64：@ 弹窗导入防重（双击/连按回车）——模块级：自绘弹窗的应用函数在 keymap/点击
+ *  回调里跑，不在组件闭包里；顺序导入期间再触发直接忽略 */
+let atImporting = false;
+
+/** 测试钩子（沙箱 jsdom 验证用，UI 不引用）：直触模块级缓存/纯函数 */
+export const __atTest = {
+  setZotCache(v: ZoteroItem[] | null) {
+    zotCache = v;
+  },
+  setRefCands(v: RefCandidate[] | null, root = "") {
+    refCandCache = v;
+    refCandRoot = root;
+  },
+  setCtx(patch: Partial<typeof atCtx>) {
+    Object.assign(atCtx, patch);
+  },
+  rows: buildAtRows,
+  applyCode: atApplyCode,
+  key: atCodeKey,
+  store: { get: getAtPopup, open: openAtPopup, close: closeAtPopup, patch: patchAtPopup, toggle: toggleAtSelected },
+};
+
+/** 按 标题/作者/年份 过滤全库（@ 补全两模式共用；空查询返回全部）。
+ *  不设结果上限：3000+ 文献库全量匹配也就几毫秒，截断会让排后面的匹配永远「搜不到」；
+ *  渲染层的数量由各自弹窗控制（弹窗 slice + 提示）。 */
+/** 文献的规范化匹配字段缓存（每篇只算一次，WeakMap 随缓存失效自动回收） */
+const zotNormCache = new WeakMap<
+  ZoteroItem,
+  { title: string; creators: string; year: string; initials: string; nospace: string }
+>();
+
+function zotNorm(it: ZoteroItem) {
+  let n = zotNormCache.get(it);
+  if (!n) {
+    const both = `${it.title} ${it.creators}`;
+    // 分隔符要含 – — 、：否则 "Zhang–Li" 不会被拆开，zl 缩写就匹配不到
+    const sep = /[\s\-_–—，,、;.：:]+/;
+    n = {
+      title: it.title.toLowerCase(),
+      creators: it.creators.toLowerCase(),
+      year: String(it.year ?? ""),
+      initials: both
+        .split(sep)
+        .filter((w) => w.length > 0)
+        .map((w) => w[0]!.toLowerCase())
+        .join(""),
+      nospace: both.toLowerCase().replace(new RegExp(sep.source, "g"), ""),
+    };
+    zotNormCache.set(it, n);
+  }
+  return n;
+}
+
+/**
+ * 单条文献对一组关键词的匹配分（<0 = 不匹配）：
+ *  标题开头 > 标题包含 > 作者包含 > 年份 > 词首字母缩写（zl → Zhang Li）> 去空白拼串；
+ *  多关键词（空格分开）全部命中才入选，分数相加决定排序——相关度最高的排最前面。
+ */
+function zotScore(it: ZoteroItem, tokens: string[]): number {
+  const { title, creators, year, initials, nospace } = zotNorm(it);
+  let score = 0;
+  for (const tok of tokens) {
+    if (!tok) continue;
+    let s: number;
+    if (title.startsWith(tok)) s = 100;
+    else if (title.includes(tok)) s = 80;
+    else if (creators.includes(tok)) s = 60;
+    else if (year.includes(tok)) s = 40;
+    else if (initials.includes(tok)) s = 30;
+    else if (nospace.includes(tok)) s = 20;
+    else return -1;
+    score += s;
+  }
+  return score;
+}
+
+function filterZotItems(items: ZoteroItem[] | null, query: string): ZoteroItem[] {
+  if (!items || items.length === 0) return [];
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return items.slice();
+  // 全库评分 + 排序（3000 条每击键约几毫秒）；有 PDF 的略加权
+  const scored: { it: ZoteroItem; s: number }[] = [];
+  for (const it of items) {
+    const s = zotScore(it, tokens);
+    if (s < 0) continue;
+    scored.push({ it, s: s + (it.pdfKey ? 5 : 0) });
+  }
+  scored.sort((a, b) => b.s - a.s); // Array.sort 稳定：同分保持库顺序
+  return scored.map((x) => x.it);
+}
+
+// ==================== v0.10.64：@ 补全自绘弹窗（多选） ====================
+// 旧的 CM 内置补全 UI 换成自绘弹窗（atPopupStore + AtPopupUI）：
+//  ① 空格键多选（选中项 ✓ + 底色，Enter 一次拉取全部所选）——CM 补全 UI 无多选能力；
+//  ② 快捷键提示行置顶、不随列表滚动；
+//  ③ 源码/渲染两种编辑模式共用一套交互（旧渲染模式弹窗没有项目文件候选段，现补齐）。
+
+/** 构建弹窗候选行：项目文件（仅手写笔记语境，includeRefs）在前 + Zotero 导入在后。
+ *  loading = 有数据源还没就绪（候选异步拉取中）。 */
+function buildAtRows(query: string, includeRefs: boolean): { rows: AtRow[]; loading: boolean } {
+  const rows: AtRow[] = [];
+  let loading = false;
+  if (includeRefs) {
+    if (refCandCache) {
+      const t = query.trim().toLowerCase();
+      for (const c of refCandCache) {
+        if (t && !c.slug.toLowerCase().includes(t) && !c.title.toLowerCase().includes(t)) continue;
+        rows.push({
+          key: `ref:${c.slug}`,
+          kind: "ref",
+          label: `@${c.slug}`,
+          title: `${REF_KIND_LABEL[c.kind] ?? c.kind} · ${c.title}`,
+          extra: c,
+        });
+      }
+    } else {
+      loading = true; // 项目文件候选异步拉取中
+    }
+  }
+  if (zotCache && zotCache.length > 0) {
+    for (const it of filterZotItems(zotCache, query)) {
+      rows.push({ key: `zot:${it.key}`, kind: "zotero", label: citeLabel(it), title: it.title, extra: it });
+    }
+  } else if (zotCache === null && isTauri && zotLoading) {
+    loading = true; // Zotero 库首次拉取中
+  }
+  return { rows, loading };
+}
+
+/** 顺序导入所选文献（避免并发写库），完成后把暂定 slug 原位校正成服务端 slug（重名续号）。
+ *  fixText 负责在宿主（CodeMirror 文档 / contenteditable 文本节点）里定位并替换暂定串。 */
+function atRunImports(
+  fixups: { provisional: string; key: string }[],
+  fixText: (provisional: string, final: string) => void,
+  afterEach?: () => void,
+): void {
+  if (!fixups.length || atImporting) return;
+  atImporting = true;
+  void atCtx.onSnapshot(); // 先打点占位
+  void (async () => {
+    for (const f of fixups) {
+      try {
+        let r: ImportResult;
+        if (zotSource === "web") {
+          // Web 数据源：元数据走 Zotero Web API，全文按用户设置走 WebDAV zip
+          const web = await loadZotWebCfgOnce();
+          if (!web) throw new Error("Zotero Web 配置不可用");
+          r = await zoteroWebImport(web.cfg, atCtx.root, f.key);
+        } else {
+          r = await zoteroImport(atCtx.root, atCtx.zoteroDir, f.key);
+        }
+        if (`@${r.slug}` !== f.provisional) fixText(f.provisional, `@${r.slug}`);
+        atCtx.onChanged(); // 刷新目录树，让 literature/<slug>/ 出现
+        afterEach?.();
+      } catch (e) {
+        atCtx.onError(`导入文献失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  })().finally(() => {
+    atImporting = false;
+  });
+}
+
+/** 项目文件行的锚点第二阶段（选中恰好一个项目文件时）：异步取锚点，CM 弹坐标补全 */
+function atMaybeAnchorPhase(c: RefCandidate, view: EditorView | null, start: () => void): void {
+  void refAnchors(atCtx.root, c.rel)
+    .then((anchors) => {
+      if (!anchors.length) return;
+      pendingAnchor = { rel: c.rel, slug: c.slug, anchors };
+      if (view) startCompletion(view);
+      else start();
+    })
+    .catch(() => {});
+}
+
+/** 源码模式应用所选行：替换 @query 区间，Zotero 行顺序导入，单一项目文件行进锚点第二阶段 */
+function atApplyCode(view: EditorView, rows: AtRow[], from: number, to: number): void {
+  if (atImporting || rows.length === 0) return;
+  closeAtPopup();
+  const parts: string[] = [];
+  const fixups: { provisional: string; key: string }[] = [];
+  let soleRef: RefCandidate | null = null;
+  let refCount = 0;
+  for (const r of rows) {
+    if (r.kind === "ref") {
+      const c = r.extra as RefCandidate;
+      refCount++;
+      soleRef = c;
+      parts.push(`@${c.slug} `);
+    } else {
+      const it = r.extra as ZoteroItem;
+      const suffix = titleSlugSuffix(it.title);
+      const provisional = `@${it.key}${suffix ? `-${suffix}` : ""}`;
+      parts.push(`${provisional}（${citeLabel(it)}）`);
+      fixups.push({ provisional, key: it.key });
+    }
+  }
+  const insert = parts.join(" ");
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
+    userEvent: "input.complete",
+  });
+  atRunImports(fixups, (provisional, final) => {
+    // 导入期间用户可能继续输入：仅当插入区还留有暂定串才原位替换
+    const doc = view.state.doc.toString();
+    const idx = doc.indexOf(provisional + "（");
+    if (idx >= 0) {
+      view.dispatch({
+        changes: { from: idx, to: idx + provisional.length, insert: final },
+        userEvent: "input.complete",
+      });
+    }
+  });
+  if (refCount === 1 && soleRef) atMaybeAnchorPhase(soleRef, view, () => {});
+}
+
+/** 源码模式 @ 语境检测：驱动共享弹窗（ViewPlugin——随输入/光标移动增量刷新） */
+const atCodeDetect = ViewPlugin.fromClass(
+  class {
+    constructor(private view: EditorView) {
+      this.check();
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged || u.selectionSet) this.check();
+    }
+    private check() {
+      const s = this.view.state;
+      const st = getAtPopup();
+      if (s.readOnly || !s.selection.main.empty) {
+        if (st.open && st.mode === "code") closeAtPopup();
+        return;
+      }
+      const pos = s.selection.main.head;
+      const line = s.doc.lineAt(pos);
+      const upto = s.doc.sliceString(line.from, pos);
+      // 与旧 atSource 同款：@ 前须是行首或空白；词内允许空格（多关键词过滤）
+      const m = upto.match(/(^|\s)@[A-Za-z0-9_-]*(\s+[A-Za-z0-9_-]+)*\s?$/u);
+      if (!m) {
+        if (st.open && st.mode === "code") closeAtPopup();
+        return;
+      }
+      const from = line.from + (m.index ?? 0) + m[1].length;
+      const query = upto.slice(from - line.from + 1);
+      const { rows, loading } = buildAtRows(query, isNoteRel(atCtx.rel));
+      const phase: AtPopupState["phase"] = loading ? "loading" : rows.length === 0 ? "empty" : "ready";
+      const coords = this.view.coordsAtPos(from);
+      const top = Math.min((coords?.bottom ?? coords?.top ?? 0) + 4, window.innerHeight - 280);
+      const left = Math.min(coords?.left ?? 0, Math.max(8, window.innerWidth - 432));
+      const base = {
+        query,
+        rows,
+        phase,
+        top,
+        left,
+        codeFrom: from,
+        codeTo: pos,
+        domNode: null,
+        domFrom: 0,
+      };
+      if (st.open && st.mode === "code") {
+        // 候选可能整体刷新：高亮钳在新范围内；已选集合按新行集过滤（消失的候选自动清出）
+        const index = Math.min(st.index, Math.max(0, rows.length - 1));
+        const rowKeys = new Set(rows.map((r) => r.key));
+        const selected = st.selected.filter((k) => rowKeys.has(k));
+        patchAtPopup({ ...base, index, selected });
+      } else {
+        openAtPopup({ ...base, mode: "code", index: 0, selected: [] });
+      }
+      // 数据源预热（缓存冷时后台拉，拉完自动重检）
+      if (zotCache === null && isTauri) {
+        void ensureZotero(atCtx.zoteroDir).then(() => {
+          if (getAtPopup().open && getAtPopup().mode === "code") this.check();
+        });
+      }
+      if (isNoteRel(atCtx.rel) && (refCandCache === null || refCandRoot !== atCtx.root)) {
+        void refCandidates(atCtx.root)
+          .then((cands) => {
+            refCandCache = cands;
+            refCandRoot = atCtx.root;
+            if (getAtPopup().open && getAtPopup().mode === "code") this.check();
+          })
+          .catch(() => {});
+      }
+    }
+  },
+);
+
+/** 源码模式弹窗键盘处理：Space 多选 / Enter·Tab 应用 / Esc 关闭 / ↑↓ 移动（CM keymap 用） */
+function atCodeKey(kind: "space" | "enter" | "esc" | "down" | "up"): boolean {
+  const p = getAtPopup();
+  if (!p.open || p.mode !== "code") return false;
+  if (kind === "esc") {
+    closeAtPopup();
+    return true;
+  }
+  if (p.phase !== "ready" || p.rows.length === 0) {
+    if (kind === "enter") closeAtPopup(); // 加载中/无匹配：回车仅关闭（旧行为）
+    return kind !== "space"; // space 留给输入（无候选时不截走）
+  }
+  if (kind === "space") {
+    const row = p.rows[p.index];
+    if (row) toggleAtSelected(row.key);
+    return true;
+  }
+  if (kind === "down" || kind === "up") {
+    const navLen = Math.min(p.rows.length, AT_POPUP_RENDER_CAP);
+    const next = (p.index + (kind === "down" ? 1 : -1) + navLen) % navLen;
+    patchAtPopup({ index: next });
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-at-idx="${next}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    });
+    return true;
+  }
+  // enter：有选中拉全部所选，否则拉当前高亮行
+  const rows = p.selected.length
+    ? p.rows.filter((r) => p.selected.includes(r.key))
+    : [p.rows[p.index]];
+  const view = atCodeViewRef;
+  if (view) atApplyCode(view, rows, p.codeFrom, p.codeTo);
+  return true;
+}
+
+/** 弹窗应用时取当前 CodeMirror 视图（模块级：keymap 回调拿不到组件闭包） */
+let atCodeViewRef: EditorView | null = null;
+
+/** @ 触发：随敲随滤（增量匹配）。
+ *  v0.10.64：第一阶段（项目文件 + Zotero 导入候选）整段挪到自绘弹窗（atCodeDetect/AtPopupUI）——
+ *  CM 内置补全 UI 撑不住多选/置顶提示行。本函数只保留第二阶段：选定项目文件后的锚点坐标选择。 */
+function atSource(ctx: CompletionContext): CompletionResult | Promise<CompletionResult | null> | null {
+  // —— 第二阶段：选定文件的锚点坐标（「@slug 」之后） ——
+  if (pendingAnchor) {
+    const pm = ctx.matchBefore(/@[A-Za-z0-9_-]+\s[A-Za-z0-9.:-]*$/);
+    if (!pm) {
+      pendingAnchor = null;
+    } else {
+      const p = pendingAnchor;
+      const tail = pm.text.match(/[A-Za-z0-9.:-]*$/)![0];
+      const from2 = ctx.pos - tail.length;
+      const t = tail.toLowerCase();
+      const options2: Completion[] = p.anchors
+        .filter((a) => !t || a.value.toLowerCase().includes(t) || a.label.toLowerCase().includes(t))
+        .slice(0, 50)
+        .map((a) => ({
+          label: a.label,
+          detail: a.value,
+          section: "锚点坐标",
+          apply: (view: EditorView, _c: Completion, af: number, at: number) => {
+            pendingAnchor = null;
+            const insert = `#${a.value} `;
+            view.dispatch({
+              changes: { from: af, to: at, insert },
+              selection: { anchor: af + insert.length },
+              userEvent: "input.complete",
+            });
+          },
+        }));
+      if (options2.length) return { from: from2, options: options2, filter: false };
+      pendingAnchor = null;
+    }
+  }
+  // 第一阶段已挪至自绘弹窗（v0.10.64）——见 atCodeDetect / AtPopupUI
+  return null;
+}
+
+interface Props {
+  project: ProjectMeta;
+  /** Zotero 数据目录（@ 文献补全的数据源；空则 @ 不响应） */
+  zoteroDir: string;
+  /** 编辑器主题 id（Typora 风格配色，见 lib/editorThemes.ts） */
+  editorTheme?: string;
+  /** v0.10.42：应用是否处于深色外观——深色时浅色编辑器配色不再套用（中心栏随深色主题） */
+  appDark?: boolean;
+  /** 主题配色变体 id（缺省用主题默认配色） */
+  editorPalette?: string;
+  /** 编辑器字体栈 id（system = 跟随系统） */
+  editorFont?: string;
+  /** 编辑器字号（px） */
+  editorFontSize?: number;
+  /** 是否显示「源码」模式切换（缺省 false） */
+  showCodeMode?: boolean;
+  /** 目录树联动打开文件的请求（n 递增，重复点同一文件也触发切换） */
+  openFileReq: { rel: string; n: number } | null;
+  /** ⌘W 关闭当前标签页的请求（n 递增） */
+  closeTabReq?: { n: number } | null;
+  /** 树/外部变化计数；活动标签干净时自动重新读盘 */
+  refreshTree: number;
+  onChanged: () => void;
+  onSnapshot: () => Promise<void>;
+  /** @ 导入失败等错误的展示出口（App 级横幅） */
+  onError: (msg: string) => void;
+  /** 普通信息展示出口（App 级横幅，如 front matter 补全结果） */
+  onInfo?: (msg: string) => void;
+  /** 反向链接跳转（打开库内其他文件） */
+  onOpenFile?: (rel: string) => void;
+  /** 活动标签变化时上报（顶部工具条面包屑） */
+  onActiveTabChange?: (rel: string) => void;
+}
+
+interface Tab {
+  rel: string;
+  dirty: boolean;
+  /** 磁盘上已不存在（被删除或改名） */
+  missing?: boolean;
+}
+
+function tabName(rel: string): string {
+  return rel.split("/").pop() ?? rel;
+}
+
+// —— CodeMirror 主题：直接引用应用 CSS 变量，配色方案/深浅主题自动联动 ——
+
+const cmTheme = EditorView.theme({
+  "&": {
+    fontSize: "var(--editor-size, 13px)",
+    fontFamily: "var(--editor-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)",
+    color: "var(--ink)",
+    backgroundColor: "transparent",
+    height: "100%",
+  },
+  ".cm-content": {
+    caretColor: "var(--accent)",
+    padding: "16px 0",
+  },
+  ".cm-cursor": { borderLeftColor: "var(--accent)" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+    backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent) !important",
+  },
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--accent) 6%, transparent)" },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    color: "var(--ink-secondary)",
+    border: "none",
+    fontSize: "11px",
+  },
+  ".cm-lineNumbers .cm-gutterElement": { minWidth: "2.2em" },
+  // @ 文献补全弹窗：随应用配色方案联动
+  ".cm-tooltip": {
+    backgroundColor: "var(--bg-card)",
+    border: "1px solid var(--hairline)",
+    color: "var(--ink)",
+    borderRadius: "8px",
+    overflow: "hidden",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "3px 8px" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    backgroundColor: "var(--accent)",
+    color: "#fff",
+  },
+  ".cm-tooltip-autocomplete ul li[aria-selected] .cm-completionDetail": { color: "rgba(255,255,255,0.75)" },
+  ".cm-completionDetail": { color: "var(--ink-secondary)", fontStyle: "normal", marginLeft: "8px" },
+  // @ 下拉每项：第一行 slug+作者（12px），第二行起完整标题（10px，允许折 3 行）
+  ".cm-tooltip.cm-tooltip-autocomplete .cm-completionLabel": { fontSize: "12px" },
+  ".cm-tooltip-autocomplete ul li[aria-selected] .cm-completionLabel": { color: "inherit" },
+  ".cm-at-title": {
+    fontSize: "10px",
+    lineHeight: "1.4",
+    color: "var(--ink-secondary)",
+    whiteSpace: "normal",
+    maxWidth: "300px",
+    display: "-webkit-box",
+    WebkitLineClamp: "3",
+    WebkitBoxOrient: "vertical",
+    overflow: "hidden",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li:has(.cm-at-title)": { padding: "4px 8px" },
+  ".cm-completionInfo": {
+    backgroundColor: "var(--bg-card)",
+    border: "1px solid var(--hairline)",
+    color: "var(--ink)",
+    borderRadius: "8px",
+    padding: "6px 8px",
+  },
+  // @ 文献引用：圆角矩形高亮（颜色随编辑器主题走）
+  ".cm-zot-mention": {
+    borderRadius: "6px",
+    padding: "0 4px",
+    margin: "0 1px",
+    backgroundColor: "color-mix(in srgb, var(--accent) 13%, transparent)",
+    border: "1px solid color-mix(in srgb, var(--accent) 38%, transparent)",
+    color: "var(--accent)",
+    fontWeight: "500",
+  },
+});
+
+// —— @ 引用圆角矩形高亮：扫描可见范围，给 @slug（含中文 slug）加装饰 ——
+
+const mentionMark = Decoration.mark({ class: "cm-zot-mention" });
+
+function buildMentions(view: EditorView): DecorationSet {
+  const b = new RangeSetBuilder<Decoration>();
+  // 匹配 @slug：slug 为 非空白、非全角括号/标点 的连续串（插入格式为 @slug（姓 年份 …））
+  const re = /(^|[\s「『（(\[{])@[^\s@（）()，,。.；;：:！!？?"'》」』\]}]+/gu;
+  for (const { from, to } of view.visibleRanges) {
+    const text = view.state.doc.sliceString(from, to);
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+      const start = from + m.index + m[1].length;
+      const end = start + (m[0].length - m[1].length);
+      if (end > start) b.add(start, end, mentionMark);
+    }
+  }
+  return b.finish();
+}
+
+// —— v0.10.98 PDF 标签页浏览位置记忆（会话内）：key = 项目根+相对路径，比例制 ——
+const pdfPosMem = new Map<string, { y: number; x: number }>();
+
+// —— PDF 页锚点（MinerU 产物中的 <!-- page N of M --> 标记） ——
+const PAGE_MARK_RE = /<!--\s*page\s+(\d+)\s+of\s+(\d+)\s*-->/g;
+
+// —— 大纲导航 ——
+
+export interface OutlineItem {
+  level: number;
+  text: string;
+  /** 标题行在文档中的偏移（行首 # 的位置） */
+  pos: number;
+}
+
+/** 扫描 Markdown 标题（ATX 式，允许前导空格 ≤3），返回大纲 */
+function scanOutline(doc: string): OutlineItem[] {
+  const items: OutlineItem[] = [];
+  let pos = 0;
+  for (const line of doc.split("\n")) {
+    const m = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (m) items.push({ level: m[1].length, text: m[2].slice(0, 60), pos });
+    pos += line.length + 1;
+  }
+  return items;
+}
+
+/** 光标位置所在页（pos 之前最后一个页标记） */
+function pageAt(text: string, pos: number): { n: number; total: number } | null {
+  PAGE_MARK_RE.lastIndex = 0;
+  let cur: { n: number; total: number } | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = PAGE_MARK_RE.exec(text)) !== null) {
+    if (m.index > pos) break;
+    cur = { n: Number(m[1]), total: Number(m[2]) };
+  }
+  return cur;
+}
+
+/** 第 target 页标记在文档中的位置 */
+function pagePos(text: string, target: number): number | null {
+  PAGE_MARK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = PAGE_MARK_RE.exec(text)) !== null) {
+    if (Number(m[1]) === target) return m.index;
+  }
+  return null;
+}
+
+/** v0.10.75（用户裁定）：源码模式已开放编辑；isReadOnlyRel 现在只表示「literature 文献稿」
+ *  （决定阅读模式默认/融合视图/@补全的文献上下文），不再绑定编辑器只读。批注仍走 notes/ 通道 */
+/** 文献转存稿：literature/<slug>/paper.md（阅读模式默认开启） */
+export function isPaperRel(rel: string): boolean {
+  return /(^|\/)literature\/[^/]+\/paper\.md$/.test(rel);
+}
+
+export function isReadOnlyRel(rel: string): boolean {
+  return rel.startsWith("literature/") && rel.endsWith(".md");
+}
+
+/** 图像标签页（png/jpg/jpeg，含 .clean.png 增强产物） */
+function isImageRel(rel: string): boolean {
+  return /\.(png|jpe?g)$/i.test(rel);
+}
+
+/** 图像预览：data URL 加载 + 缩放 + 原图/增强图对照 */
+function ImageViewer({
+  root,
+  rel,
+  onOcrDone,
+  onError,
+}: {
+  root: string;
+  rel: string;
+  onOcrDone?: (mdRel: string) => void;
+  onError?: (msg: string) => void;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [alt, setAlt] = useState<{ label: string; rel: string; url: string } | null>(null);
+  const [showAlt, setShowAlt] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [err, setErr] = useState<string | null>(null);
+  const [ocring, setOcring] = useState(false);
+
+  const runOcr = async () => {
+    if (ocring) return;
+    setOcring(true);
+    setErr(null);
+    convertStart(rel, "手写识别中…");
+    try {
+      const r = await imageOcr(root, rel);
+      convertFinish(rel, true, r.mdPath);
+      // 通知 App 层编排后续流程（PaddleOCR → AI 校对；其余引擎仅作记录）
+      emitOcrDone({
+        root,
+        // v0.10.60：合成笔记可能已按标题改名——校对要找新路径的原稿
+        imageRel: r.imageRel ?? rel,
+        noteRel: r.mdPath,
+        engine: r.paddleJsonRel ? "paddleocr" : "mineru",
+        ocrMd: r.ocrMd,
+        jsonRel: r.paddleJsonRel,
+        // v0.11.29：EditorPane 的 imageOcr 不产扫描版页图 → 空=旧的原照路径
+        scanPages: [],
+      });
+      onOcrDone?.(r.mdPath);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      convertFinish(rel, false, msg);
+      if (onError) onError(`手写识别失败：${msg}`);
+      else setErr(msg);
+    } finally {
+      setOcring(false);
+    }
+  };
+
+  const isClean = rel.toLowerCase().endsWith(".clean.png");
+  // 原图 ↔ 增强图 的互查候选路径
+  const altCandidates: { label: string; rel: string }[] = isClean
+    ? [".png", ".jpg", ".jpeg"].map((ext) => ({
+        label: "原图",
+        rel: rel.replace(/\.clean\.png$/i, ext),
+      }))
+    : [
+        {
+          label: "增强图",
+          rel: rel.replace(/\.(png|jpe?g)$/i, "") + ".clean.png",
+        },
+      ];
+
+  useEffect(() => {
+    let dead = false;
+    setZoom(1);
+    setShowAlt(false);
+    setErr(null);
+    setUrl(null);
+    setAlt(null);
+    imageDataUrl(root, rel)
+      .then((u) => !dead && setUrl(u))
+      .catch((e) => !dead && setErr(String(e)));
+    // 探测对照图是否存在（依次尝试候选，命中第一个即停）
+    (async () => {
+      for (const c of altCandidates) {
+        if (c.rel === rel) continue;
+        try {
+          const u = await imageDataUrl(root, c.rel);
+          if (dead) return;
+          setAlt({ ...c, url: u });
+          return;
+        } catch {
+          /* 不存在则试下一个 */
+        }
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, rel]);
+
+  const curUrl = showAlt && alt ? alt.url : url;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 text-[11px]"
+        style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+      >
+        <span className="font-medium" style={{ color: "var(--ink)" }}>
+          {tabName(showAlt && alt ? alt.rel : rel)}
+        </span>
+        {isClean && <span className="rounded px-1" style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent)" }}>扫描增强</span>}
+        {alt && (
+          <button
+            className="btn-ghost rounded border px-1.5 py-0.5"
+            style={{ borderColor: "var(--hairline)" }}
+            onClick={() => setShowAlt((v) => !v)}
+          >
+            {showAlt ? `看${isClean ? "增强" : "原"}` : `对照${alt.label}`}
+          </button>
+        )}
+        <span className="ml-auto flex items-center gap-1">
+          <button
+            className="btn-ghost rounded border px-1.5 py-0.5"
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={ocring}
+            title="MinerU 手写识别（本地引擎），结果写回同 stem 笔记占位或 <stem>-ocr.md"
+            onClick={() => void runOcr()}
+          >
+            {ocring ? "识别中…" : "🔤 手写识别"}
+          </button>
+          <button className="btn-ghost rounded border px-1.5 py-0.5" style={{ borderColor: "var(--hairline)" }} onClick={() => setZoom((z) => Math.max(0.2, +(z / 1.2).toFixed(2)))}>−</button>
+          <button className="btn-ghost w-12 rounded border px-1 py-0.5 text-center" style={{ borderColor: "var(--hairline)" }} onClick={() => setZoom(1)} title="复位到 100%">
+            {Math.round(zoom * 100)}%
+          </button>
+          <button className="btn-ghost rounded border px-1.5 py-0.5" style={{ borderColor: "var(--hairline)" }} onClick={() => setZoom((z) => Math.min(5, +(z * 1.2).toFixed(2)))}>＋</button>
+        </span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto" style={{ background: "var(--bg, transparent)" }}>
+        {err && (
+          <div className="p-4 text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+            图像加载失败：{err}
+          </div>
+        )}
+        {!err && !curUrl && (
+          <div className="p-4 text-[13px]" style={{ color: "var(--ink-secondary)" }}>加载中…</div>
+        )}
+        {curUrl && (
+          <div className="flex min-h-full justify-center p-4">
+            <img
+              src={curUrl}
+              alt={rel}
+              draggable={false}
+              style={{
+                width: `${zoom * 100}%`,
+                maxWidth: zoom <= 1 ? "100%" : undefined,
+                objectFit: "contain",
+                imageRendering: zoom > 2 ? "pixelated" : undefined,
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** PDF 标签页 */
+function isPdfRel(rel: string): boolean {
+  return /\.pdf$/i.test(rel);
+}
+
+/** 渲染倍率上限（zoom × dpr 的乘积封顶，防误触放大爆内存） */
+const MAX_RENDER_SCALE = 8;
+
+/** PDF 预览：pdf.js 逐页 canvas。
+ *  - 渲染倍率 = 缩放 × devicePixelRatio，高分屏（Retina）同样清晰
+ *  - 缩放：工具栏 ＋/－/百分比，或 ⌘/Ctrl + 滚轮；「适应宽度」默认开
+ *  - 跳页：页码输入回车 / ◀ ▶；滚动时实时显示当前页
+ *  - 页数过多时仅渲染前 300 页 */
+function PdfViewer({
+  root,
+  rel,
+  appDark,
+  onConverted,
+  onError,
+}: {
+  root: string;
+  rel: string;
+  appDark?: boolean;
+  onConverted?: (mdRel: string) => void;
+  onError?: (msg: string) => void;
+}) {
+  const [numPages, setNumPages] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [rendering, setRendering] = useState(false);
+  // v0.10.44 渲染失败页码（逐页隔离后不应再出现整轮中断，留作可见提示）
+  const [failedPages, setFailedPages] = useState<number[]>([]);
+  const [converting, setConverting] = useState(false);
+  const [curPage, setCurPage] = useState(1);
+  const [pageInput, setPageInput] = useState("");
+  // zoom：1 = 100%（CSS 像素与 PDF pt 等大）；fitW 时忽略 zoom，按容器宽度算
+  const [zoom, setZoomState] = useState(1);
+  const [fitW, setFitW] = useState(true);
+  const [fitTick, setFitTick] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const docRef = useRef<import("pdfjs-dist").PDFDocumentProxy | null>(null);
+  const canvasesRef = useRef<HTMLCanvasElement[]>([]);
+  const baseSizeRef = useRef<{ w: number; h: number }[]>([]);
+  const tokenRef = useRef(0);
+  // v0.10.33 触控板 pinch 手势合并：一次手势吐几十个小 delta 事件，
+  // 期间只改 canvas 的 CSS 尺寸做即时预览（不触发 React 重渲染/重绘位图），
+  // 手势结束（150ms 无新事件）后一次性提交有效倍率 → 只重绘一轮。
+  const gestureRef = useRef<{ base: number; delta: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  // v0.10.44 渲染串行链：新一轮渲染必须等上一轮完全退出再开始。
+  // 否则容器尺寸变化（滚动条出现、精修后目录树刷新挤占 pane 宽度等）触发
+  // fitTick 重渲染时，两轮会并发对同一 canvas 调 page.render()，
+  // pdf.js 抛「Cannot use the same canvas during multiple render() operations」，
+  // 两轮相继死亡 → 只显示第一页（其余页空白占位、无报错）。
+  const renderChainRef = useRef<Promise<void>>(Promise.resolve());
+  // v0.10.64：离屏重绘用的共享 scratch canvas（渲染链串行，单实例安全复用）
+  const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // v0.10.64：工具栏缩放动作的滚动锚点（比例制，渲染 effect 置完 CSS 尺寸后消费）
+  const zoomAnchorRef = useRef<{ ratioY: number; oy: number; ratioX: number; ox: number } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const fitWRef = useRef(fitW);
+  fitWRef.current = fitW;
+
+  /** 当前 CSS 口径的有效倍率（不含 dpr） */
+  const cssScaleOf = useCallback((pageW: number) => {
+    if (!fitWRef.current) return zoomRef.current;
+    const cw = (containerRef.current?.clientWidth ?? 800) - 8;
+    return Math.max(0.2, Math.min(6, cw / pageW));
+  }, []);
+
+  // v0.10.98 标签页浏览位置记忆（会话内，比例制）——PDF 标签页切走再切回不再回开头。
+  // 占位 canvas 加载时即带 CSS 尺寸，scrollHeight 早稳定；恢复跟随 numPages（加载完再落位）。
+  const pdfMemKey = `${root}::${rel}`;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const save = () => {
+      if (el.scrollHeight > 0) {
+        pdfPosMem.set(pdfMemKey, {
+          y: el.scrollTop / el.scrollHeight,
+          x: el.scrollWidth > el.clientWidth ? el.scrollLeft / el.scrollWidth : 0,
+        });
+      }
+    };
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        save();
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      save();
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [pdfMemKey]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || numPages === 0) return;
+    const saved = pdfPosMem.get(pdfMemKey);
+    if (!saved) return;
+    let t2 = 0;
+    const t1 = requestAnimationFrame(() => {
+      t2 = requestAnimationFrame(() => {
+        if (el.scrollHeight > 0) el.scrollTop = saved.y * el.scrollHeight;
+        if (el.scrollWidth > el.clientWidth) el.scrollLeft = saved.x * el.scrollWidth;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(t1);
+      if (t2) cancelAnimationFrame(t2);
+    };
+  }, [pdfMemKey, numPages]);
+
+  const convert = async () => {
+    if (converting) return;
+    setConverting(true);
+    setErr(null);
+    convertStart(rel, "准备转换…");
+    try {
+      // 用设置里选定的 PDF 引擎（不再硬编码 mineru）
+      const { loadSettings } = await import("../lib/settings");
+      const engine = loadSettings().pdfEngine ?? "mineru";
+      const r = await pdfConvert(root, rel, engine);
+      convertFinish(rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`);
+      // 通知 App 层编排后续流程（LLM 质检）
+      emitPdfConverted({ root, rel, mdPath: r.mdPath, jsonRel: r.jsonRel ?? null });
+      onConverted?.(r.mdPath);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      convertFinish(rel, false, msg);
+      if (onError) onError(`PDF 转换失败：${msg}`);
+      else setErr(msg);
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  // —— 加载文档 + 建占位 canvas（记录每页 1x 尺寸，供缩放/布局用） ——
+  useEffect(() => {
+    let dead = false;
+    let doc: import("pdfjs-dist").PDFDocumentProxy | null = null;
+    tokenRef.current++;
+    setErr(null);
+    setNumPages(0);
+    setCurPage(1);
+    setLoading(true);
+    void (async () => {
+      try {
+        const pdfjs = await import("pdfjs-dist");
+        const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+        const dataUrl = await pdfDataUrl(root, rel);
+        const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        doc = await pdfjs.getDocument({ data: bytes }).promise;
+        if (dead) return;
+        const total = Math.min(doc.numPages, 300);
+        const container = containerRef.current;
+        if (!container) return;
+        container.innerHTML = "";
+        const canvases: HTMLCanvasElement[] = [];
+        const base: { w: number; h: number }[] = [];
+        for (let p = 1; p <= total; p++) {
+          const page = await doc.getPage(p);
+          const vp = page.getViewport({ scale: 1 });
+          base.push({ w: vp.width, h: vp.height });
+          const c = document.createElement("canvas");
+          c.style.margin = "0 auto 12px";
+          c.style.display = "block";
+          c.style.boxShadow = "0 1px 4px rgba(0,0,0,0.25)";
+          // 先按当前缩放摆好 CSS 尺寸，渲染完成前页面不塌陷
+          const s = cssScaleOf(vp.width);
+          c.style.width = `${vp.width * s}px`;
+          c.style.height = `${vp.height * s}px`;
+          container.appendChild(c);
+          canvases.push(c);
+          page.cleanup();
+        }
+        if (dead) return;
+        canvasesRef.current = canvases;
+        baseSizeRef.current = base;
+        docRef.current = doc;
+        setNumPages(total);
+        setLoading(false);
+      } catch (e) {
+        if (!dead) {
+          setErr(String(e));
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      dead = true;
+      tokenRef.current++;
+      docRef.current = null;
+      canvasesRef.current = [];
+      baseSizeRef.current = [];
+      void doc?.destroy();
+    };
+  }, [root, rel, cssScaleOf]);
+
+  // —— 渲染 / 缩放重渲染（token 取消旧任务；先统一改 CSS 尺寸防滚动条跳动） ——
+  // v0.10.44：逐页隔离失败 + 20s 看门狗。此前任何一页 render 抛错/卡死都会让整个
+  // 循环静默中断（表现为「只能显示第一页」，后续页全是空白占位 canvas 且无报错），
+  // 且用户实测发生在 LLM 精修后切回 PDF 标签的场景——根因是单页故障拖垮整轮循环。
+  useEffect(() => {
+    const doc = docRef.current;
+    const total = numPages;
+    if (!doc || !total) return;
+    const token = ++tokenRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    const canvases = canvasesRef.current;
+    const base = baseSizeRef.current;
+    setRendering(true);
+    const run = async () => {
+      // 串行性由外层 .then 链保证（新 run 等旧 run 的循环整体落定），
+      // 此处只需确认自己没有在排队期间被更新的 run 取代
+      if (token !== tokenRef.current) return;
+      const failed: number[] = [];
+      for (let p = 1; p <= total; p++) {
+        const b = base[p - 1];
+        const c = canvases[p - 1];
+        if (!b || !c) continue;
+        const s = Math.min(MAX_RENDER_SCALE, cssScaleOf(b.w) * dpr);
+        c.style.width = `${(b.w * s) / dpr}px`;
+        c.style.height = `${(b.h * s) / dpr}px`;
+      }
+      // v0.10.64：工具栏缩放（＋/－/适应宽度）的滚动锚点在这里消费——
+      // CSS 尺寸刚按新倍率落定（同一同步块内），按比例还原滚动位置，画面围绕锚点缩放。
+      // 滚轮/pinch 手势不需要：previewGesture 每个 tick 都原地锚定，提交后尺寸不变。
+      const za = zoomAnchorRef.current;
+      zoomAnchorRef.current = null;
+      if (za) {
+        const sc = scrollRef.current;
+        if (sc && sc.scrollHeight > 0) {
+          sc.scrollTop = za.ratioY * sc.scrollHeight - za.oy;
+          if (sc.scrollWidth > sc.clientWidth) sc.scrollLeft = za.ratioX * sc.scrollWidth - za.ox;
+        }
+      }
+      // v0.10.64：可视区优先 + 离屏位图搬移，治缩放频闪——
+      //  1) 顺序按「距视口中心的距离」排：缩放后正在看的几页最先重绘，不用等全文 300 页轮完；
+      //  2) 先渲到离屏 canvas 再同步 drawImage 上屏：目标 canvas 的清屏与位图搬移在同一帧内
+      //     完成，可视页不再经历「清空 → 等待 render 完成」的白屏窗口（旧实现直接对可见
+      //     canvas 调 page.render，render 一 await 就是一帧以上的空白，逐页闪）。
+      const scroller = scrollRef.current;
+      let order: number[] = [];
+      for (let idx = 0; idx < total; idx++) order.push(idx);
+      if (scroller) {
+        const center = scroller.scrollTop + scroller.clientHeight / 2;
+        order = order
+          .map((idx) => {
+            const c = canvases[idx];
+            const d = c ? Math.abs(c.offsetTop + c.offsetHeight / 2 - center) : Infinity;
+            return { idx, d };
+          })
+          .sort((a, b) => a.d - b.d)
+          .map((x) => x.idx);
+      }
+      const scratch = scratchCanvasRef.current ?? (scratchCanvasRef.current = document.createElement("canvas"));
+      for (const idx of order) {
+        if (token !== tokenRef.current) return;
+        const p = idx + 1;
+        const b = base[idx];
+        const c = canvases[idx];
+        if (!b || !c) {
+          failed.push(p);
+          continue;
+        }
+        try {
+          const page = await doc.getPage(p);
+          if (token !== tokenRef.current) {
+            page.cleanup();
+            return;
+          }
+          const scale = Math.min(MAX_RENDER_SCALE, cssScaleOf(b.w) * dpr);
+          const viewport = page.getViewport({ scale });
+          const w = Math.floor(viewport.width);
+          const h = Math.floor(viewport.height);
+          // 看门狗：单页渲染卡死（WKWebView 上个别 PDF 的 render promise 永不落定）
+          // 时 cancel 该任务继续后续页，不再整轮陪葬
+          scratch.width = w;
+          scratch.height = h;
+          const task = page.render({ canvas: scratch, canvasContext: scratch.getContext("2d")!, viewport });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            task.promise,
+            new Promise<never>((_, rej) => {
+              timer = setTimeout(() => {
+                task.cancel();
+                rej(new Error("page render timeout"));
+              }, 20000);
+            }),
+          ]).finally(() => clearTimeout(timer));
+          page.cleanup();
+          // 同帧换页：清屏（width 赋值）与 drawImage 之间无 await，浏览器一帧内完成，
+          // 旧位图在新位图就绪前一直留在屏上 → 无白屏闪烁
+          const ctx = c.getContext("2d")!;
+          c.width = w;
+          c.height = h;
+          ctx.drawImage(scratch, 0, 0);
+        } catch (e) {
+          console.error(`[PdfViewer] 第 ${p} 页渲染失败:`, e);
+          failed.push(p);
+        }
+      }
+      if (token === tokenRef.current) {
+        setRendering(false);
+        setFailedPages(failed);
+      }
+    };
+    // 链式排队：effect 重入（fitTick 等）时新 run 排在旧 run 之后，而非并发
+    renderChainRef.current = renderChainRef.current.then(run, run);
+    return () => {
+      tokenRef.current++;
+    };
+  }, [numPages, zoom, fitW, fitTick, cssScaleOf]);
+
+  // 适应宽度模式下跟随窗口/pane 尺寸变化
+  useEffect(() => {
+    if (!fitW) return;
+    const el = containerRef.current;
+    if (!el) return;
+    let first = true;
+    const ro = new ResizeObserver(() => {
+      if (first) {
+        first = false;
+        return;
+      }
+      setFitTick((t) => t + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fitW]);
+
+  // —— 跳页 / 滚动同步当前页 ——
+  const goto = useCallback(
+    (n: number) => {
+      const t = Math.max(1, Math.min(numPages || 1, n));
+      canvasesRef.current[t - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setCurPage(t);
+    },
+    [numPages],
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !numPages) return;
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const box = el.getBoundingClientRect();
+        const midY = box.top + el.clientHeight / 2;
+        const canvases = canvasesRef.current;
+        let n = 1;
+        for (let i = 0; i < canvases.length; i++) {
+          const r = canvases[i].getBoundingClientRect();
+          if (r.top + r.height / 2 <= midY) n = i + 1;
+          else break;
+        }
+        setCurPage(n);
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+    };
+  }, [numPages]);
+
+  // —— 缩放操作 ——
+  const visualScaleNow = useCallback(async () => {
+    const doc = docRef.current;
+    const b = baseSizeRef.current[0];
+    if (!doc || !b) return zoomRef.current;
+    return cssScaleOf(b.w);
+  }, [cssScaleOf]);
+
+  /** 记录缩放前视口锚点（比例制）：工具栏按钮没有鼠标坐标，默认锚视口中心 */
+  const captureZoomAnchor = useCallback((clientX?: number, clientY?: number) => {
+    const el = scrollRef.current;
+    if (!el || el.scrollHeight === 0) return;
+    const rect = el.getBoundingClientRect();
+    const ox = clientX !== undefined ? clientX - rect.left : el.clientWidth / 2;
+    const oy = clientY !== undefined ? clientY - rect.top : el.clientHeight / 2;
+    zoomAnchorRef.current = {
+      ratioY: (el.scrollTop + oy) / el.scrollHeight,
+      oy,
+      ratioX: el.scrollWidth > el.clientWidth ? (el.scrollLeft + ox) / el.scrollWidth : 0,
+      ox,
+    };
+  }, []);
+
+  const applyZoomStep = useCallback((factor: number) => {
+    void visualScaleNow().then((s) => {
+      captureZoomAnchor();
+      setFitW(false);
+      setZoomState(Math.max(0.3, Math.min(6, s * factor)));
+    });
+  }, [visualScaleNow, captureZoomAnchor]);
+
+  const zoomTo = useCallback((z: number) => {
+    captureZoomAnchor();
+    setFitW(false);
+    setZoomState(Math.max(0.3, Math.min(6, z)));
+  }, [captureZoomAnchor]);
+
+  const toggleFit = useCallback(() => {
+    if (fitW) {
+      // 关闭时按当前视觉倍率接管，页面不跳动
+      void visualScaleNow().then((s) => {
+        captureZoomAnchor();
+        setZoomState(s);
+        setFitW(false);
+      });
+    } else {
+      captureZoomAnchor();
+      setFitW(true);
+    }
+  }, [fitW, visualScaleNow, captureZoomAnchor]);
+
+  // ⌘/Ctrl + 滚轮缩放
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // 手势期间仅改 CSS 尺寸预览，结束后再提交（见 gestureRef 注释）。
+    // v0.10.64：每个 tick 都以鼠标位置为锚点——缩放前记录指针下的内容比例，
+    // 改完尺寸同步还原滚动位置（用户实测：缩放中心漂移、画面向上收缩）。
+    const previewGesture = (s: number, cx: number, cy: number) => {
+      const base = baseSizeRef.current;
+      const canvases = canvasesRef.current;
+      const rect = el.getBoundingClientRect();
+      const ox = cx - rect.left;
+      const oy = cy - rect.top;
+      const ratioY = el.scrollHeight > 0 ? (el.scrollTop + oy) / el.scrollHeight : 0;
+      const ratioX = el.scrollWidth > el.clientWidth ? (el.scrollLeft + ox) / el.scrollWidth : 0;
+      for (let i = 0; i < canvases.length; i++) {
+        canvases[i].style.width = `${base[i].w * s}px`;
+        canvases[i].style.height = `${base[i].h * s}px`;
+      }
+      // 尺寸同步落定（强制一次 layout 后读 scrollHeight），按比例还原指针下的内容点
+      if (el.scrollHeight > 0) el.scrollTop = ratioY * el.scrollHeight - oy;
+      if (el.scrollWidth > el.clientWidth) el.scrollLeft = ratioX * el.scrollWidth - ox;
+    };
+    const commitGesture = () => {
+      const g = gestureRef.current;
+      gestureRef.current = null;
+      if (!g) return;
+      // pinch 张开（两指外扩）deltaY 为负 → 放大：符号必须取反
+      const final = Math.max(0.3, Math.min(6, g.base * Math.pow(1.15, -g.delta / 200)));
+      // 与当前视觉倍率几乎一致就不提交：避免无谓的整轮位图重绘（频闪主因之一）
+      if (Math.abs(final - cssScaleOf(baseSizeRef.current[0]?.w ?? 612)) < 0.002) return;
+      setFitW(false);
+      setZoomState(final);
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      let g = gestureRef.current;
+      if (!g) {
+        g = { base: cssScaleOf(baseSizeRef.current[0]?.w ?? 612), delta: 0, timer: null };
+        gestureRef.current = g;
+      }
+      g.delta += d;
+      previewGesture(Math.max(0.3, Math.min(6, g.base * Math.pow(1.15, -g.delta / 200))), e.clientX, e.clientY);
+      if (g.timer) clearTimeout(g.timer);
+      g.timer = setTimeout(commitGesture, 150);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      const g = gestureRef.current;
+      if (g?.timer) clearTimeout(g.timer);
+      gestureRef.current = null;
+    };
+  }, [cssScaleOf]);
+
+  const tbBtn =
+    "btn-ghost rounded border px-1.5 py-0.5 leading-none" + (rendering ? " opacity-60" : "");
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 text-[11px]"
+        style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+      >
+        <span className="font-medium" style={{ color: "var(--ink)" }}>{tabName(rel)}</span>
+        <span>PDF 浏览</span>
+        {numPages > 0 && <span>共 {numPages} 页</span>}
+        {rendering && !loading && <span>渲染中…</span>}
+        {failedPages.length > 0 && (
+          <span style={{ color: "var(--accent)" }} title={`第 ${failedPages.join("、")} 页渲染失败（已跳过，其余页不受影响）`}>
+            ⚠ {failedPages.length} 页渲染失败
+          </span>
+        )}
+
+        {/* 跳页 */}
+        <span className="ml-2 inline-flex items-center gap-1">
+          <button
+            className={tbBtn}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages || converting}
+            title="上一页"
+            onClick={() => goto(curPage - 1)}
+          >
+            ◀
+          </button>
+          <input
+            className="w-10 rounded border px-1 py-0.5 text-center"
+            style={{ borderColor: "var(--hairline)", background: "transparent", color: "var(--ink)" }}
+            value={pageInput}
+            placeholder={String(curPage)}
+            onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ""))}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              const n = parseInt(pageInput, 10);
+              if (n >= 1) goto(n);
+              setPageInput("");
+            }}
+            title="输入页码，回车跳转"
+          />
+          <span>/ {numPages || "–"}</span>
+          <button
+            className={tbBtn}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages || converting}
+            title="下一页"
+            onClick={() => goto(curPage + 1)}
+          >
+            ▶
+          </button>
+        </span>
+
+        {/* 缩放 */}
+        <span className="inline-flex items-center gap-1">
+          <button
+            className={tbBtn}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages}
+            title="缩小（⌘/Ctrl + 滚轮亦可）"
+            onClick={() => applyZoomStep(1 / 1.2)}
+          >
+            －
+          </button>
+          <button
+            className={tbBtn + " min-w-12"}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages}
+            title="实际大小（100%）"
+            onClick={() => zoomTo(1)}
+          >
+            {fitW ? "适应宽度" : `${Math.round(zoom * 100)}%`}
+          </button>
+          <button
+            className={tbBtn}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages}
+            title="放大（⌘/Ctrl + 滚轮亦可）"
+            onClick={() => applyZoomStep(1.2)}
+          >
+            ＋
+          </button>
+          <button
+            className={tbBtn + (fitW ? " is-on" : "")}
+            style={{ borderColor: "var(--hairline)" }}
+            disabled={!numPages}
+            title="适应窗口宽度（随窗口自动调整）"
+            onClick={toggleFit}
+          >
+            适应宽度
+          </button>
+        </span>
+
+        <button
+          className="btn-ghost ml-auto rounded border px-1.5 py-0.5"
+          style={{ borderColor: "var(--hairline)" }}
+          disabled={converting}
+          title="按设置里的引擎转换（PDF → Markdown，页码锚点 + 公式），后台运行；结果保存在 PDF 同目录"
+          onClick={() => void convert()}
+        >
+          {converting ? "转换中…（后台运行，可继续干活）" : "⇪ 转为 Markdown"}
+        </button>
+      </div>
+      <div
+        ref={scrollRef}
+        className={"min-h-0 flex-1 overflow-auto p-4" + (appDark ? " pdf-dark" : "")}
+        style={{ background: "var(--bg, transparent)" }}
+      >
+        {err && (
+          <div className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>PDF 加载失败:{err}</div>
+        )}
+        {!err && loading && (
+          <div className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>PDF 加载中…</div>
+        )}
+        <div ref={containerRef} />
+      </div>
+    </div>
+  );
+}
+
+const mentionPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildMentions(view);
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged || u.viewportChanged) this.decorations = buildMentions(u.view);
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
+// 自定义高亮：标题用强调色，代码/引用/链接按墨色层级
+const highlight = HighlightStyle.define([
+  { tag: tags.heading1, fontWeight: "700", fontSize: "1.25em", color: "var(--ink)" },
+  { tag: tags.heading2, fontWeight: "700", fontSize: "1.12em", color: "var(--ink)" },
+  { tag: tags.heading3, fontWeight: "600", color: "var(--ink)" },
+  { tag: tags.heading4, fontWeight: "600", color: "var(--ink)" },
+  { tag: [tags.strong], fontWeight: "700", color: "var(--ink)" },
+  { tag: [tags.emphasis], fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: tags.monospace, color: "var(--accent)" },
+  { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
+  { tag: tags.url, color: "var(--ink-secondary)" },
+  { tag: tags.quote, color: "var(--ink-secondary)", fontStyle: "italic" },
+  { tag: tags.list, color: "var(--accent)" },
+  { tag: tags.meta, color: "var(--ink-secondary)" },
+  { tag: tags.comment, color: "var(--ink-secondary)", fontStyle: "italic" },
+]);
+
+/** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange }: Props) {
+  // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
+  atCtx.root = project.root;
+  atCtx.zoteroDir = zoteroDir;
+  atCtx.onChanged = onChanged;
+  atCtx.onSnapshot = onSnapshot;
+  atCtx.onError = onError;
+  const [tabs, setTabs] = useState<Tab[]>([{ rel: "project.md", dirty: false }]);
+  const [active, setActive] = useState("project.md");
+  // 活动标签上报顶部工具条（面包屑）
+  useEffect(() => {
+    onActiveTabChange?.(active);
+  }, [active, onActiveTabChange]);
+  const [savedAt, setSavedAt] = useState<Date | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastReq = useRef(0);
+  const hostRef = useRef<HTMLDivElement>(null);
+  // v0.10.64：@ 文献补全弹窗（共享 store 订阅——源码模式的检测/按键在 CM 扩展层跑，不经 React）
+  const atPopup = useSyncExternalStore(subscribeAtPopup, getAtPopup);
+  const [pageInfo, setPageInfo] = useState<{ n: number; total: number } | null>(null);
+  // 大纲导航：标题列表 + 展开态（仅展开时随输入增量重算）
+  const [outline, setOutline] = useState<OutlineItem[]>([]);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const outlineOpenRef = useRef(false);
+  const outlineTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  outlineOpenRef.current = outlineOpen;
+  // 渲染模式（代码 ↔ 预览）：开启时隐藏编辑器，用 marked 渲染 HTML；输入 400ms 后增量刷新
+  const [previewOn, setPreviewOn] = useState(false);
+  const previewOnRef = useRef(false);
+  // v0.11.49：编辑模式（渲染面）查找/替换条（⌘F；源码模式用 CM 自带 search 面板）
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findRep, setFindRep] = useState("");
+  const [findCount, setFindCount] = useState(0);
+  const findIdxRef = useRef(0);
+  const findQueryRef = useRef("");
+  const findOpenRef = useRef(false);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ fmHtml: string; bodyHtml: string }>({ fmHtml: "", bodyHtml: "" });
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  previewOnRef.current = previewOn;
+  // 论文阅读模式（resomark 风格分页排版）：纯阅读视图，数据源仍是 CodeMirror 文档
+  const [readMode, setReadMode] = useState(false);
+  const readModeRef = useRef(false);
+  readModeRef.current = readMode;
+  const [readMd, setReadMd] = useState("");
+  const [compareOn, setCompareOn] = useState(false);
+  const compareOnRef = useRef(false);
+  compareOnRef.current = compareOn;
+  // —— v0.10.58：模式切换视口保持 ——
+  /** 切换前记录 {目标模式, 滚动比例}，切换后还原（不跳回文首） */
+  const posRestoreRef = useRef<{ mode: "code" | "preview" | "read" | "compare"; frac: number } | null>(null);
+  /** 渲染模式滚动容器（阅读/对照模式经各自 wrapper 查内部滚动区） */
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const readWrapRef = useRef<HTMLDivElement | null>(null);
+  const compareWrapRef = useRef<HTMLDivElement | null>(null);
+
+  /** 取某模式的滚动容器 */
+  const scrollElOf = useCallback((mode: "code" | "preview" | "read" | "compare"): HTMLElement | null => {
+    if (mode === "code") return viewRef.current?.scrollDOM ?? null;
+    if (mode === "preview") return previewScrollRef.current;
+    if (mode === "read") return readWrapRef.current?.querySelector(".paper-scroll") ?? null;
+    return compareWrapRef.current?.querySelector(".flip-scroll") ?? null;
+  }, []);
+  const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Notion 式可编辑渲染面：焦点守卫（焦点在渲染面时不做整篇重渲染）+ 回写防抖
+  const previewFocusedRef = useRef(false);
+  const previewBodyRef = useRef<HTMLDivElement>(null);
+  const previewEditTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewPasteInstalledRef = useRef(false);
+  // v0.10.64：点弹窗外关闭（捕获阶段）——渲染模式有 blur 兜底，源码模式 CM 失焦没有统一出口；
+  // 弹窗自身与编辑器/预览面内的点击不算（预览面 mousedown 有 preventDefault 链）
+  useEffect(() => {
+    if (!atPopup.open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      if (t.closest("[data-at-popup]")) return;
+      if (t.closest(".cm-editor")) return;
+      const pb = previewBodyRef.current;
+      if (pb && pb.contains(t)) return;
+      closeAtPopup();
+    };
+    window.addEventListener("mousedown", onDown, true);
+    return () => window.removeEventListener("mousedown", onDown, true);
+  }, [atPopup.open]);
+  // 反向链接 slug：文献转存稿的 slug（literature/<slug>/paper.md → <slug>）
+  const readOnlySlug = isReadOnlyRel(active) ? active.split("/")[1] : null;
+  // 渲染模式图片注水：预览 HTML 里 img 只有 data-rh-img 占位，这里异步换成 data URL
+  useEffect(() => {
+    if (!previewOn || isMediaTab) return;
+    const el = previewBodyRef.current;
+    if (!el) return;
+    let dead = false;
+    void hydrateImages(el, project.root, active).then(() => {
+      if (dead) return;
+      // 注水不触发 React 重渲染；但 src 变更后需要让浏览器重排——读 offsetWidth 强制 reflow 无必要，
+      // 图片自然 onload 显示。此处仅兜底：注水后若文档仍是最新（无编辑进行中），无需动作。
+    });
+    return () => {
+      dead = true;
+    };
+    // previewDoc.bodyHtml 变化（输入增量刷新/切文件）后需重新注水
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewOn, previewDoc.bodyHtml, active, project.root]);
+
+  // Zotero 目录变化时（如设置里补填）重新预热 @ 补全缓存
+  useEffect(() => {
+    void ensureZotero(zoteroDir);
+  }, [zoteroDir]);
+
+  // —— v0.11.57：悬停未解析 @slug → 查 Zotero（本地 sqlite 优先，未配置/失败回退 Web API）——
+  const lookupCite = useCallback((slug: string): Promise<ZoteroItem | null> => {
+    const cached = zotLookupCache.get(slug);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const inflight = zotLookupInflight.get(slug);
+    if (inflight) return inflight;
+    if (!isTauri) return Promise.resolve(null);
+    const p = (async () => {
+      let hit: ZoteroItem | null = null;
+      try {
+        hit = await zoteroLookup(zoteroDir.trim(), slug);
+        if (hit) zotLookupSrc.set(slug, "local");
+      } catch {
+        /* 本地库不可用（未装 Zotero/路径不对）→ 回退 Web */
+      }
+      if (!hit) {
+        try {
+          const web = await loadZotWebCfgOnce();
+          if (web) {
+            hit = await zoteroWebLookup(web.cfg, slug);
+            if (hit) zotLookupSrc.set(slug, "web");
+          }
+        } catch {
+          hit = null;
+        }
+      }
+      zotLookupCache.set(slug, hit);
+      return hit;
+    })().finally(() => {
+      zotLookupInflight.delete(slug);
+    });
+    zotLookupInflight.set(slug, p);
+    return p;
+  }, [zoteroDir]);
+
+  /** 浮窗「拉取到项目」：按查询时的数据源导入（本地/Web 同 key），成功后刷新目录树 */
+  const pullCiteItem = useCallback(async (slug: string, item: ZoteroItem): Promise<void> => {
+    let r: ImportResult;
+    const src = zotLookupSrc.get(slug) ?? zotSource ?? "local";
+    if (src === "web") {
+      const web = await loadZotWebCfgOnce();
+      if (!web) throw new Error("Zotero Web 配置不可用");
+      r = await zoteroWebImport(web.cfg, project.root, item.key);
+    } else {
+      r = await zoteroImport(project.root, zoteroDir, item.key);
+    }
+    onInfo?.(r.already ? `文献已在项目中：${r.relDir}` : `已从 Zotero 拉取：${r.relDir}`);
+    onChanged(); // 刷新目录树，literature/<slug>/ 出现
+  }, [project.root, zoteroDir, onChanged, onInfo]);
+
+  // 融合视图：收集锚定到本文的笔记（[[p.N]] 锚点）
+  const [fusionOn, setFusionOn] = useState(false);
+  const [fusionNotes, setFusionNotes] = useState<FusionNote[]>([]);
+  useEffect(() => {
+    if (!fusionActive || !isTauri) return;
+    let dead = false;
+    refFusion(project.root, readOnlySlug!)
+      .then((n) => {
+        if (!dead) setFusionNotes(n);
+      })
+      .catch(() => {
+        if (!dead) setFusionNotes([]);
+      });
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fusionOn, readOnlySlug, project.root]);
+  const fusionActive = fusionOn && readOnlySlug != null; // readOnlySlug 声明见下方反向链接处
+
+  const gotoPage = useCallback((delta: -1 | 1) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const text = view.state.doc.toString();
+    const cur = pageAt(text, view.state.selection.main.head);
+    if (!cur) return;
+    const target = pagePos(text, cur.n + delta);
+    if (target == null) return;
+    view.dispatch({ selection: { anchor: target }, scrollIntoView: true });
+    view.focus();
+  }, []);
+
+  // 大纲：展开时立即扫描当前文档；点击条目跳转光标到标题行
+  const toggleOutline = useCallback(() => {
+    setOutlineOpen((open) => {
+      const next = !open;
+      if (next) {
+        const view = viewRef.current;
+        setOutline(view ? scanOutline(view.state.doc.toString()) : []);
+      }
+      return next;
+    });
+  }, []);
+  const jumpOutline = useCallback((pos: number) => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+    view.focus();
+  }, []);
+  // 代码 ↔ 渲染模式切换：开启时立即渲染当前文档
+  const togglePreview = useCallback(() => {
+    setPreviewOn((on) => {
+      const next = !on;
+      if (next) {
+        const view = viewRef.current;
+        setPreviewDoc(view ? renderPreviewDoc(view.state.doc.toString(), relRef.current) : { fmHtml: "", bodyHtml: "" });
+      }
+      return next;
+    });
+  }, []);
+
+  /** 模式切换前记录当前视口位置；切换后（异步排版完成后）按滚动比例还原 */
+  const captureViewPos = useCallback((curMode: "code" | "preview" | "read" | "compare", nextMode: "code" | "preview" | "read" | "compare") => {
+    const el = scrollElOf(curMode);
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    posRestoreRef.current = { mode: nextMode, frac: max > 0 ? el.scrollTop / max : 0 };
+  }, [scrollElOf]);
+
+  useEffect(() => {
+    const want = posRestoreRef.current;
+    if (!want) return;
+    // 渲染/阅读是异步排版（KaTeX/分页），首帧后重试几帧直到容器可滚动
+    let tries = 0;
+    const tm = setInterval(() => {
+      const el = scrollElOf(want.mode);
+      if (el) {
+        const max = el.scrollHeight - el.clientHeight;
+        el.scrollTop = want.frac * Math.max(0, max);
+      }
+      if (++tries >= 6) clearInterval(tm);
+    }, 120);
+    return () => clearInterval(tm);
+  }, [previewOn, readMode, compareOn, scrollElOf]);
+
+  // —— Notion 式可编辑渲染面 ——
+  /** 渲染面正文 → Markdown 回写 CodeMirror（单一事实源；脏标记/自动保存沿用原管线） */
+  const syncPreviewToDoc = useCallback(() => {
+    const bodyEl = previewBodyRef.current;
+    const view = viewRef.current;
+    if (!bodyEl || !view) return;
+    // v0.11.49：回写前先剥查找高亮（unwrap 保留文本），避免 .md-find-hit 混入源码同步管线
+    bodyEl.querySelectorAll(".md-find-hit").forEach((el) => {
+      const parent = el.parentNode;
+      if (!parent) return;
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      parent.removeChild(el);
+    });
+    const bodyMd = editableHtmlToBody(bodyEl);
+    const cur = view.state.doc.toString();
+    const fm = cur.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
+    const full = fm ? fm[0].replace(/\s*$/, "\n\n") + bodyMd.replace(/^\s+/, "") : bodyMd;
+    view.dispatch({ changes: { from: 0, to: cur.length, insert: full } });
+  }, []);
+
+  /** v0.11.49：剥掉全部查找高亮（unwrap span，保留文本），回写源码前必须执行 */
+  const clearFindHits = useCallback(() => {
+    previewBodyRef.current?.querySelectorAll(".md-find-hit").forEach((el) => {
+      const parent = el.parentNode;
+      if (!parent) return;
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      parent.removeChild(el);
+    });
+  }, []);
+
+  /** v0.11.49：在渲染面 DOM 上做大小写不敏感查找，命中包 .md-find-hit span；返回命中数 */
+  const runFind = useCallback(
+    (q: string): number => {
+      const root = previewBodyRef.current;
+      clearFindHits();
+      findQueryRef.current = q;
+      if (!root || !q) {
+        setFindCount(0);
+        return 0;
+      }
+      const nodes: Text[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        const t = n as Text;
+        if (t.data.length === 0 || t.parentElement?.closest(".md-page-anchor")) continue;
+        nodes.push(t);
+      }
+      const starts: number[] = [];
+      let acc = 0;
+      for (const t of nodes) {
+        starts.push(acc);
+        acc += t.data.length;
+      }
+      if (acc === 0) {
+        setFindCount(0);
+        return 0;
+      }
+      const full = nodes.map((t) => t.data).join("");
+      const lower = full.toLowerCase();
+      const needle = q.toLowerCase();
+      const locate = (off: number): [Node, number] => {
+        let lo = 0,
+          hi = starts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (starts[mid] <= off) lo = mid;
+          else hi = mid - 1;
+        }
+        return [nodes[lo], off - starts[lo]];
+      };
+      let hits = 0;
+      let from = 0;
+      while (hits < 2000) {
+        const i = lower.indexOf(needle, from);
+        if (i < 0) break;
+        const range = document.createRange();
+        const [sn, so] = locate(i);
+        const [en, eo] = locate(i + q.length);
+        try {
+          range.setStart(sn, so);
+          range.setEnd(en, eo);
+          const span = document.createElement("span");
+          span.className = "md-find-hit";
+          range.surroundContents(span);
+        } catch {
+          // 极端边界（节点在包裹过程中变动）跳过该命中
+        }
+        from = i + Math.max(q.length, 1);
+        hits++;
+      }
+      setFindCount(hits);
+      return hits;
+    },
+    [clearFindHits],
+  );
+
+  const findHits = useCallback(
+    () => Array.from(previewBodyRef.current?.querySelectorAll(".md-find-hit") ?? []),
+    [],
+  );
+
+  /** 跳到第 idx 个命中（越界取模循环），加 .md-find-cur 并滚到视口中部 */
+  const gotoFindHit = useCallback(
+    (idx: number) => {
+      const hs = findHits();
+      if (!hs.length) return;
+      const i = ((idx % hs.length) + hs.length) % hs.length;
+      findIdxRef.current = i;
+      hs.forEach((h, j) => h.classList.toggle("md-find-cur", j === i));
+      hs[i].scrollIntoView({ block: "center", behavior: "smooth" });
+    },
+    [findHits],
+  );
+
+  const findNext = useCallback(
+    (back?: boolean) => {
+      const hs = findHits();
+      if (!hs.length) return;
+      gotoFindHit(findIdxRef.current + (back ? -1 : 1));
+    },
+    [findHits, gotoFindHit],
+  );
+
+  const handlePreviewInput = useCallback(() => {
+    if (previewBodyRef.current) {
+      // 成对标识符（_x_ / *x* / **x** / ~~x~~）即时渲染：光标前的收尾界定符刚敲完就包裹
+      applyInlinePair(previewBodyRef.current);
+      // v0.11.48：揭示态标题 # 个数改动 → 即时同步标题字号（不等光标离开）
+      syncRevealHeadingLevel(previewBodyRef.current);
+    }
+    // 首次触发 @ 时缓存可能还没热好，后台拉一次（60s 冷却防抖）；
+    // 拉完后若光标仍在 @ 语境，立刻补弹下拉（否则要再敲一键才出现）
+    if (zotCache === null) {
+      void ensureZotero(atCtx.zoteroDir).then(() => {
+        if (zotCache === null) return;
+        const hit = atMatchAtCaret();
+        if (hit) {
+          const st = getAtPopup();
+          openAtPopup({
+            ...hit,
+            mode: "preview",
+            index: Math.min(st.index, Math.max(0, hit.rows.length - 1)),
+            selected: st.selected,
+          });
+        }
+      });
+    }
+    // @ 补全弹窗即时刷新（不等防抖）：输入后 DOM 已更新，立刻检测光标语境
+    if (getAtPopup().open || atMatchAtCaret()) {
+      const hit = atMatchAtCaret();
+      if (hit) {
+        const st = getAtPopup();
+        openAtPopup({
+          ...hit,
+          mode: "preview",
+          index: Math.min(st.index, Math.max(0, hit.rows.length - 1)),
+          selected: st.selected.filter((k) => hit.rows.some((r) => r.key === k)),
+        });
+      } else {
+        closeAtPopup();
+      }
+    }
+    if (previewEditTimer.current) clearTimeout(previewEditTimer.current);
+    previewEditTimer.current = setTimeout(() => {
+      previewFocusedRef.current = document.activeElement === previewBodyRef.current;
+      syncPreviewToDoc();
+      // v0.11.49：编辑期间内容变了 → 若查找条开着则重跑（同步管线刚把高亮剥掉）
+      if (findOpenRef.current && findQueryRef.current) runFind(findQueryRef.current);
+    }, 800);
+  }, [syncPreviewToDoc, atMatchAtCaret, runFind]);
+
+  const handlePreviewKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing) return; // 输入法组词中不触发
+      const root = previewBodyRef.current;
+      if (!root) return;
+      // @ 补全弹窗优先消费按键（在空格/回车转换规则之前）
+      const pop = getAtPopup();
+      if (pop.open && pop.mode === "preview") {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const delta = e.key === "ArrowDown" ? 1 : -1;
+          const navLen = Math.min(pop.rows.length, AT_POPUP_RENDER_CAP);
+          if (navLen === 0) return;
+          const next = (pop.index + delta + navLen) % navLen;
+          patchAtPopup({ index: next });
+          // 长列表：选中项滚出可视区时自动滚回来
+          requestAnimationFrame(() => {
+            document
+              .querySelector(`[data-at-idx="${next}"]`)
+              ?.scrollIntoView({ block: "nearest" });
+          });
+          return;
+        }
+        if (e.key === " ") {
+          // v0.10.64：空格 = 多选切换（不再扩展过滤词；多关键词用去空格拼串/首字母缩写仍可命中）
+          e.preventDefault();
+          const row = pop.rows[pop.index];
+          if (pop.phase === "ready" && row) toggleAtSelected(row.key);
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          if (pop.rows.length > 0) {
+            const rows = pop.selected.length
+              ? pop.rows.filter((r) => pop.selected.includes(r.key))
+              : [pop.rows[pop.index]];
+            atApplyPreview(rows);
+          } else {
+            closeAtPopup(); // 加载中/无匹配：回车仅关闭
+          }
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeAtPopup();
+          return;
+        }
+      }
+      if (e.key === " " && applySpaceRule(root)) {
+        e.preventDefault();
+        handlePreviewInput();
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        // 行内样式块（行内标题/成对标识符）回车：先展开再手动分行，防止 Blink 克隆 span 结构
+        if (unwrapStyledSpans(root)) {
+          e.preventDefault();
+          handlePreviewInput();
+        } else if (applyEnterRule(root)) {
+          e.preventDefault();
+          handlePreviewInput();
+        }
+      }
+    },
+    [handlePreviewInput, atMatchAtCaret],
+  );
+
+  const handlePreviewFocus = useCallback(() => {
+    previewFocusedRef.current = true;
+    if (!previewPasteInstalledRef.current && previewBodyRef.current) {
+      previewPasteInstalledRef.current = true;
+      installPlainPaste(previewBodyRef.current);
+    }
+  }, []);
+
+  const handlePreviewBlur = useCallback(() => {
+    previewFocusedRef.current = false;
+    closeAtPopup();
+    if (previewEditTimer.current) clearTimeout(previewEditTimer.current);
+    // 收回活预览揭示的源码形态（公式/标题/强调），保持渲染面是干净排版
+    if (previewBodyRef.current) collapseAllReveals(previewBodyRef.current);
+    syncPreviewToDoc();
+  }, [syncPreviewToDoc]);
+
+  /** 活预览：光标移动（方向键松手 / 鼠标点击）后检查揭示状态 */
+  const handlePreviewCaretMove = useCallback(() => {
+    if (previewBodyRef.current) updateLiveReveal(previewBodyRef.current);
+  }, []);
+
+  /** v0.11.48：鼠标离开渲染面时，揭示态标题若被改过 # 个数立即同步字号（用户裁定「鼠标离开即更新」） */
+  const handlePreviewMouseLeave = useCallback(() => {
+    if (previewBodyRef.current) syncRevealHeadingLevel(previewBodyRef.current);
+  }, []);
+
+  /** 替换当前命中；回写源码后重跑查找并停在原位附近 */
+  const replaceFindHit = useCallback(() => {
+    const hs = findHits();
+    const cur = hs[findIdxRef.current];
+    if (!cur) return;
+    cur.replaceWith(document.createTextNode(findRep));
+    syncPreviewToDoc();
+    const c = runFind(findQueryRef.current);
+    if (c > 0) gotoFindHit(Math.min(findIdxRef.current, c - 1));
+  }, [findHits, findRep, runFind, gotoFindHit, syncPreviewToDoc]);
+
+  /** 全部替换 */
+  const replaceFindAll = useCallback(() => {
+    const hs = findHits();
+    if (!hs.length) return;
+    for (const h of hs) h.replaceWith(document.createTextNode(findRep));
+    syncPreviewToDoc();
+    runFind(findQueryRef.current);
+  }, [findHits, findRep, runFind, syncPreviewToDoc]);
+
+  const closeFindBar = useCallback(() => {
+    clearFindHits();
+    findOpenRef.current = false;
+    setFindOpen(false);
+    setFindCount(0);
+    previewBodyRef.current?.focus();
+  }, [clearFindHits]);
+
+  /** ⌘F：源码模式交给 CM search 面板；渲染编辑模式开内置查找条 */
+  const openFindBar = useCallback(() => {
+    if (!previewOnRef.current || !previewBodyRef.current) return;
+    findOpenRef.current = true;
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+      if (findQueryRef.current) runFind(findQueryRef.current);
+    });
+  }, [runFind]);
+
+  /** 当前光标处是否处于 @补全 语境；是则返回弹窗负载（含视口坐标）。函数声明提升，供前置 keydown 处理器安全引用 */
+  function atMatchAtCaret(): Omit<AtPopupState, "open" | "mode" | "index" | "selected"> | null {
+    const root = previewBodyRef.current;
+    const sel = window.getSelection();
+    if (!root || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
+    const node = sel.anchorNode;
+    if (!node || node.nodeType !== Node.TEXT_NODE || !root.contains(node)) return null;
+    const text = (node as Text).data;
+    const upto = text.slice(0, sel.anchorOffset);
+    // 裸 @（后面可以什么都没打）也要出下拉——这是渲染模式此前不出列表的主因；
+    // 词内容许尾随空格：候选加载期敲的空格不至于把弹窗打没（Space 在就绪时被多选消费）
+    const m = upto.match(/(^|[^A-Za-z0-9])@([A-Za-z0-9_-]*(\s+[A-Za-z0-9_-]+)*\s?)$/);
+    if (!m) return null;
+    const from = sel.anchorOffset - m[2].length - 1;
+    const query = m[2];
+    // v0.10.64：渲染模式候选与源码模式同源（多选/置顶提示行共用）；渲染模式不带项目文件段（保持旧行为）
+    const { rows, loading } = buildAtRows(query, false);
+    const phase = loading ? "loading" : rows.length === 0 ? "empty" : "ready";
+    const range = document.createRange();
+    range.setStart(node, from);
+    range.setEnd(node, sel.anchorOffset);
+    const rect = range.getBoundingClientRect();
+    // 钳到视口内：底部不够时往上翻，右侧溢出往左收
+    const top = Math.min(rect.bottom + 4, window.innerHeight - 280);
+    const left = Math.min(rect.left, Math.max(8, window.innerWidth - 432));
+    return {
+      query,
+      rows,
+      phase,
+      top,
+      left,
+      codeFrom: 0,
+      codeTo: 0,
+      domNode: node as Text,
+      domFrom: from,
+    };
+  }
+
+  /** 应用所选行（渲染模式）：原位替换 @query → 一串 @slug（标签），Zotero 行顺序导入后校正 slug */
+  function atApplyPreview(rows: AtRow[]) {
+    const root = previewBodyRef.current;
+    const sel = window.getSelection();
+    const pop = getAtPopup();
+    if (!root || !sel || !pop.domNode) return;
+    if (atImporting || rows.length === 0) return;
+    closeAtPopup();
+    // 删除 @query 段并插入引用文本（多个以空格分隔）
+    const range = document.createRange();
+    range.setStart(pop.domNode, pop.domFrom);
+    range.setEnd(pop.domNode, pop.domFrom + pop.query.length + 1);
+    range.deleteContents();
+    const parts: string[] = [];
+    const fixups: { provisional: string; key: string }[] = [];
+    for (const r of rows) {
+      if (r.kind === "ref") {
+        parts.push(r.label); // "@slug"
+      } else {
+        const it = r.extra as ZoteroItem;
+        const suffix = titleSlugSuffix(it.title);
+        const provisional = `@${it.key}${suffix ? `-${suffix}` : ""}`;
+        parts.push(`${provisional}（${citeLabel(it)}）`);
+        fixups.push({ provisional, key: it.key });
+      }
+    }
+    const text = parts.join(" ");
+    const tn = document.createTextNode(text);
+    range.insertNode(tn);
+    sel.collapse(tn, text.length);
+    handlePreviewInput();
+    atRunImports(fixups, (provisional, final) => {
+      if (root.contains(tn) && tn.data.includes(provisional)) {
+        tn.data = tn.data.replace(provisional, final);
+        handlePreviewInput();
+      }
+    });
+  }
+
+  // v0.10.42：反向链接提示行已整行移除（用户决策——原「只读提示 + 被引用 n 处 + 融合视图」行删除，
+  // 融合视图入口挪到 ⌘S 状态旁），refBacklinks 统计不再做。
+
+  const viewRef = useRef<EditorView | null>(null);
+
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const contentRef = useRef("");
+  const relRef = useRef(active); // 当前 view 内文档对应的 rel
+  atCtx.rel = relRef.current;
+
+  const flushTimer = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+
+  const saveTab = useCallback(
+    async (rel: string, text: string) => {
+      if (isImageRel(rel) || isPdfRel(rel)) return; // 图像/PDF 标签不落盘
+      flushTimer();
+      await projWrite(project.root, rel, text);
+      setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, dirty: false, missing: false } : t)));
+      setSavedAt(new Date());
+      onChanged();
+    },
+    [project.root, onChanged, flushTimer],
+  );
+
+  const buildState = useCallback((doc: string) => {
+    return EditorState.create({
+      doc,
+      extensions: [
+        Prec.highest(
+          keymap.of([
+            // v0.10.64：@ 弹窗多选键（空格/回车/Esc/↑↓）必须最高优先级——
+            // 空格否则被当普通输入，Enter 会先触发换行/补全
+            { key: "Space", run: () => atCodeKey("space") },
+            { key: "Enter", run: () => atCodeKey("enter") },
+            { key: "Tab", run: () => atCodeKey("enter") },
+            { key: "Escape", run: () => atCodeKey("esc") },
+            { key: "ArrowDown", run: () => atCodeKey("down") },
+            { key: "ArrowUp", run: () => atCodeKey("up") },
+            {
+              key: "Mod-s",
+              run: () => true, // 交给全局 ⌘S 处理器（保存 + 打点）
+            },
+          ]),
+        ),
+        history(),
+        // 补全导航键必须排在 defaultKeymap 之前：否则 ↑↓ 先被 cursorCharUp/Down 截走，
+        // @文献下拉框就只能鼠标滚、不能用键盘选择（completionKeymap 在无补全时自动放行）
+        keymap.of(completionKeymap),
+        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        search({ top: true }),
+        // v0.10.75（用户裁定）：文献 md 的源码模式可编辑（阅读/渲染模式仍是只读视图；
+        // 落盘走同一套防抖保存 + git 快照管线，转存稿改动可追溯可回滚）
+        drawSelection(),
+        highlightActiveLine(),
+        EditorView.lineWrapping,
+        markdown({ base: markdownLanguage }),
+        // v0.10.64：@ 第一阶段自绘弹窗检测插件；CM autocompletion 只服务锚点第二阶段
+        atCodeDetect,
+        autocompletion({
+          override: [atSource],
+          activateOnTyping: true,
+          maxRenderedOptions: 120,
+          icons: false,
+        }),
+        syntaxHighlighting(highlight),
+        mentionPlugin,
+        cmTheme,
+        EditorView.updateListener.of((u) => {
+          // 页锚点指示随光标/内容更新
+          setPageInfo(pageAt(u.state.doc.toString(), u.state.selection.main.head));
+          // 大纲面板展开时：内容变化 300ms 后重算（关闭时不耗性能）
+          if (u.docChanged && outlineOpenRef.current) {
+            if (outlineTimer.current) clearTimeout(outlineTimer.current);
+            const docText = u.state.doc.toString();
+            outlineTimer.current = setTimeout(() => setOutline(scanOutline(docText)), 300);
+          }
+          if (!u.docChanged) return;
+          contentRef.current = u.state.doc.toString();
+          // 渲染模式：输入停顿 400ms 后刷新预览（焦点在渲染面时不刷——避免打断其光标）
+          if (previewOnRef.current && !previewFocusedRef.current) {
+            if (previewTimer.current) clearTimeout(previewTimer.current);
+            const docText = u.state.doc.toString();
+            previewTimer.current = setTimeout(() => {
+              setPreviewDoc(renderPreviewDoc(docText, relRef.current));
+            }, 400);
+          }
+          // 阅读模式：输入停顿 800ms 后刷新排版（重渲染是整篇的，频率放低）
+          if (readModeRef.current || compareOnRef.current) {
+            if (readTimer.current) clearTimeout(readTimer.current);
+            const docText = u.state.doc.toString();
+            readTimer.current = setTimeout(() => setReadMd(docText), 800);
+          }
+          const rel = activeRef.current;
+          setTabs((ts) => {
+            const t = ts.find((x) => x.rel === rel);
+            return t?.dirty ? ts : ts.map((x) => (x.rel === rel ? { ...x, dirty: true } : x));
+          });
+          flushTimer();
+          timer.current = setTimeout(() => {
+            void saveTab(rel, contentRef.current);
+          }, 600);
+        }),
+      ],
+    });
+  }, [flushTimer, saveTab]);
+
+  /** 把新文档装进编辑器（切换标签/读盘后），重置该标签的撤销历史 */
+  const setDoc = useCallback(
+    (rel: string, text: string) => {
+      const view = viewRef.current;
+      contentRef.current = text;
+      relRef.current = rel;
+      atCtx.rel = rel;
+      view?.setState(buildState(text));
+      // 渲染模式开着时，切文档立即重渲染预览
+      if (previewOnRef.current) {
+        setPreviewDoc(renderPreviewDoc(text, rel));
+      }
+      // 论文阅读模式：切文档即刷新；v0.10.28 起所有 md 默认阅读模式（编辑走 源码/渲染 切换）
+      setReadMd(text);
+      setReadMode(true);
+      setCompareOn(false);
+      setPreviewOn(false);
+    },
+    [buildState, showCodeMode],
+  );
+
+  // v0.10.66：AI 语义环境识别（确定性切割 → LLM 批改操作脚本 → 三重校验回退；写盘后重载）
+  const [envRefining, setEnvRefining] = useState(false);
+  const runEnvRefine = async () => {
+    if (envRefining) return;
+    setEnvRefining(true);
+    try {
+      const cfg = loadLlmConfig();
+      if (!cfg) throw new Error("未配置 LLM（设置 → 通用）");
+      const summary = await envRefine(cfg, project.root, active);
+      const text = await projRead(project.root, active); // 命令已写盘，重载使编辑器与磁盘一致
+      setDoc(active, text);
+      if (onInfo) onInfo(summary);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg) onError(`环境识别失败：${msg}`);
+    } finally {
+      setEnvRefining(false);
+    }
+  };
+
+  // v0.11.31：WebDAV 同步按钮迁至右下角状态栏（处理函数提升到 App.tsx），此处不再持有
+
+  // 挂载：创建编辑器 + 读 project.md；卸载：销毁并补写防抖内容
+  useEffect(() => {
+    const view = new EditorView({ state: buildState(""), parent: hostRef.current! });
+    viewRef.current = view;
+    atCodeViewRef = view; // @ 弹窗 keymap 回调经模块级引用取视图（v0.10.64）
+    // 后台预热 @ 文献补全缓存（首次 @ 触发时多半已就绪）
+    void ensureZotero(zoteroDir);
+    void (async () => {
+      try {
+        const text = await projRead(project.root, "project.md");
+        setDoc("project.md", text);
+      } catch {
+        setTabs((ts) => ts.map((t) => (t.rel === "project.md" ? { ...t, missing: true } : t)));
+      }
+    })();
+    return () => {
+      flushTimer();
+      // 有未落盘内容时补写（如切换项目）
+      const cur = tabsRef.current.find((x) => x.rel === activeRef.current);
+      if (cur?.dirty) void projWrite(project.root, relRef.current, contentRef.current);
+      view.destroy();
+      viewRef.current = null;
+      if (atCodeViewRef === view) atCodeViewRef = null;
+      closeAtPopup();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.root]);
+
+  const loadTab = useCallback(
+    async (rel: string) => {
+      // 图像标签：不读文本，交给 ImageViewer 走 data URL
+      if (isImageRel(rel) || isPdfRel(rel)) {
+        setDoc(rel, "");
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: false } : t)));
+        return;
+      }
+      try {
+        const text = await projRead(project.root, rel);
+        // v0.10.58：读盘是异步的——期间若已切到别的标签，丢弃过期结果，
+        // 否则会把旧文档内容灌进新标签的编辑器（新建文件后曾复现：project.md 内容出现在 long.md）
+        if (activeRef.current !== rel) return;
+        setDoc(rel, text);
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: false } : t)));
+      } catch {
+        if (activeRef.current !== rel) return;
+        setDoc(rel, "");
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: true } : t)));
+      }
+    },
+    [project.root, setDoc],
+  );
+
+  const activate = useCallback(
+    (rel: string) => {
+      const cur = activeRef.current;
+      const curTab = tabsRef.current.find((t) => t.rel === cur);
+      flushTimer();
+      closeAtPopup(); // 切标签：@ 弹窗随语境失效（v0.10.64）
+      if (curTab?.dirty) void saveTab(cur, contentRef.current);
+      setActive(rel);
+      void loadTab(rel);
+    },
+    [saveTab, loadTab, flushTimer],
+  );
+
+  // 树联动打开
+  useEffect(() => {
+    if (!openFileReq || openFileReq.n === lastReq.current) return;
+    lastReq.current = openFileReq.n;
+    const rel = openFileReq.rel;
+    if (!tabsRef.current.some((t) => t.rel === rel)) {
+      setTabs((ts) => [...ts, { rel, dirty: false }]);
+    }
+    activate(rel);
+  }, [openFileReq, activate]);
+
+  // ⌘W（菜单 "close-tab"）：关闭当前活动标签
+  useEffect(() => {
+    if (!closeTabReq || closeTabReq.n === 0) return;
+    closeTab(activeRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closeTabReq]);
+
+  /** v0.10.58：磁盘 → 编辑器静默同步——最小补丁写入，光标/滚动/撤销历史/当前模式全部保留。
+   *  典型场景：手写笔记落盘后 Rust 自动维护 front matter refs 行，磁盘与编辑器出现小差异；
+   *  旧逻辑 setDoc 重建编辑器（并强制切回阅读模式），光标跳到文首 refs 行，打断 @ 输入。 */
+  const silentSyncFromDisk = useCallback((text: string) => {
+    const view = viewRef.current;
+    const cur = contentRef.current;
+    if (!view || cur === text) return;
+    const minLen = Math.min(cur.length, text.length);
+    let pre = 0;
+    while (pre < minLen && cur[pre] === text[pre]) pre++;
+    let suf = 0;
+    while (suf < minLen - pre && cur[cur.length - 1 - suf] === text[text.length - 1 - suf]) suf++;
+    view.dispatch({
+      changes: { from: pre, to: cur.length - suf, insert: text.slice(pre, text.length - suf) },
+    }); // selection 随变更映射自动跟随原位；不触发 setDoc 的模式重置
+    contentRef.current = text;
+  }, []);
+
+  /** 外部变化时同步活动标签：磁盘内容与编辑器一致则不动（避免光标跳回文首） */
+  const syncTab = useCallback(
+    async (rel: string) => {
+      if (isImageRel(rel) || isPdfRel(rel)) {
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: false } : t)));
+        return;
+      }
+      try {
+        const text = await projRead(project.root, rel);
+        // 同样防过期：读盘期间标签已切换则丢弃（否则旧文档内容会被静默补丁进新标签编辑器）
+        if (activeRef.current !== rel) return;
+        if (text !== contentRef.current) silentSyncFromDisk(text);
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: false } : t)));
+      } catch {
+        setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: true } : t)));
+      }
+    },
+    [project.root, silentSyncFromDisk],
+  );
+
+  // 外部变化（树操作/快照后）：活动标签干净时同步
+  useEffect(() => {
+    const t = tabsRef.current.find((x) => x.rel === activeRef.current);
+    if (t && !t.dirty) void syncTab(activeRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTree]);
+
+  const closeTab = useCallback(
+    (rel: string) => {
+      const t = tabsRef.current.find((x) => x.rel === rel);
+      if (t?.dirty && !window.confirm(`「${tabName(rel)}」有未保存的修改，关闭将先保存。继续？`)) return;
+      flushTimer();
+      // 非活动标签在切换时已落盘，能走到这的脏标签必是当前活动标签
+      if (t?.dirty && activeRef.current === rel) void saveTab(rel, contentRef.current);
+      setTabs((ts) => {
+        const rest = ts.filter((x) => x.rel !== rel);
+        if (rest.length === 0) {
+          queueMicrotask(() => {
+            setActive("project.md");
+            void loadTab("project.md");
+          });
+          return [{ rel: "project.md", dirty: false }];
+        }
+        if (activeRef.current === rel) {
+          const next = rest[rest.length - 1].rel;
+          queueMicrotask(() => activate(next));
+        }
+        return rest;
+      });
+    },
+    [activate, flushTimer, loadTab, saveTab],
+  );
+
+  // ⌘S：立即落盘 + git 打点；⌘F/⌘G：渲染编辑模式的查找条（源码模式焦点时让位给 CM search 面板）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        const rel = activeRef.current;
+        void saveTab(rel, contentRef.current).then(async () => {
+          await onSnapshot();
+        });
+        return;
+      }
+      const inCm = (document.activeElement as HTMLElement | null)?.closest?.(".cm-editor");
+      if (k === "f" && !e.shiftKey && !inCm) {
+        if (previewOnRef.current && previewBodyRef.current) {
+          e.preventDefault();
+          openFindBar();
+        }
+        return;
+      }
+      if (k === "g" && findOpenRef.current && previewBodyRef.current) {
+        e.preventDefault();
+        findNext(!!e.shiftKey);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [saveTab, onSnapshot, openFindBar, findNext]);
+
+  const activeTab = tabs.find((t) => t.rel === active);
+  // 媒体标签（图片/PDF）以覆盖层呈现；编辑器宿主始终保持挂载——
+  // 否则切到 PDF 再切回 Markdown 时 CodeMirror 的 DOM 已被卸载，内容区一片空白
+  const isMediaTab =
+    !!activeTab && (isImageRel(activeTab.rel) || isPdfRel(activeTab.rel));
+  const hostHidden = previewOn || fusionActive || isMediaTab || readMode || compareOn;
+
+  // v0.10.57：Typora 原版 Markdown 样式复刻——按 (主题, 配色) 把作用域 CSS 注入 <style>。
+  // 有效配色（无效 id 回退默认）决定 data-ethp，注入文本与属性选择器一一对应。
+  const eth = getEditorTheme(editorTheme);
+  const ethPalette = eth.palettes.find((pl) => pl.id === editorPalette) ?? eth.palettes[0];
+  useEffect(() => {
+    const css = EDITOR_THEME_CSS[`${eth.id}/${ethPalette.id}`] ?? EDITOR_THEME_CSS[eth.id];
+    let tag = document.getElementById("eth-theme-css") as HTMLStyleElement | null;
+    if (!css) {
+      tag?.remove();
+      return;
+    }
+    if (!tag) {
+      tag = document.createElement("style");
+      tag.id = "eth-theme-css";
+      document.head.appendChild(tag);
+    }
+    tag.textContent = css;
+  }, [eth.id, ethPalette.id]);
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-eth={eth.id}
+      data-ethp={ethPalette.id}
+      style={{
+        // v0.10.42：应用深色主题时，浅色编辑器配色（claudette/claude-like 等）会让中心栏
+        // 滞留一块浅色（pane 根写死调色板 bg 并 Override 了 --ink/--bg-card 等变量）——
+        // 深色 + 浅色配色时回退到应用深色变量，中心栏随深色主题；编辑器主题本身为深色
+        // （如 inkwell-blue）则尊重用户选择保留调色板
+        ...(appDark && !eth.dark
+          ? {}
+          : editorThemeStyle(editorTheme, editorPalette)),
+        ["--editor-font" as string]: getFontStack(editorFont).css || "inherit",
+        ["--paper-font" as string]: paperFontCss(editorFont),
+        ["--editor-size" as string]: `${editorFontSize ?? 15}px`,
+      }}
+    >
+      {/* 标签栏：items-end——选中标签高出的 1px 必须探到容器底边才能盖住分割线（center 会留 0.5px 缝） */}
+      <div
+        className="flex items-end gap-0.5 overflow-x-auto border-b px-2 pt-1"
+        style={{ borderColor: "var(--hairline)" }}
+      >
+        {tabs.map((t) => (
+          // v0.11.34：当前/非当前标签强化区分（用户实测难以辨认）——样式收进 index.css 的
+          // .md-tab / .md-tab-active：当前=卡片实底 + 顶部 2px 强调条 + 半粗体；非当前=无边框透明底灰字。
+          // 选中标签底边画成底色盖住容器分割线（v0.10.64 手法，由 .md-tab-active 的 border-bottom 承担）。
+          <div
+            key={t.rel}
+            className={`group md-tab flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[12px]${t.rel === active ? " md-tab-active" : ""}`}
+            onClick={() => t.rel !== active && activate(t.rel)}
+            title={t.rel}
+          >
+            <span className="max-w-[160px] truncate">{tabName(t.rel)}</span>
+            {t.dirty && <span style={{ color: "var(--accent)" }}>●</span>}
+            {t.missing && <span title="磁盘上已不存在">⚠</span>}
+            <button
+              className="rounded px-0.5 opacity-0 transition-opacity group-hover:opacity-60"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeTab(t.rel);
+              }}
+              title="关闭标签"
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {/* v0.10.42：原「只读提示 + 反向链接 + 融合视图」整行删除（用户决策），融合视图入口挪到下方工具行 ⌘S 状态旁；
+          v0.10.64：文件路径（面包屑）整片挪到编辑区最底部（用户决策——标签下方永远是按钮行），本行只留按钮 */}
+      <div
+        className="flex items-center justify-end gap-2 border-b px-4 py-2"
+        style={{ borderColor: "var(--hairline)" }}
+      >
+        <div className="flex items-center gap-2" style={{ marginRight: "auto" }}>
+          {/* v0.10.68（用户决策）：模式切换组整体移到本行居左；「渲染」更名「编辑」 */}
+          {/* 源码 / 编辑 / 阅读 三模式切换（图像/PDF 标签页不需要） */}
+          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
+            /* v0.10.58：分段式按钮组——只有组的首尾带圆角（首：左圆角，尾：右圆角，中间直角），
+                隐藏源码按钮时编辑按钮就是组首。父容器不圆角，btn-ghost 自带的圆角逐钮覆盖。 */
+            <div className="flex overflow-hidden border" style={{ borderColor: "var(--hairline)", borderRadius: 6 }}>
+              {(
+                [
+                  { key: "code", label: "源码" },
+                  { key: "preview", label: "编辑" },
+                  { key: "read", label: "阅读" },
+                  { key: "compare", label: "对照" },
+                ] as const
+              ).filter((m) => (m.key !== "code" || showCodeMode) && (m.key !== "compare" || (!!activeTab && isNoteRel(activeTab.rel)))).map((m, i, arr) => {
+                const on = m.key === "read" ? readMode : m.key === "preview" ? previewOn : m.key === "compare" ? compareOn : !previewOn && !readMode && !compareOn;
+                const isFirst = i === 0;
+                const isLast = i === arr.length - 1;
+                return (
+                  <button
+                    key={m.key}
+                    className="btn-ghost px-2 py-0.5 text-[11px]"
+                    style={{
+                      borderRadius: isFirst && isLast ? 6 : isFirst ? "6px 0 0 6px" : isLast ? "0 6px 6px 0" : 0,
+                      borderLeft: i > 0 ? "1px solid var(--hairline)" : undefined,
+                      background: on ? "var(--accent)" : undefined,
+                      color: on ? "#fff" : "var(--ink-secondary)",
+                    }}
+                    title={
+                      m.key === "code"
+                        ? "源码模式（CodeMirror）"
+                        : m.key === "preview"
+                          ? "编辑模式（Notion 式可编辑预览）"
+                          : m.key === "compare"
+                            ? "翻牌对照（正面识别稿 · 背面手写原图）"
+                            : "阅读模式（论文分页排版 · 交叉引用悬浮卡 · 区块折叠）"
+                    }
+                    onClick={() => {
+                      // v0.10.58：切换前记录视口位置，切完后还原（不跳回文首）
+                      const curMode = compareOn ? "compare" : readMode ? "read" : previewOn ? "preview" : "code";
+                      captureViewPos(curMode, m.key);
+                      closeAtPopup(); // 切编辑模式：@ 弹窗随语境失效（v0.10.64）
+                      if (m.key === "code") {
+                        setReadMode(false);
+                        setCompareOn(false);
+                        setPreviewOn(false);
+                      } else if (m.key === "preview") {
+                        setReadMode(false);
+                        setCompareOn(false);
+                        if (!previewOn) togglePreview();
+                      } else {
+                        setPreviewOn(false);
+                        const text = viewRef.current?.state.doc.toString() ?? "";
+                        setReadMd(text);
+                        if (m.key === "compare") {
+                          setReadMode(false);
+                          setCompareOn(true);
+                        } else {
+                          setCompareOn(false);
+                          setReadMode(true);
+                        }
+                      }
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {/* v0.10.66：AI 语义环境识别（Markdown 标签页） */}
+          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
+            <button
+              className="btn-ghost rounded border px-1.5 py-0.5 text-[11px]"
+              style={{
+                borderColor: "var(--hairline)",
+                color: envRefining ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+              title="AI 语义环境识别：确定性切割候选 → 大模型只出批改操作（改类/去框/调边界/新发现）→ 三重校验不过自动回退；结果写回本文档"
+              onClick={() => void runEnvRefine()}
+            >
+              {envRefining ? "环境识别中…" : "⟡ 环境识别"}
+            </button>
+          )}
+          {/* v0.11.31：WebDAV 同步已迁至右下角状态栏（旋转双箭头图标） */}
+          {/* 大纲导航（图像标签页不需要） */}
+          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
+          <div className="relative">
+            <button
+              className="btn-ghost rounded border px-1.5 py-0.5 text-[11px]"
+              style={{
+                borderColor: outlineOpen ? "var(--accent)" : "var(--hairline)",
+                color: outlineOpen ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+              title="标题大纲导航"
+              onClick={toggleOutline}
+            >
+              ☰ 大纲
+            </button>
+            {outlineOpen && (
+              <div
+                className="card absolute right-0 z-20 mt-1 max-h-80 w-64 overflow-y-auto rounded-lg border p-1 shadow-lg"
+                style={{ borderColor: "var(--hairline)" }}
+              >
+                {outline.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+                    本文档没有标题（# …）
+                  </div>
+                ) : (
+                  outline.map((it, i) => (
+                    <button
+                      key={i}
+                      className="block w-full truncate rounded px-2 py-1 text-left text-[12px] hover:opacity-80"
+                      style={{
+                        paddingLeft: `${8 + (it.level - 1) * 12}px`,
+                        color: "var(--ink)",
+                        fontWeight: it.level <= 2 ? 500 : 400,
+                      }}
+                      title={it.text}
+                      onClick={() => jumpOutline(it.pos)}
+                    >
+                      {it.text}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+          )}
+          {/* v0.10.42：融合视图入口（原只读提示行删除后挪到此，与 ⌘S 保存状态同处工具行右侧） */}
+          {activeTab && isReadOnlyRel(activeTab.rel) && (
+            <button
+              className="btn-ghost shrink-0 rounded border px-1.5 py-0.5 text-[11px]"
+              style={{
+                borderColor: fusionActive ? "var(--accent)" : "var(--hairline)",
+                color: fusionActive ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+              title="原文 + 我的笔记按页锚点合并呈现（笔记里写 [[p.页码]] 锚定）"
+              onClick={() => setFusionOn((v) => !v)}
+            >
+              {fusionActive ? "✓ 融合视图" : "融合视图"}
+            </button>
+          )}
+          <div className="text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+            {activeTab?.missing
+              ? "文件已不在磁盘上（可能改名或删除）"
+              : savedAt
+                ? `已保存 ${savedAt.toLocaleTimeString()}`
+                : "⌘S 保存并打点"}
+          </div>
+        </div>
+      </div>
+
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={hostRef}
+          className="h-full overflow-hidden"
+          style={hostHidden ? { display: "none" } : undefined}
+        />
+        {activeTab && isImageRel(activeTab.rel) && (
+          <div className="absolute inset-0" style={{ background: "var(--bg, transparent)" }}>
+            <ImageViewer
+              root={project.root}
+              rel={activeTab.rel}
+              onOcrDone={(mdRel) => {
+                onChanged();
+                onOpenFile?.(mdRel);
+              }}
+              onError={onError}
+            />
+          </div>
+        )}
+        {activeTab && isPdfRel(activeTab.rel) && (
+          <div className="absolute inset-0" style={{ background: "var(--bg, transparent)" }}>
+            <PdfViewer
+              root={project.root}
+              rel={activeTab.rel}
+              appDark={appDark}
+              onConverted={(mdRel) => {
+                onChanged();
+                onOpenFile?.(mdRel);
+              }}
+              onError={onError}
+            />
+          </div>
+        )}
+        {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (
+          <div ref={compareWrapRef} className="h-full">
+            <FlipCompare md={readMd} root={project.root} rel={active} appDark={appDark} />
+          </div>
+        )}
+        {!isMediaTab && readMode && (
+          /* v0.11.55：md-notebody-scope 让 PaperReader 分页阅读版正文同样跟随
+             「手写笔记字体」（--note-font 为空时规则计算期无效，回退 --paper-font） */
+          <div ref={readWrapRef} className="h-full md-notebody-scope">
+          <PaperReader
+            md={readMd}
+            root={project.root}
+            rel={active}
+            fontSize={editorFontSize}
+            appDark={appDark}
+            onOpenNote={(noteRel) => onOpenFile?.(noteRel)}
+            lookupCite={lookupCite}
+            pullCiteItem={pullCiteItem}
+            onCompleteFm={
+              isReadOnlyRel(active)
+                ? () => {
+                    void (async () => {
+                      try {
+                        const stem = active.replace(/\.md$/i, "");
+                        const jsonText = await projRead(project.root, `${stem}.json`);
+                        const cur = viewRef.current?.state.doc.toString() ?? "";
+                        const r = completeFrontMatter(cur, jsonText);
+                        if (!r) {
+                          onError("未找到可用的引擎 JSON——仅支持 OXR 结构的 <stem>.json（v0.10.19 起转换产物长期保留）");
+                          return;
+                        }
+                        if (!r.added.length) {
+                          onInfo?.("front matter 已完整（title / authors / arxiv 都在），未做改动");
+                          return;
+                        }
+                        await projWrite(project.root, active, r.text);
+                        setDoc(active, r.text);
+                        setReadMd(r.text);
+                        onInfo?.(`已补全 front matter 字段：${r.added.join("、")}`);
+                      } catch (err) {
+                        onError(`补全 front matter 失败：${err instanceof Error ? err.message : String(err)}`);
+                      }
+                    })();
+                  }
+                : undefined
+            }
+            onRebuildPages={() => {
+              void (async () => {
+                try {
+                  const pages = await rebuildPageMarks(project.root, active);
+                  if (pages > 0) {
+                    const text = await projRead(project.root, active);
+                    setDoc(active, text); // 磁盘与编辑器一致（命令已写盘），干净的标签不切脏
+                    setReadMd(text);
+                  }
+                } catch (err) {
+                  onError(`重建分页失败：${err instanceof Error ? err.message : String(err)}`);
+                }
+              })();
+            }}
+          />
+          </div>
+        )}
+        {!isMediaTab && fusionActive && (
+          <div className="h-full overflow-y-auto">
+            <FusionView
+              text={viewRef.current ? viewRef.current.state.doc.toString() : ""}
+              notes={fusionNotes}
+              onOpenNote={(rel) => onOpenFile?.(rel)}
+              root={project.root}
+              baseRel={active}
+            />
+          </div>
+        )}
+        {!isMediaTab && previewOn && (
+          <div className="flex h-full min-h-0 flex-col">
+            {findOpen && (
+              <div className="md-find-bar">
+                <input
+                  ref={findInputRef}
+                  value={findQuery}
+                  placeholder="查找…"
+                  onChange={(e) => {
+                    setFindQuery(e.target.value);
+                    const c = runFind(e.target.value);
+                    findIdxRef.current = 0;
+                    if (c > 0) gotoFindHit(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (!findHits().length) {
+                        const c = runFind(findQuery);
+                        if (c > 0) gotoFindHit(0);
+                      } else findNext(!!e.shiftKey);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeFindBar();
+                    } else if (e.key === "Tab") {
+                      e.preventDefault();
+                      document.querySelector<HTMLInputElement>(".md-find-rep")?.focus();
+                    }
+                  }}
+                />
+                <span className="md-find-count">
+                  {findCount > 0 ? `${findIdxRef.current + 1}/${findCount}` : findQuery ? "0/0" : ""}
+                </span>
+                <button
+                  className="md-find-btn"
+                  title="上一个（⇧⌘G）"
+                  onClick={() => findNext(true)}
+                >
+                  ↑
+                </button>
+                <button
+                  className="md-find-btn"
+                  title="下一个（⌘G / ↩）"
+                  onClick={() => findNext(false)}
+                >
+                  ↓
+                </button>
+                <input
+                  className="md-find-rep"
+                  value={findRep}
+                  placeholder="替换为…"
+                  onChange={(e) => setFindRep(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeFindBar();
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      replaceFindHit();
+                    }
+                  }}
+                />
+                <button className="md-find-btn" onClick={replaceFindHit} disabled={!findCount}>
+                  替换
+                </button>
+                <button className="md-find-btn" onClick={replaceFindAll} disabled={!findCount}>
+                  全部
+                </button>
+                <button
+                  className="md-find-btn"
+                  title="关闭（Esc）"
+                  onClick={closeFindBar}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            <div
+              ref={previewScrollRef}
+              className="min-h-0 flex-1 overflow-y-auto px-6 py-4"
+              style={{
+                fontFamily: "var(--editor-font)",
+                fontSize: "var(--editor-size, 13px)",
+              }}
+            >
+              {previewDoc.fmHtml && (
+                <div dangerouslySetInnerHTML={{ __html: previewDoc.fmHtml }} />
+              )}
+              <div
+                ref={previewBodyRef}
+                className="md-preview md-live md-notebody outline-none"
+                style={{ minHeight: "100%" }}
+                contentEditable
+                suppressContentEditableWarning
+                spellCheck={false}
+                dangerouslySetInnerHTML={{ __html: previewDoc.bodyHtml }}
+                onFocus={handlePreviewFocus}
+                onBlur={handlePreviewBlur}
+                onInput={handlePreviewInput}
+                onKeyDown={handlePreviewKeyDown}
+                onKeyUp={handlePreviewCaretMove}
+                onClick={handlePreviewCaretMove}
+                onMouseLeave={handlePreviewMouseLeave}
+              />
+            </div>
+          </div>
+        )}
+        {/* v0.10.64：@ 文献补全弹窗（源码/渲染两模式共用；fixed 定位在光标下方；点选不触发 blur）。
+            快捷键提示行独立在滚动区外——滚动列表时提示不消失（用户决策）。 */}
+        {atPopup.open && (
+          <div
+            data-at-popup
+            className="card z-50 flex w-[420px] flex-col p-0"
+            style={{
+              position: "fixed",
+              top: atPopup.top,
+              left: atPopup.left,
+              borderColor: "var(--hairline)",
+              background: "var(--bg, #fff)",
+              boxShadow: "0 6px 24px rgba(0,0,0,0.18)",
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            <div
+              className="shrink-0 border-b px-2 py-1 text-[10px]"
+              style={{ color: "var(--ink-secondary)", borderColor: "var(--hairline)" }}
+            >
+              {atPopup.phase === "loading"
+                ? "Zotero 文献库加载中…"
+                : atPopup.phase === "empty"
+                  ? atPopup.query
+                    ? `无匹配「${atPopup.query}」的文献 · Esc 关闭`
+                    : "Zotero 文献库为空或加载失败 · 请检查 设置 → 通用 中的 Zotero 目录 · Esc 关闭"
+                  : `${atPopup.rows.length > AT_POPUP_RENDER_CAP ? `匹配 ${atPopup.rows.length} 条（仅显示前 ${AT_POPUP_RENDER_CAP} 条，继续输入缩小范围）· ` : ""}↑↓ 选择 · 空格 选取/取消${atPopup.selected.length ? `（已选 ${atPopup.selected.length}）` : ""} · 回车 拉取${atPopup.selected.length ? "所选" : "当前项"} · Esc 关闭`}
+            </div>
+            <div className="max-h-64 overflow-y-auto p-1">
+              {atPopup.rows.slice(0, AT_POPUP_RENDER_CAP).map((r, i) => {
+                const cur = i === atPopup.index;
+                const sel = atPopup.selected.includes(r.key);
+                return (
+                  <button
+                    key={r.key}
+                    data-at-idx={i}
+                    className="flex w-full items-start gap-1.5 rounded px-2 py-1 text-left"
+                    style={{
+                      background: cur ? "var(--accent)" : sel ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "transparent",
+                      color: cur ? "#fff" : "var(--ink)",
+                    }}
+                    onMouseEnter={() => patchAtPopup({ index: i })}
+                    onClick={() => {
+                      const p = getAtPopup();
+                      if (p.mode === "code") {
+                        const view = atCodeViewRef;
+                        if (view) atApplyCode(view, [r], p.codeFrom, p.codeTo);
+                      } else {
+                        atApplyPreview([r]);
+                      }
+                    }}
+                  >
+                    {/* 多选标记：✓ + 选中底色（v0.10.64）——未选中留同宽空位，列不错位 */}
+                    <span
+                      className="mt-0.5 w-3.5 shrink-0 text-[11px] font-bold"
+                      style={{ color: cur ? "#fff" : "var(--accent)", visibility: sel ? "visible" : "hidden" }}
+                    >
+                      ✓
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline gap-1.5">
+                        <span className="truncate text-[12px] font-medium">{r.label}</span>
+                        {r.kind === "ref" && (
+                          <span
+                            className="shrink-0 rounded px-1 text-[9px]"
+                            style={{
+                              background: cur ? "rgba(255,255,255,0.2)" : "color-mix(in srgb, var(--accent) 12%, transparent)",
+                              color: cur ? "#fff" : "var(--accent)",
+                            }}
+                          >
+                            {(r.extra as { kind?: string }).kind === "literature" ? "文献" : (r.extra as { kind?: string }).kind === "note" ? "笔记" : "文件"}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className="block truncate text-[10px]"
+                        style={{ color: cur ? "rgba(255,255,255,0.75)" : "var(--ink-secondary)" }}
+                      >
+                        {r.title}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {!isMediaTab && pageInfo && (
+          <div
+            className="card absolute bottom-3 right-3 flex items-center gap-0.5 px-1.5 py-0.5 text-[11px]"
+            style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+          >
+            <button className="btn-ghost px-1" title="上一页锚点" onClick={() => gotoPage(-1)}>
+              ◀
+            </button>
+            <span>
+              第 {pageInfo.n} / {pageInfo.total} 页
+            </span>
+            <button className="btn-ghost px-1" title="下一页锚点" onClick={() => gotoPage(1)}>
+              ▶
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* v0.10.64：文件路径（面包屑）行——从标签下方挪到编辑/PDF 窗口最底部
+          （用户决策：标签下方永远是按钮行）。页码浮条在内容区右下角，与本行不冲突。 */}
+      <div
+        className="flex items-center border-t px-4 py-1"
+        style={{ borderColor: "var(--hairline)" }}
+      >
+        <div className="truncate text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+          <span>{project.name} / </span>
+          <span className="font-medium" style={{ color: "var(--ink)" }}>{active}</span>
+          {activeTab?.dirty && <span style={{ color: "var(--accent)" }}> ●</span>}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,269 @@
+# FusionNotes 设计文档
+
+> 状态：设计阶段（尚未开工）。本文档是当前共识的"单一事实来源"，后续补充/修改直接更新本文档。
+
+## 1. 定位
+
+跨平台应用，将数学工作（科研 / 教学 / 自学）中的流程自动化：文献管理、手写笔记数字化、AI 问答收集、符号计算、LaTeX 写作输出。
+
+**项目类型（同构，五目录结构通用）：**
+- **科研课题**：文献 → 研究笔记 → 论文产出
+- **教学备课**：教材/参考资料 → 讲义与例题手稿 → 讲义/课件产出
+- **自学专题**：教材/论文 → 精读笔记与习题过程 → 总结/习题解答产出
+
+三类项目只是内容来源与产出形态不同，目录结构、管线、AI 能力完全复用。
+
+## 1.1 要解决的痛点（原型场景）
+
+**手写笔记数字化的现状（手工流程，全部要自动化）：**
+全能扫描王拍照/去噪 → 存 PDF → 百度 OCR → 提取 Markdown/JSON → 转到 Kimi 项目转写为 LaTeX。
+本 App 的目标：这一条链路的每个环节都在 App 内自动完成——拍摄 → 扫描增强（去噪、纠偏）→ OCR（含公式）→ LLM 转写校定为 LaTeX → Markdown 入库可检索。
+
+**痛点二：文献与笔记信息割裂，无法融合检索。**
+现状：Zotero 里只能做轻量标注，重量级的证明补全、思路分析都写在纸上；最终信息分存两处（Zotero 标注 + 纸质笔记），检索不到也用不起来。
+本 App 的目标：文献与标注整体拉取（含 Zotero 标注：页码、颜色、评论），手写笔记转存 Markdown 后，与文献转存 Markdown **融合呈现**——明确区分原文与个人笔记，并用统一的插入点格式（页码 + 公式编号）锚定笔记位置。
+
+## 2. 核心原则
+
+- **UI 要求（已定案）**：简洁、现代感、配色有艺术感；沿用 TinyTalk 验证过的 Modern Minimalist 设计体系（卡片化布局、深色背景保持 10–16% 亮度、多套艺术配色方案可选、实色强调按钮），不重新发明视觉语言。
+- **mac 传统（已定案）**：系统级顶部菜单栏；⌘Q 退出、⌘W 关闭窗口（关窗不退出）；红色关闭钮仅关窗。
+- **快捷键**：完整支持 macOS 惯例——⌘O 打开、⌘N 新建、⌘W 关闭、⌘S 保存、⌘C/X/V 剪贴板、⌘F 页内搜索、⌘⇧F 全库搜索、⌘K 命令面板、⌘P 导出、⌘, 设置、⌘⇧[ / ] 标签切换；自定义原生菜单栏承载这些命令。
+- **界面布局（暂定，三栏式 + 命令面板）**：左栏导航（项目列表 + 五目录树 + 收藏，可收起）；中栏主工作区（多标签页：编辑器/融合视图/PDF 阅读/CAS 代码块）；右栏 AI 对话面板（常驻，可收拢成边条——问答是贯穿动作，不做弹窗）；顶部极简工具条（面包屑/搜索/同步状态/设置）；底部状态条（git 状态、上次同步、索引时间）；⌘K 命令面板统一文件跳转与命令入口。视觉沿用 TinyTalk 浮岛卡片语言。
+
+- **项目图标**：每个项目由 AI 自动生成贴切图标（大模型写提示词 + 图像生成），存为项目根下 `icon.png`；属元数据，不入索引、不被问答引用，可一键重生成。
+
+- **本地优先**：所有内容存本地，纯文本 + 图片 + PDF，不引入私有二进制数据库。
+- **项目制**：一个 Project 对应一个课题 / 一门课 / 一个自学专题（见 §1 项目类型）；一个 Project 就是一个 git 仓库根结点（版本历史、回溯、diff 在项目级完成）。
+- **同步**：本地库通过云端 WebDAV 同步到手机/平板端。
+- **检索**：靠可重建的派生索引（不污染源文件），纯文本天然支持全文检索与 LLM 上下文引用。
+
+## 3. 项目目录结构（暂定，按建议版）
+
+```
+MyProject/                          ← git 仓库根
+├── icon.png                        # AI 生成项目图标
+├── project.md                      # 项目说明：YAML frontmatter（type/created/updated/tags）+ 目标与要解决的问题（AI 上下文）+ 常用参考文献声明区
+├── .gitignore                      # 排除 .research-hub/、build/、.DS_Store
+│
+├── literature/                     # 文献：@…@ 自动拉取的目的地
+│   ├── <citekey>/                  # 一篇文献 = 一个子目录（如 smith2020hgt）
+│   │   ├── paper.pdf               # 原件（从 Zotero 复制，非移动）
+│   │   ├── paper.md                # 转存稿（页锚点 + 公式编号）
+│   │   ├── annotations.md            # Zotero 标注导出（页码、颜色、评论）
+│   │   └── entry.bib               # 该篇 BibTeX
+│   └── references.bib              # 全项目聚合 bib（派生文件，可重建，不手改）
+│
+├── notes/                          # 手写笔记：一次笔记 = 一个子目录
+│   └── <日期-名称>/
+│       ├── page-01.jpg …           # 原图（增强后，JPG q90）
+│       ├── note.md                 # 合并转存稿（翻牌对照的"正面"）
+│       └── note.pdf                # 派生合成件（分享/Pencil 批注载体）
+│
+├── ai-chats/                       # 问答归档：一问一答一文件，自动入索引
+│   └── <日期-标题>.md
+│
+├── ideas/                          # 想法创意速记：一闪而过的念头先收进来再说
+│   └── <日期-标题>.md              # 一个文件 = 原稿段 + AI 整理段（同文件两段，来源分明）
+│
+├── computation/                    # 符号计算
+│   ├── <主题>.md                    # 计算记录：代码块就地执行，跨内核共享
+│   └── assets/                     # 输出图片、数据文件
+│
+├── animations/                     # （可选）概念/定理的 manim 动画诠释
+│   └── <主题>/                     # 一个动画一个子目录：source（.py 脚本）+ 渲染 mp4 + 说明.md
+│
+└── writing/                        # 写作输出：一篇稿件 = 一个子目录
+    └── <稿件名>/
+        ├── main.md                 # 组织稿源（AI 对话驱动生成）
+        ├── build/                  # 编译中间产物（gitignore）
+        └── main.pdf                # 成品（LaTeX 终稿或 Typst）
+```
+
+设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.research-hub/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余 `.research-hub/` 内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。
+
+## 3.1 文件存储细节（已定案）
+
+- **Front matter（所有 Markdown 必备）**：核心字段 title / created / modified / type（精读|习题|证明补全|灵感|备课）/ status（初稿|待裁决|已定稿）/ importance（1–5）/ tags / refs（@…@ 文献锚点，机器可读）/ related（关联页面，**相对路径**）/ next（下一步动作——库即工作台）；溯源字段按来源可选：source（手写拍摄|文件导入|AI问答）、ocr（engines / conflicts 已裁决分歧数 / 转写模型）。
+- **手写原图存 JPG**（拍摄端 HEIC 入库前统一转码，质量 90 左右）：体积为 PNG 的 1/5–1/10，传输/同步/存储全面占优；解码速度无感差别，"读取快"的瓶颈在传输与存储。
+- **一次手写稿合成一份 PDF**：笔记子目录 = `page-*.jpg`（真相源）+ `note.md`（真相源）+ `note.pdf`（**派生物**，图片自动合成；用途：分享归档 + iPad Pencil 批注载体；被批注后含独有内容则同样保留）。
+
+## 4. 数字化语言：分层方案（已定案）
+
+- **存储/数字化层 = Markdown**（公式用 LaTeX 语法 `$...$` / `$$...$$`，Pandoc / KaTeX / MathJax 通用子集）。
+  - 理由：最干净、对检索和 LLM 最友好；手写笔记 OCR 与 AI 问答的来源产物天然是干净文本。
+- **输出/排版层 = LaTeX**：写作阶段不手工维护 .tex，从 Markdown 源经 Pandoc + 定制 LaTeX 模板（elegantbook / metropolis / 自定义 .cls）编译产出。美观与样式定制由模板层承担。
+- **Typst = 可选快速预览渲染器**（Markdown → Typst 秒出 PDF，便于手机端查看），不作为存储格式（Typst → LaTeX 无成熟转换路径）。
+
+一句话：**Markdown 管"存"和"检"，LaTeX 管"出"，Typst 管"快看"。**
+
+## 5. 功能模块
+
+1. **文献管理（对接 Zotero）**
+   - 从 Zotero 导入条目（读本地 SQLite + 存储目录）
+   - 文献 PDF → Markdown（暂定：**MinerU basic 档**，ONNX 引擎，模型 ~0.8 GB，CPU 可跑——少占本地存储；避开 PyTorch/vLLM 全家桶。数学公式是其强项）：**转换保留页码锚点**（`<!-- p.N -->` 形式）与公式编号，保证 Markdown 忠实对应原文结构；扫描版 PDF 走 PaddleOCR 云端同样按页输出（与手写同一栈，零额外本地负担）。**候选**：MiniCPM-OCR 1.0（1.3B / GGUF ~1.2 GB / Apache 2.0，2026-10-27 发布，官方自报综合最佳且快于 MinerU 2.5 Pro）——阶段 2 用真实文献实测页锚点与公式保真度后，表现更佳则替换，同体积级同许可零障碍
+   - **Zotero 标注拉取**：高亮、下划线、文本笔记、区域截图（含页码索引、颜色、评论）随文献一并进入项目
+   - **融合呈现（对应痛点二）**：文献 Markdown（原文，忠实转存）与个人笔记 Markdown 合并视图展示，严格区分"原文 / 我的笔记"（样式 + 来源标记）；笔记通过**统一插入点格式**（页码 + 公式编号，如 `[[p.12 §(3.5)]]`）锚定到原文位置；两侧源文件各自独立保存，合并视图即时生成（不污染原件）
+   - **手写引用标记约定**（两层）：`@` 后紧跟内容至空白处结束，无需闭合；AI 转写时自动补全为数字层 `@…@` 规范。选 `@` 的理由：数学手写中几乎不出现、两笔画、OCR 高识别率、与数字约定同构
+     - **篇级声明**（笔记开头/页首，一次即可）：`@Smith 2020 HGT` = 第一作者姓 + 年份 + **标题首字母缩写**（各实词首字母，3–5 个；如 Hyperbolic Geometry of Teichmüller → HGT）。缩写手写快、大写字母串 OCR 几乎零误识别、无拼写负担、区分度高。兼容写法：标题中任一辨识性单词（`@Smith 2020 Hyperbolic`），AI 归一化走同一匹配流程。匹配：Zotero 按 姓+年份 过滤 → 标题缩写消歧 → 仍多解则列候选点选一次并记住映射
+     - **行内定位**：`@12`（第 12 页）、`@12(3.5)`（页码 + 公式号）、`@12§2.3`（页码 + 章节号），默认指向篇级声明的文献
+   - **转换质量核查**：AI Agent 批量比对原文 PDF 与转存 Markdown（公式编号连续性、页锚点位置），修复转换缺陷并出具质量报告
+   - BibTeX 自动生成与管理（citekey、去重）；Markdown 注解与文献条目关联
+   - **`@…@` 引用标记自动化（约定）**：任何数字化 Markdown（笔记 OCR 产物、问答记录、手写文稿）中出现成对的 `@…@`，其中内容视为参考文献标识 → App 自动匹配（**优先查 project.md 的常用参考文献声明区**，再查全 Zotero）→ 命中后：拉取附件 PDF 到本项目 literature/ → 转 Markdown → 提炼 BibTeX 入库；未命中则提示用户补全或手工指定
+   - **原文只读 + 选中解释（阅读交互）**：文献转存稿（paper.md）**只读**——保真原则，原文永不因手滑被改（要批注走笔记通道，融合视图区分呈现）；阅读时可**选中任意段落/定理 → 右键菜单 →「解释」**：调用大模型，以上下文（project.md 项目目标 + 选中处前后文 + 库中相关笔记）解释"这段在干什么、细节是什么"，结果在侧栏对话框呈现；一键收藏进 ai-chats/（自动带 `@文献:页码` 锚点），可被检索、再被引用
+   - **反向链接（文献 → 笔记）**：打开文献（PDF / 融合视图）时，凡有笔记以 `@页码(位置)` 锚定到该处，对应位置浮现"此处有我的笔记"链接徽标——点击跳到该笔记并进入翻牌对照；文献与笔记双向可达
+2. **手写笔记数字化**（自动化管线，对应痛点 1.1）
+   - **组织粒度**：一次笔记 = notes/ 下一个子目录——原图逐页存放 + 合并的一个 Markdown（目录即笔记单位）
+   - **移动端就地 OCR（已定案）**：移动端收录手写稿后**默认当场完成全流程**——扫描增强 → OCR → 生成 md（低置信处以 `[[裁决]]` 标记待裁决，**不阻塞入库**）→ push 回库；裁决可在桌面端/iPad 稍后补做。上传的是"原图 + md + note.pdf"完整笔记包
+   - **精度验证架构（暂定，阶段 3 实测定案）**：首选 **"PaddleOCR 云端识别 + MiniCPM-OCR Jev 本地置信打分"**——Jev（2B，Apache 2.0，模型无关）给识别结果逐区域打 0–1 分，低分区域进裁决队列（单倍识别成本、人只看不放心的块）；双引擎交叉验证保留为可切换备选。依据：Jev 官方可质检含 PaddleOCR 在内的其他引擎输出；惟模型发布于 2026-10，成绩均为自报，须用真实手写稿实测打分可靠性
+   - 拍摄/导入 → 扫描增强（边缘检测、纠偏、去噪、对比度增强）
+   - **双路 OCR 交叉验证**（精度优先策略）：两个不同识别引擎各识别一遍，结果一致处直接通过，不一致处并排呈现原图由用户裁决；公式区域单独走公式识别输出 LaTeX
+   - LLM 转写校定：OCR 初稿交由大模型整理为规范 Markdown/LaTeX（转写阶段可识别参考文献并自动标注 `@…@` 引用标记）
+   - 成品入 notes/ 收藏、检索，供问答与写作引用；文中 `@…@` 触发文献自动拉取（见模块 1）
+   - **对照查看（翻牌交互）**：手写原图与 Markdown 渲染逐页配对，点击翻面——正面 Markdown 渲染稿 / 背面手写原图，再点返回；校验 OCR 结果、溯源定位都是一次点击的事
+3. **库内 AI 问答（NotebookLM 式溯源问答）**
+   - 对本项目库中的文件提问：手写笔记转存的数字内容、文献（含注解）、AI 问答历史等均可作为依据
+   - 回答必须附带参考依据：引用到具体来源文件及其段落/位置
+   - 问答在 App 内进行：连接用户自配 API key 的大语言模型；问完一键收藏至 ai-chats/，进入索引可被检索
+   - **联网搜索**（已定案）：AI 对话框中消息以 `google` 前缀开头即触发 Web 搜索，走 **Google Custom Search API**（用户自配 key，与其他 AI key 一致的配置模式）——检索、抓取有用结果、连同来源一并交给大模型综合回答，答案附参考链接；不带前缀则走纯库内溯源问答
+   - 问答记录本身归档为 Markdown，进入知识库（可再被后续问答引用）
+4. **符号计算集成（TinyTalk 模式）**
+   - 复用 TinyTalk 的成熟模式：Markdown 中放入对应 CAS 的代码块（带语言标注），在编辑器内就地执行
+   - CAS 用本机安装的应用（SageMath / FriCAS / Singular / Mathematica 等，通过 CLI 调用）
+   - 跨内核共享变量与数学对象：**沿用 TinyTalk 的成熟设计**——共享函数表（定义注册后按目标内核原生语法再生成注入，含依赖闭包）+ 共享对象层 SharedObject IR（matrix/vector/ring/poly/ideal/group/liealg/rootsys 七类内核无关中间表示，可本地查询、可序列化注入原生支持的内核，不认识则优雅降级）；相关代码可从 TinyTalk v0.9.4 移植（shared.ts / real.ts / kernel_manager.rs 及内核 CLI 适配层）
+   - 输入脚本与输出结果一并保存在 computation/，保证可复现
+5. **想法创意速记**：忽然冒出的想法随手收——手机端**语音输入转文字**，说完 AI 自动整理条理化；**原稿与 AI 整理稿同时进库**，同文件两段（## 原稿 / ## AI 整理）来源分明；入索引可检索，可在写作/问答时被 @ 引用
+6. **论文/PPT 输出（AI 对话驱动，已定案）**
+   - **组织方式完全在 AI 对话框中完成**：用户用自然语言说明需要什么内容，`@` 引用库中具体文件——"引言部分参考 @某文献.md，证明部分参考 @某手写转存.md"——AI 按指示搬运、组织
+   - **忠实无添加**：AI 只按用户的要求组织已有内容，不编造、不扩写；来源内容原样搬运
+   - **参考文献自动化**：被 @ 的文献 Markdown 中已收录 BibTeX，成稿时自动汇总生成参考文献列表
+   - 输出走既有管线：Markdown 组织稿 → LaTeX 模板（论文/讲义）或 Typst+polylux（PPT，iPad 本地编译）；成品存 writing/
+
+## 6. 工程决策（已定案）
+
+### 6.1 git 与 WebDAV 双轨同步
+
+- **权威源原则（已定案，模仿 Zotero 移动端处理方式）**：**桌面端本地库始终是最全、最新的权威副本**；移动端与桌面端永不"平起平坐"。
+- **桌面端自动拉取**：桌面端监听云端（WebDAV）变化，检测到移动端推送的更新即**自动 pull** 入库——权威源只拉不推，无冲突可能；pull 入库后照常走每小时自动快照入 git。
+- **移动端先下载、后修改**：任何编辑操作前必须先完成一次 pull 同步（拿到最新内容后才允许进入编辑）；编辑完成后立即上传。模仿 Zotero 移动端：down → edit → up。
+- **编辑中远端变化**：保存时检测到文件在同步期间被桌面端更新 → 阻止覆盖，提示先拉取合并（宁可打断，不丢内容）。
+- **冲突兜底**：极端情况下仍产生冲突时，双方版本都保留（本地改名存副本），桌面端弹出提示由用户裁决——覆盖丢失永不允许发生。
+- **commit 时机**：定时自动快照（每小时检测有改动则 commit，消息自动附改动摘要）+ 手动打点（重要节点随时存档）——历史干净与防丢兼得。
+- 桌面端是唯一执行 git commit 的地方；移动端离线修改 → 桌面端同步下来后统一 commit。
+- `.git` 目录排除在 WebDAV 同步之外（移动端不需要历史）。
+
+### 6.2 git 中的二进制文件
+
+- 接受仓库随 PDF/扫描图片增长，但**永不 push 到远程**（本地 git 只做历史）。
+- 不引入 git LFS（与 WebDAV 同步简单性优先）。
+
+## 7. 平台架构（已定案）
+
+| 平台 | 形态 | 定位 |
+|---|---|---|
+| **macOS（主力）** | Tauri 2 + Rust + Web 前端，轻量架构 | 完整版：全部功能模块 |
+| **Windows** | 同一 Tauri 代码库移植（后置，暂不做） | 完整版 |
+| **iPhone** | 原生 iOS（Swift/SwiftUI） | 内容输入为主：拍照、手写文档上传、自动扫描（边缘检测/纠偏）；另支持查看各子目录文件内容、轻量编辑、AI 问答 |
+| **iPad** | 原生 iPadOS（Swift/SwiftUI） | 查看项目库、轻量编辑、拍照上传、AI 对话、导出 PDF、PPT 走 Typst 本地编译、**Pencil 手写批注** |
+
+- 桌面与移动端不共享代码库；移动端经 WebDAV 访问同一内容库（见 6.1）。WebDAV 服务商已定：**坚果云**。
+- iPad 端导出 PDF 走存储层 Markdown → 渲染管线；PPT 导出走 **Typst 本地编译**（已定案）：typst 编译器以 Rust crate 形式嵌入 iPad 应用（Swift 经 Rust 静态库桥接），slides 页面用 polylux 包生成。优势：无 TeX 环境依赖、编译秒级、内容不出本地。
+- **iPad Pencil 批注**：在库内 PDF（文献、扫描笔记）上用 Pencil 书写，墨水注释**直接嵌入 PDF 文件**（标准 PDF annotation，无专有格式），经 WebDAV 回同步桌面端——任何 PDF 阅读器都能看到批注；批注后的 PDF 亦可再走 OCR/问答管线。
+- **iPad 查看与预览（暂定）**：预览 ≠ 成品。iPad 上所有查看即时完成——Markdown 即时渲染；写作稿经本地 typst 编译出**近似预览**（回答"内容对不对"）；原件 PDF 直接看。LaTeX 终稿编译（回答"版式美不美"）由桌面端完成后，成品 PDF 经 WebDAV 回同步，iPad 可查看终稿。
+- 移动端 AI 对话走云端模型 API，密钥在移动端单独配置。
+
+## 8. AI 介入架构（已定案）
+
+- 风格参照 Obsidian 的 Claudian 插件：**AI 作为有工具调用能力的 Agent**，可对本项目目录下的文件执行读/写/批量操作。
+- Agent 走 **MCP 协议**；模型选经济实惠档（如 DeepSeek Flash），批量处理场景成本可控。
+- 在四个板块启用：文献（批量转 Markdown、生成注解、整理 BibTeX）、手写笔记（批量 OCR、清洗）、公式（识别、纠错、批量替换）、AI 问答（归档、整理、摘要）。
+- 桌面端：API key 由用户配置；AI 的文件访问通过 Rust 层白名单限定在项目目录内。
+- 移动端（iPhone / iPad）：均可查看库中各子目录文件内容、做轻量编辑、进行 AI 问答（对话 + 单文件处理为主，不做批量——算力与网络约束）。
+
+### 8.1 溯源问答（RAG）管线
+
+- 形态参照 NotebookLM：向库中文件提问，回答**必须带引用**（来源文件 + 段落定位），无依据的内容明确标注或拒答。
+- 检索层建在可重建的派生索引上（不污染源文件）：SQLite FTS5 全文索引 + （可选）向量索引；文献 PDF 与手写笔记 OCR 产物先转 Markdown 再入索引。
+- 检索范围：**默认当前项目**，可手动勾选跨项目（跨课题关联问题不用切换项目）。
+- 引用粒度：优先段落级锚定（文件路径 + 标题层级 / 段落偏移），回答中以脚注或边注形式呈现，可点击跳转到源文件位置。
+- 问答归档进入 ai-chats/，同时反哺索引，形成"问答 → 入库 → 再被引用"的闭环。
+- embedding（已定案）：云端 API，与问答模型共用用户自配的 API key；离线时退化为纯 FTS5 关键词检索。
+
+## 9. 待决问题
+
+- [x] 技术栈：Tauri + Rust + Web 前端，macOS 完整版优先，Windows 后置移植
+- [x] Zotero 对接：读取本地 SQLite + 存储目录
+- [x] 拍照入口：手机/iPad 原生端直接拍摄上传
+- [x] 数学公式 OCR：云端 API（如百度 PaddleOCR）
+- [x] AI 问答：App 内连接用户自配 API key 的大模型，一键收藏至 ai-chats/ 并入索引
+- [x] CAS：本机安装，TinyTalk 式 Markdown 代码块就地执行，跨内核共享变量与数学对象
+- [x] AI Agent：MCP 协议 + 经济实惠档模型（如 DeepSeek Flash）
+- [x] iPad 导出 PPT：Typst 本地编译（嵌入 typst crate，polylux 出 slides）
+- [x] 外部 AI 对话：不做导入，问答全部在库内完成
+- [x] 跨内核对象交换格式：沿用 TinyTalk 方案（共享函数表 + SharedObject IR），代码可移植
+
+## 10. 构建进度
+
+- **公式渲染 + 图片死链修复 + PaddleOCR 走 Rust + 渲染模式 @ 补全 v0.9.4（已完成 2026-11-05）**：用户实测三连修。①「公式还是图片不显示」双根因齐修：(a) MinerU 产物 md 里的图片引用是绝对路径/带前缀相对路径（指向已删除的临时 work 目录）→ engine.rs 加 `rewrite_mineru_image_refs`，统一裁成 `images/<name>`（测试锁定绝对/相对/已合规/纯文本四态）；(b) 预览从未渲染 `$…$`/`$$…$$` → 新 lib/markdownRender.ts：marked-katex-extension（nonStandard 允许 `$x$` 紧邻中文）+ 项目内图片走 `data-rh-img` 占位 → hydrateImages 异步注 data URL（FusionView 同样接入，笔记卡片按各自 rel 注水）；**往返保护**：editableHtmlToBody 回写前把 .katex 还原成 `$…$`（读 annotation TeX）、img src 还原成 data-rh-img 相对路径——base64/公式 HTML 绝不进 md 文件。②PaddleOCR「Load failed」：WebView fetch 被 CORS/混合内容拦且报错无信息 → 请求挪到 Rust 侧（reqwest blocking + rustls，新命令 `paddle_ocr`，base64 crate 编码），HTTP 状态码 + 错误体 300 字回传，120s 超时；前端 imageOcrSmart 改 invoke。③渲染模式下 @ 无响应：补全只接了 CodeMirror → 渲染面（contenteditable）新增 @ 补全弹窗（fixed 定位光标下方，filterZotItems 过滤与代码模式同源，↑↓/Enter/Tab/Esc，点选不触发 blur），选中后 DOM 原位插 `@slug（标签）` → zoteroImport 异步校正 slug（重名续号），与代码模式行为对齐。新依赖：katex、marked-katex-extension、reqwest、base64。
+- **多引擎文档解析 v0.9.5（已完成 2026-11-06）**：文献转换与手写识别引擎可三选一。①**OXR（SoMarkAI/OXR，云端）**：免费 API（免注册免 key，sandbox 2026-11-05 实测 `free-oxr.somark.cn/api/v1/parse/sync` multipart POST 返回 `data.result.outputs.markdown`；限 10MB/20 页）；Rust 侧 run_oxr_parse 走 reqwest multipart（file/api_key=dummy/output_formats=markdown，300s 超时），错误回传 HTTP 状态+错误体；detect_engine 对 OXR 短路「云端 API（免安装）」，pdf_engine_install 直接报状态无安装步骤。②**MiniCPM-OCR 1.0（OpenBMB，本地 GGUF）**：llama.cpp 跑 `MiniCPM-OCR-1_0-F16.gguf`(1.4GB)+`mmproj-model-f16-4x.gguf`，编排层 minicpmvocr SDK（独立 venv-minicpm，装 minicpm-ocr/huggingface_hub/paddlepaddle CPU）+ PP-DocLayoutV3 版面模型（CPU）；一键安装六阶段流式输出（venv→pip→git clone OpenBMB/MiniCPM-OCR→版面模型 tar 下载解压→GGUF hf-mirror 下载→llama-server 检查）。运行时 ensure_minicpm_server 自动拉起 llama-server（PATH/brew 路径探测，127.0.0.1:18499，--ctx-size 40960，日志 tools/minicpm/llama-server.log）并轮询 /health 最多 180s；minicpmvocr parse --backend llamacpp --server-url ... --set layout.device=cpu 串行队列。③前端：设置→转换 tab 两个下拉（文献转换引擎 / 手写识别引擎各 MinerU/MiniCPM-OCR/OXR，手写另加 PaddleOCR 云端）；Preferences 新增 pdfEngine，App 实时取用；OXR 选中时隐藏安装按钮并提示云端立即可用。`image_ocr` 命令新增 engine 参数（缺省 mineru），imageOcrSmart 按设置路由：minicpm/oxr→Rust 管线，paddleocr→云端，其余→mineru；笔记 frontmatter `ocr:` 按引擎记 mineru/minicpm/oxr。已知边界：MiniCPM 安装链与 llama-server 拉启未经沙箱实测（沙箱 Linux 与用户 Mac 环境不同），需用户机器验证；OXR 云端路径已沙箱实测。
+- **安装链路全镜像化 v0.9.6（已完成 2026-11-06）**：MiniCPM-OCR 安装链所有下载走国内镜像——pip 本来就走清华 TUNA；git clone OpenBMB/MiniCPM-OCR 加 ghfast.top 镜像前缀（RESEARCH_HUB_GH_MIRROR 可覆盖，置空则直连）；GGUF 权重 snapshot_download 的 HF_ENDPOINT 默认 hf-mirror.com（RESEARCH_HUB_HF_ENDPOINT 可覆盖）；PP-DocLayoutV3 tar 本就在百度云国内源。安装日志头部会打印所用镜像与覆盖方法。
+- **手写识别落地 v0.9.3（已完成 2026-11-05，阶段 3 首段）**：引擎定案改为**按场景双引擎分工**（用户拍板）——手写默认 MinerU 本地；可选 PaddleOCR 云端（aistudio 官方 API：API URL + Token，PaddleOCR-VL 文档解析档，手写中文显著更强；PP-OCRv5 手写识别大幅跃升 vs v4，MinerU 手写仅基础支持、手写公式弱）。实现：①engine.rs 抽 `run_mineru_parse`（parse 循环 + server 拉起 + flash 回退，pdf/image 共用）+ 新命令 `image_ocr`（图像 → mineru parse → 同 stem 占位笔记原地更新 fm 的 ocr 字段 + 正文换稿、保留 image 引用与页锚点，无占位建 `<stem>-ocr.md`，子图复制 images/）；②bridge `imageOcrSmart` 按 `handwritingEngine` 设置分流：mineru→Rust 命令；paddleocr→fetch 官方 API（{file: base64, fileType: 1}，Authorization: token …）→ layoutParsingResults[*].markdown.text 拼页锚点 → TS 侧 writeOcrNote 落盘（规则与 Rust 一致）。设置新增 handwritingEngine + apiKeys.paddleApiUrl/paddleApiKey（通用 tab 两个输入框 + 文献转换 tab 引擎下拉）。入口：ImageViewer 工具条 🔤 + 树右键。DESIGN 双路交叉验证/裁决队列仍为后续增强，不阻塞当前单引擎链路。
+- **标签页空白修复 + PDF 转 MD 入口 v0.9.2（已完成 2026-11-05）**：①bug 根因——图片/PDF 标签走条件渲染分支时 hostRef（CM 宿主）随分支卸载，EditorView 的 DOM 被销毁；切回 md 标签宿主重建为空 div，viewRef 仍指向已 detached 的视图 → 全编辑器空白。修法：host 常驻挂载（display:none 控制显隐），ImageViewer/PdfViewer 改 absolute 覆盖层，preview/fusion/pageInfo 用 !isMediaTab 门控。②PdfViewer 工具条「⇪ 转为 Markdown」按钮：pdfConvert(mineru) → onConverted 刷新树 + onOpenFile 打开产物。③bridge 补 imageDataUrl/pdfDataUrl 演示降级（1px PNG / 手写 597B 单页 PDF，pypdf 验证）。Playwright：PDF↔md 双程切换内容完好、canvas 渲染、零 pageerror。
+- **Python 检测适配 MinerU 4.1 v0.9.1（已完成 2026-11-05）**：用户只有 python@3.14/3.15（brew），旧 find_python 上限 <3.14 → 误报「未找到 Python」。MinerU 4.1 官方支持 3.11–3.14。修法：`python_ok` 放宽到 <3.15（回归锁测试锁区间）；错误提示区分「没找到」与「找到但版本不符」并列出各解释器版本；候选补 Homebrew keg-only 路径（/opt/homebrew/opt/python@3.x/bin/python3.x 等，brew 对非最新 python 不软链 PATH）。`ensure_fresh_venv` 合规判断同步走 python_ok。
+- **融合视图 v0.9.0（已完成 2026-11-05，阶段 2→3 交汇点）**：文献转存稿只读条「融合视图」开关。笔记侧约定：`@slug` 声明本篇（复用 line_has_ref 边界规则）+ 行内 `[[p.N]]`/`[[p.N §x.y]]`/`[[p.N (3.5)]]` 锚点（统一插入点格式）。Rust `ref_fusion`：扫全库 md → 过滤声明本篇的文件 → 逐行 parse_fusion_anchors（`[[p.` 起、数字、可选位置串、`]]` 止，切片走 get() 防 UTF-8 边界 panic）→ block_excerpt 扩到所在块（空行/标题/另一锚点截断，封顶 12 行）。前端 FusionView.tsx：marked 按页锚点注释切分 → 每页「第 N 页」头 + 原文渲染 + 笔记卡片（accent 左边条 + 来源徽标 + rel 点击打开笔记 + p.N §x 位置串）；篇级无锚点笔记置顶胶囊区；空态教学文案。两侧源文件不动，合并视图纯派生。测试 17 项全过零警告。
+- **一键安装体验重做 v0.8.1（已完成 2026-11-05）**：用户反馈旧安装「卡在一行信息、venv 也没建」。根因：`run_step` 用 `Command::output()` 等命令结束才推日志，pip 装 torch 数分钟无输出=假死观感；且国内直连 PyPI 极慢。修法：①`run_step_streaming`——spawn 后双线程 `forward_lines` 按 `\r|\n` 切行实时 emit（pip 进度条是 `\r` 刷新，必须按 `\r` 切），主循环 try_wait + 心跳（静默 >5s 报「仍在进行 Ns」）；②阶段事件 `[stage k/n] label` 驱动前端进度条/计时；③pip 走清华镜像 `-i pypi.tuna.tsinghua.edu.cn/simple`，`RESEARCH_HUB_PIP_INDEX` 可覆盖；④失败 exit code 红字横幅。`ensure_fresh_venv` 保留旧 run_step（venv 秒级完成）。前端 SettingsDialog 解析 `[stage k/n]` 渲染进度条 + mm:ss 计时 + h-52 日志区。
+- **渲染模式直接编辑（Notion 式）v0.8.0（已完成 2026-11-04）**：渲染 `.md-preview` 改 `contentEditable`——所见即所得编辑。核心模块 `src/lib/markdownEdit.ts`：①`bodyToEditableHtml`：marked HTML 中页码锚点注释 `<!-- page N of M -->`（正则全局无锚，marked 会把注释与下一块粘连）替换为 `<span data-rh-page contenteditable=false>`；②`editableHtmlToBody`：clone 后 .md-mention→文本、锚点 span→注释节点，逐块 wrap 进 div 再 turndown（turndown 对作为根的元素不应用自身规则——必须 wrap；gfm 无类型声明，`// @ts-expect-error`）；③标记规则引擎：Space 时 `caretBlock` 定位块与 before/after——`#{1,6}`→H1-6、`-/*/+`→UL、`N.`→OL(start=N)、`>`→BLOCKQUOTE、`---`→HR；空块转换后必须留 `<br>` 且 caret 落 (firstChild,0)（Chromium 铁律：无 br 空块输入会错落到前一文本块；caret 放置 setTimeout(0) 避开 React 合成事件选区恢复）；LI 内转换整块剥离（detachMarkerBlock + insertAdjacentElement afterend）；列表项内整项只有标记时剥除不嵌套（Notion 语义）；Enter 时空标题/引用/列表→空段落。同步：800ms 防抖回写 CM（front matter 正则保留原样），失焦立即 flush；粘贴一律纯文本。已知限制：undo 与 CM 历史不互通；fm 面板只读；引用块内 Enter 留在块内。Playwright 全链路验证：六种块连续转换 + 回读 Markdown 无损。
+- **渲染模式体验四连修 v0.7.2（已完成 2026-11-04）**：front matter 解析为 Notion 风格属性面板（.md-fm 圆角行式面板、key 小写灰显、tags 胶囊、空=无标签）；预览 HTML 后处理把 @slug（全角标签）包成 .md-mention 气泡（与 cm-zot-mention 同款，@ 前紧邻字母数字不包，防误伤邮箱）；标题层级 1.9/1.42/1.16em；代码↔渲染按钮改手绘 SVG 描边图标（</> 与文档线条，随态着色）。Playwright 目检四项全过。
+- **@ token 格式定稿 v0.7.1（已完成 2026-11-04）**：用户范例 `@Smith2026-Soliton-Particles` / `@SmithYoung2026-…`（两姓直连）/ `@SYS2026-…`（首字母拼接）——slug 作者部与年份间无连字符（`author_slug_part` 2 作者改 join("")，格式 `{authors}{year}`）；气泡标签同源（2=姓 姓，≥3=首字母串，去 & / 等）；测试断言更新 15 项全过零警告。
+- **@ 全标题下拉 + 应用更名 + 渲染模式 + PDF 浏览 v0.7.0（已完成 2026-11-04）**：①补全下拉 `addToOptions` 注入第二行完整标题（10px、折 3 行、不截断），图标关闭；作者规则定稿（1=姓 / 2=姓&姓 / ≥3=首姓 等）+ Rust `author_slug_part` 连字符 slug `zhang-2024`；②隐藏目录更名 `~/.researchfusion`（engine tools_dir + search index_db，旧 `~/.research-hub` 首次启动 fs::rename 自动迁移，GITIGNORE/walker/skip 保留旧名兼容）；③编辑器头部「👁 渲染 / ✎ 代码」切换——marked 渲染 HTML（`.md-preview` 排版），输入 400ms 防抖刷新，编辑器 host 保留挂载 display:none（状态不丢）；字体样式（楷体/宋体）在渲染模式下可见；④`pdf_data_url` 命令 + pdf.js 全页 canvas 渲染（>300 页截断）——Zotero 拉取的 PDF 应用内直接看；新增 author_slug_part_rules 测试，15 项全过零警告。
+- **@ 锚点标题后缀 v0.6.9（已完成 2026-11-04）**：用户定格式 `@zhang2024-Optimal-Transport`——titleSlugSuffix（前两实词、跳冠词/数字词、首字母大写、连字符）拼进插入 token；line_has_ref 右边界 `-` 后随字母视为同篇后缀、`-2` 续号不算；测试 +4 断言，14 项全过。
+- **字体修复 + @ 引用标签 v0.6.8（已完成 2026-11-04）**：用户反馈切换字体无效——根因：--editor-font/--editor-size 仅挂 EditorPane 内联样式且冷启动从不 applyAppearance。修法：applyAppearance 写根变量（cmTheme 已读 var）+ App 启动 effect 应用已存设置（Playwright 浏览器演示模式实测即时/重启均生效）；citeLabel 改 titleLead：姓 年份 + 标题前两实词（跳 The/A/An），无空格标题退化 12 字截断。
+- **大纲导航 v0.6.7（已完成 2026-11-04）**：EditorPane 头部「☰ 大纲」——scanOutline（ATX 标题、行偏移）+ 展开态 300ms 防抖增量重算（关闭零开销）+ 点击 dispatch 光标跳转；只读文献稿可用（移动光标不违反只读）；图像标签隐藏入口。纯前端。
+- **@ 文献补全修复 v0.6.6（已完成 2026-11-04）**：用户反馈 project.md 敲 @ 不弹列表——根因：zoteroDir 留空时前端 ensureZotero 直接跳过 + 服务端无默认值，且读取失败被静默缓存为空库。修法：zot_dir_or_default 统一留空→~/Zotero（list/import/pull_annotations 三处）；失败横幅可见、60s 冷却重试不再永久缓存空；zoteroDir 变化 effect 重新预热。cargo test 14 项全过。
+- **手写笔记自动登记 v0.6.5（已完成 2026-11-04）**：ensure_note_stub——图像导入/增强时生成同名 .md 占位（front matter：source=手写拍摄、image 原图路径、ocr=待识别、status/importance/created），已存在不覆盖；为 PaddleOCR 结果落库预设载体与字段。cargo test 14 项全过。沙箱根文件系统跨调用会重置：GTK/webkit/soup 依赖须在 cargo 调用前同轮重装（4.1 pc/库别名法）。
+- **图像应用内预览 v0.6.4（已完成 2026-11-03）**：图像文件（png/jpg/jpeg，含 .clean.png）在 EditorPane 以 ImageViewer 标签页打开——`image_data_url` 命令（手写 base64 编码，无新依赖）→ data URL 渲染；工具条缩放（20–500%，>200% pixelated）+ 原图↔增强图互查切换（sibling 探测）；loadTab/syncTab/saveTab/closeTab 全链路图像防线（不读文本、不落盘）。cargo test 13 项全过。沙箱 GTK 环境恢复：libgtk-3-dev + webkit2gtk-4.1 pc/库别名（4.0→4.1）+ libsoup-3.0-dev。
+- **编辑器字体设置 v0.6.3（已完成 2026-11-03）**：editorThemes.ts 增 FONT_STACKS（system/serif/sans/mono）与 FONT_SIZES；cmTheme 字号字体改走 `--editor-size/--editor-font` CSS 变量（EditorPane 容器注入）；设置主题页新增字体卡片 + 字号档位，与主题/配色一致的即选即定交互；`prefs.editorFont/editorFontSize` 带默认值向后兼容。
+- **主题配色即选即定 v0.6.2（已完成 2026-11-03）**：用户要求选择即确定——pickTheme/pickPalette 改为 onSave 立即持久化（不再依赖「保存」按钮、关闭不还原）；预览态机制保留但点选后即清空；其他设置项仍走保存。
+- **主题配色变体 v0.6.1（已完成 2026-11-03）**：editorThemes.ts 每主题挂 `palettes[]`（3 组/主题，首项为默认）；新增 `resolveThemeColors(themeId, paletteId)` 统一取色、无效回退默认；`Preferences.palettes: Record<themeId, paletteId>` 每主题独立记忆；applyAppearance/editorThemeStyle 走 resolveThemeColors；设置主题页网格下改为可点选配色胶囊（即点即预览、保存固定、关闭还原）；App 预览态提升为 `{theme, palette}` 对象透传 EditorPane。
+- **阶段 3 启动 · 图像导入 + 扫描增强 v0.6.0（已完成 2026-11-03）**：imaging.rs 纯 Rust 管线（image crate 仅 png/jpeg 特性）——中值去噪、百分位拉伸、Otsu + 投影方差测倾角、双线性纠偏；`image_import`（系统选图→notes/images/，spawn_blocking）与 `image_enhance`（树右键重增强）。PaddleOCR 云端识别接 `.clean.png` 留待 key 配置。
+- **收藏 v0.5.2（已完成 2026-11-03）**：文件右键 ★ 收藏（localStorage 按项目存），左栏「★ 收藏」区点击打开 + 悬浮移除，树内 ★ 角标，文件删除自动清理。
+- **设置对话框交互 v0.5.1（已完成 2026-11-03）**：标题栏指针捕获拖动；点外部不关闭（保持 v0.3.8 行为）；主题卡片即点即用（applyAppearance + App previewTheme 态联动编辑器），关闭未保存自动 revert；选中主题配色面板（四色块+hex）。
+- **改名 ResearchFusion + Rf 图标 v0.5.0（已完成 2026-11-03）**：productName/title/identifier/Cargo 包名/菜单/欢迎页/状态条全面改名；内部 `~/.research-hub`、`localStorage researchhub.*` 保持兼容不动。bundle.icon 数组显式补齐（此前缺失，依赖默认值）。新 1024 母版（紫底光晕 Rf，水印/白边已修）经 `tauri icon` 重出全套。
+- **阶段 2 切片 · 反向链接 v0.4.3（已完成 2026-11-03）**：`ref_backlinks` 全库扫描 @slug 引用（左右 token 边界校验），打开文献转存稿时只读条显示「被引用 N 处」+ 笔记清单点击跳转——文献→笔记方向可达（笔记→文献方向由编辑器 @slug 补全承担）。
+- **阶段 2 切片 · 原文只读 + 命令面板 + 查找替换 v0.4.2（已完成 2026-11-03）**：literature/**.md 转存稿 EditorState.readOnly + editable(false) 只读（保真原则），批注走 notes/ 通道；⌘K 命令面板（命令 + 全项目文件子序列模糊跳转）；@codemirror/search 查找替换。
+- **阶段 2 切片 · @…@ 自动拉取 + 转换核查 v0.4.1（已完成 2026-11-03）**：成对 @token@（ASCII 标识：DOI/Zotero key/slug）全库扫描，先查 literature/ 去重，再按 items.key→DOI/url 在 Zotero 反查，命中走 zotero_import 全管线；convert_audit 结构性核查（页锚点序列连续性 + 图片链接存在性）输出 audit-report.md。LLM 语义核查留待 API key 配置后接入。
+- **阶段 2 切片 · 主题统一配色 + BibTeX 汇总 + 页锚点 v0.4.0（已完成 2026-11-03）**：五款独立配色方案弃用，15 款 Typora 主题调色板同时驱动编辑器与全局强调色（深色自动提亮）；`bibtex_consolidate` 把 literature/*/entry.bib 按 key 去重汇总为 references.bib（阶段 5 Pandoc 引用链前置）；编辑器右下角「第 N/M 页」浮标在 MinerU `<!-- page N of M -->` 锚点间跳转。沙箱 cargo check 零警告 + test 5 项全过。
+- **阶段 1 收尾 · 全库检索 + git 历史 v0.3.9（已完成 2026-11-03）**：SQLite FTS5 三元组分词器全库搜索（CJK 逐字可搜，LIKE 回退，.research-hub/index.db 派生索引，命中片段 ⟦⟧ 标记）；git 快照历史面板（提交列表 → 文件清单 → 历史内容查看 → checkout 恢复）。capabilities/default.json 补 core:event ACL。沙箱 cargo test 4 项全过。
+- **阶段 2 切片 · PDF→MD 管线 v0.3.6（已完成 2026-11-02）**：引擎三命令抽象（status/install/convert）；引导式安装到 ~/.research-hub/venv（rh-install 事件滚动日志）；convert 走 MinerU basic（`mineru -p -o --backend pipeline`），产物 fulltext.md + images/（相对路径改写），paper.md status 联动；MiniCPM-OCR 候选同接口预留。页锚点注入（content_list.json 后处理）留待 v0.3.7。产物定位/页数统计有单测；沙箱 target 迁 /tmp（挂载高负载丢文件）。
+- **阶段 2 切片 · 标注拉取 v0.3.5（已完成 2026-11-01）**：zot_annotations 读 itemAnnotations（json_extract 物理页排序，isExternal 排除）→ annotations.md 按页归组 + 颜色圆点 + 评论；导入自动拉取 + zotero_pull_annotations 独立命令（paper.md frontmatter zotero_key 反查目录）；对话框「标注」按钮重拉；App 绿色成功横幅。沙箱 cargo check 零警告 1m26s（CARGO_INCREMENTAL=0 规避挂载上增量状态损坏）。
+- **修复 v0.3.4（已完成 2026-11-01）**：@ 补全选中即真导入——applyCitation 异步调 zoteroImport，服务端 slug 回插（与 literature/<slug>/ 目录严格一致，重名续号也一致），导入后自动刷树 + git 打点；atCtx 注入组件运行时上下文；新增 onError prop 接 App 横幅。
+- **功能 v0.3.3（已完成 2026-10-31）**：zotero_list 单条 SQL 全库输出（不再截 300 条，author+editor 同入作者串）；编辑器 @ 补全（@codemirror/autocomplete，全库缓存后台预热，击键增量过滤，插入 @slug（姓 年份 标题缩写））；版本号改 vite define 构建时注入。
+- **修复 v0.3.2（已完成 2026-10-31）**：Zotero「database is locked」根治——zot_open 改为快照复制（主库 + -wal → 临时文件，用完自删，探活 + 撕裂页重试），Zotero 运行中可正常查询/导入；刷新失败保留旧列表 + 底部计数/时间戳状态行；状态栏版本号运行时读取不再写死。
+- **修复 v0.3.1（已完成 2026-10-31）**：光标跳动根治——保存后树刷新不再整篇重载，磁盘内容与内存一致即跳过重载（光标/选区/撤销历史保留）；Zotero 读取失败在对话框内红框直显原因 + 空列表排查提示；无标题条目显示「（无标题）」不再静默丢弃。沙箱 cargo check 零警告通过。
+- **阶段 2 切片 · Zotero 导入 v0.3.0（已完成 2026-10-31）**：只读读本地 zotero.sqlite → 一键导入 literature/<slug>/（original.pdf + entry.bib + paper.md 骨架 + project.md 声明回写）；slug=作者姓+年份。编辑器内核换 CodeMirror 6（Markdown 高亮，主题随配色方案联动）。PDF→MD 全文转换（MinerU 管线）未接入，paper.md 全文节留占位。
+- **阶段 1.5 · 树与编辑 v0.2.0（已完成 2026-10-31）**：目录树文件夹开合两态图标；树内右键操作（新建文件/夹、重命名 `proj_rename`、删除）；编辑器多标签页与树联动打开；树/编辑器变更自动同步；project.md 模板加 YAML frontmatter（type/created/updated/tags）。
+- **阶段 1 · 地基 v0.1（已完成 2026-10-31）**：Tauri 2 + React 19 + Vite 7 + TS + Tailwind 4 应用壳；三栏浮岛布局 + 底部状态条；项目创建（六目录骨架 + project.md 模板 + .gitignore）；git init / 每小时自动快照（可调间隔）/ ⌘⇧S 手动打点；设置中心（五配色方案、主题、五类 API key）；macOS 原生菜单 + ⌘O/⌘N/⌘S/⌘, 快捷键；浏览器演示模式降级。沙箱内 `npm run build` 通过、Playwright 截图验证（亮/暗双色、零控制台错误）。Rust 侧未能沙箱编译（无 cargo），按审查交付，待 Mac 首次构建验证。
+- 交付：`Research-Hub-v0.1.0.tar.gz`（源码包，用户本地 `npm install && npm run tauri dev/build`）。
+
+## 10. 构建顺序（按依赖与价值排序，已定案）
+
+**阶段 1 · 地基**：Tauri 应用壳；Project 创建/打开/管理（五目录骨架自动生成）；每项目 git 集成（init、commit、历史回溯）；派生索引（SQLite FTS5，可重建）；设置中心（各 API key 配置）
+
+**阶段 2 · 文献闭环**（痛点二上半）：Zotero 本地 SQLite 读取；PDF → Markdown（页锚点 + 公式编号）；Zotero 标注拉取；BibTeX 提取管理；`@…@` 文献自动拉取；AI 批量转换质量核查
+
+**阶段 3 · 手写笔记管线**（痛点一）：导入/拍摄图像 → 扫描增强（去噪、纠偏）→ PaddleOCR（含公式）→ LLM 转写校定 → Markdown 入库；**融合视图**（原文 + 我的笔记 + Zotero 标注，插入点锚定）——放在此处是因为融合视图需要文献与笔记两侧都已存在
+
+**阶段 4 · 库内 AI 问答**：RAG 管线（云端 embedding + LLM，FTS5 退化）；引用溯源到文件段落；`google` 前缀联网搜索（Google Custom Search）；一键收藏问答入 ai-chats/ 并反哺索引
+
+**阶段 5 · 写作输出**：AI 对话驱动组装（`@文件` 引用素材，忠实无添加）；参考文献自动汇总；Pandoc + LaTeX 模板出论文/讲义；Typst 快速预览
+
+**阶段 6 · CAS 集成**：TinyTalk 代码移植——Markdown 代码块就地执行、共享函数表、SharedObject IR 跨内核共享
+
+**阶段 7 · AI Agent 批量处理**：MCP 协议接入；DeepSeek Flash 经济档；文献批处理、OCR 批处理、库整理等场景
+
+**阶段 8 · 移动端**：iPhone（拍摄/扫描/查看/轻编辑/问答）；iPad（查看/轻编辑/问答/Typst 本地编译 PPT/Pencil 批注）；WebDAV 同步落地（`.git` 排除、桌面端统一 commit）
+
+## 10.1 构建计划基线（待用户确认开工）
+
+- **分工**：沙箱负责全部编码/构建验证/回归测试；用户 Mac 负责 `npm install && npm run tauri dev/build` 并回传报错；每阶段交付版本化 tar.gz 源码包。
+- **里程碑**：阶段 1 地基（应用壳/六目录骨架/project.md+图标/git 快照/FTS5 索引/设置中心）→ 阶段 2 文献闭环（Zotero 读取/@…@ 拉取/MinerU basic 转 MD（MiniCPM-OCR 候选实测择优）/标注/融合视图）→ 阶段 3 手写管线（导入→增强→PaddleOCR 识别 + Jev 置信打分（实测定案，双引擎备选）→转写/翻牌/反向链接）→ 阶段 4 AI 问答（RAG/引用溯源/google 搜索/收藏反哺）→ 阶段 5 写作输出（对话组装/LaTeX 模板/Typst 预览）→ 阶段 6 CAS（TinyTalk 移植）→ 阶段 7 Agent（MCP 批处理）→ 阶段 8 移动端（WebDAV/iPhone/iPad，移动端就地 OCR）。
+- **关键路径**：阶段 1–5 完成 = macOS 单机版完整跑通两大痛点；阶段顺序可调整（如 CAS 可提前）。

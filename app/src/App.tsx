@@ -1,0 +1,756 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Sidebar from "./components/Sidebar";
+import CmdPalette from "./components/CmdPalette";
+import EditorPane from "./components/EditorPane";
+import ChatPanel from "./components/ChatPanel";
+import StatusBar from "./components/StatusBar";
+import TopBar from "./components/TopBar";
+import SettingsDialog from "./components/SettingsDialog";
+import NewProjectDialog from "./components/NewProjectDialog";
+import ZoteroDialog from "./components/ZoteroDialog";
+import GitDialog from "./components/GitDialog";
+import Welcome from "./components/Welcome";
+import {
+  buildOcrNoteText,
+  davSync,
+  debugLogAppend,
+  envRefine,
+  gitInit,
+  gitSnapshot,
+  isTauri,
+  loadLlmConfig,
+  loadZotWebConfig,
+  llmProofread,
+  noteScanFinish,
+  noteStructure,
+  renameNoteByHeading,
+  pdfAudit,
+  pdfAuditFix,
+  pdfCheckPagination,
+  pdfPreflight,
+  pdfRefReconcile,
+  pickFolder,
+  projCreate,
+  projExists,
+  projRead,
+  projWrite,
+} from "./lib/bridge";
+import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
+import ProofreadDialog from "./components/ProofreadDialog";
+import ConvertBanner from "./components/ConvertBanner";
+import { convertFinish, convertStart, toastDismissKey, toastPush } from "./lib/convertBus";
+import {
+  auditClear,
+  auditPatch,
+  auditStart,
+  getAudit,
+  onPdfConverted,
+  registerAuditFixHandler,
+  startConvertListener,
+} from "./lib/convertBus";
+import { applyAppearance, loadSettings, saveSettings } from "./lib/settings";
+import { getEditorTheme } from "./lib/editorThemes";
+import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
+
+const PROJECTS_KEY = "researchhub.projects.v1";
+
+/** 把 unknown 错误转成可读的简短文本 */
+function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+function loadProjects(): ProjectMeta[] {
+  try {
+    return JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+export default function App() {
+  const [projects, setProjects] = useState<ProjectMeta[]>(loadProjects);
+  const [activeRoot, setActiveRoot] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // v0.11.31：WebDAV 同步上移到状态栏右下角（原在编辑器工具条），处理函数随之提升到 App：
+  // 拉回的 md 经「树刷新 + 重开当前标签」刷新编辑器（EditorPane 按 openFileReq 变化重载）
+  const [davSyncing, setDavSyncing] = useState(false);
+  const runDavSync = async () => {
+    if (davSyncing || !active) return;
+    setDavSyncing(true);
+    try {
+      const cfg = loadZotWebConfig();
+      if (!cfg) throw new Error("未配置 WebDAV（设置 → Zotero / WebDAV：地址/账号/第三方应用密码）");
+      const report = await davSync(cfg, active.root);
+      const parts: string[] = [];
+      if (report.pushed.length) parts.push(`↑ 上传 ${report.pushed.length}：${report.pushed.slice(0, 5).join("、")}${report.pushed.length > 5 ? "…" : ""}`);
+      if (report.pulled.length) parts.push(`↓ 拉取 ${report.pulled.length}：${report.pulled.slice(0, 5).join("、")}${report.pulled.length > 5 ? "…" : ""}`);
+      if (report.conflicts.length) parts.push(`⚠ 冲突 ${report.conflicts.length}（本地已存 .conflict 副本，按远端为准）：${report.conflicts.slice(0, 3).join("、")}`);
+      if (report.skippedDeletes.length) parts.push(`🗑 删除未同步 ${report.skippedDeletes.length} 项（v1 删除不传播）`);
+      if (report.dirsCreated?.length) parts.push(`📁 新建目录 ${report.dirsCreated.length}：${report.dirsCreated.slice(0, 5).join("、")}${report.dirsCreated.length > 5 ? "…" : ""}`);
+      if (report.unchanged) parts.push(`未变化 ${report.unchanged} 项`);
+      setInfo(`${parts.length ? parts.join("；") : "同步完成：无变化"}（详细日志：项目根 .webdav.log，Finder 按 ⌘⇧. 显示隐藏文件）`);
+      if (report.pulled.length) {
+        bumpTree();
+        // 正在编辑被拉取的文件 → 重开标签刷新内容
+        if (activeFile && report.pulled.some((r) => r === activeFile)) {
+          setOpenFileReq({ rel: activeFile, n: Date.now() });
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg) setError(`WebDAV 同步失败：${msg}\n（详细日志：项目根 .webdav.log，Finder 按 ⌘⇧. 显示隐藏文件）`);
+    } finally {
+      setDavSyncing(false);
+    }
+  };
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [zoteroOpen, setZoteroOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
+  const [previewTheme, setPreviewTheme] = useState<{ theme: string; palette: string | null } | null>(null);
+  const [refreshTree, setRefreshTree] = useState(0);
+  // v0.11.18：信息/错误提示并入右下角角落气泡栈（convertBus toast，灰色磨砂、按先后上堆）。
+  // setInfo/setError 保留原签名（msg 传 null = 撤下当前这条），调用点零改动。
+  const setInfo = useCallback((msg: string | null) => {
+    if (msg === null) {
+      toastDismissKey("app-info");
+      return;
+    }
+    toastPush("info", msg, "app-info");
+  }, []);
+  const setError = useCallback((msg: string | null) => {
+    if (msg === null) {
+      toastDismissKey("app-error");
+      return;
+    }
+    toastPush("error", msg, "app-error");
+  }, []);
+  /** 目录树 → 编辑器的文件打开请求 */
+  const [openFileReq, setOpenFileReq] = useState<{ rel: string; n: number } | null>(null);
+  /** 编辑器当前活动标签（顶部工具条面包屑） */
+  const [activeFile, setActiveFile] = useState<string | null>(null);
+  /** activeFile 的 ref 镜像：供异步回调（结构化改名等）读取而不引入 effect 重订阅 */
+  const activeFileRef = useRef<string | null>(null);
+  activeFileRef.current = activeFile;
+  /** ⌘W → 关闭当前标签页的请求（n 递增） */
+  const [closeTabReq, setCloseTabReq] = useState<{ n: number }>({ n: 0 });
+  // v0.10.33：AI 质检状态已挪入 convertBus（右下角气泡，非模态），此处不再持有
+  /** AI 校对照确认弹窗的数据；null = 未在校对 */
+  const [proofread, setProofread] = useState<{
+    root: string;
+    imageRel: string;
+    noteRel: string;
+    stem: string;
+    original: string;
+    corrected: string;
+  } | null>(null);
+  const [prefs, setPrefs] = useState<Preferences>(loadSettings);
+  // v0.10.42：深色外观实时状态（system 模式下跟随系统切换）
+  const [sysDark, setSysDark] = useState<boolean>(
+    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const fn = () => setSysDark(mq.matches);
+    mq.addEventListener("change", fn);
+    return () => mq.removeEventListener("change", fn);
+  }, []);
+  // v0.10.56：有效暗色 = 应用深浅 OR 编辑器调色板为暗（与 applyAppearance 的
+  // data-theme 判据一致）——PDF 反色 / 中心栏调色板注入 / 阅读夜纸全走同一判据
+  const appDark =
+    prefs.theme === "dark" || (prefs.theme === "system" && sysDark) || getEditorTheme(prefs.editorTheme).dark;
+
+  // 冷启动即应用已保存的外观（主题强调色 / 深浅模式 / 编辑器字体字号）
+  useEffect(() => {
+    applyAppearance(loadSettings());
+  }, []);
+  // PDF→MD 转换引擎（设置里可选 MinerU / MiniCPM-OCR / OXR）
+  const pdfEngine: PdfEngine = prefs.pdfEngine ?? "mineru";
+
+  useEffect(() => {
+    localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
+  }, [projects]);
+
+  // 启动时校验：磁盘上已不存在的项目（目录被删/移动）从列表移除
+  useEffect(() => {
+    if (!isTauri) return;
+    let dead = false;
+    void (async () => {
+      const results = await Promise.all(
+        projects.map(async (p) => ({ p, ok: await projExists(p.root) })),
+      );
+      if (dead) return;
+      const missing = results.filter((r) => !r.ok).map((r) => r.p);
+      if (missing.length === 0) return;
+      setProjects((ps) => ps.filter((p) => !missing.some((m) => m.root === p.root)));
+      setActiveRoot((cur) =>
+        cur && missing.some((m) => m.root === cur) ? null : cur,
+      );
+      setError(
+        `已移除 ${missing.length} 个磁盘上不存在（可能被删除或移动）的项目：${missing
+          .map((m) => m.name)
+          .join("、")}`,
+      );
+    })();
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const active = projects.find((p) => p.root === activeRoot) ?? null;
+
+  const bumpTree = useCallback(() => setRefreshTree((n) => n + 1), []);
+
+  // 打开现有项目目录
+  const openProject = useCallback(async () => {
+    const root = await pickFolder();
+    if (!root) return;
+    const name = root.split("/").filter(Boolean).pop() ?? root;
+    setProjects((ps) =>
+      ps.some((p) => p.root === root) ? ps : [...ps, { root, name, type: "科研课题" }],
+    );
+    setActiveRoot(root);
+  }, []);
+
+  // 新建项目：先登记到界面并选中，git 初始化在后台做、失败只提示不阻塞
+  const createProject = useCallback(
+    async (parent: string, name: string, type: ProjectMeta["type"], desc: string) => {
+      const root = await projCreate(parent, name, type, desc);
+      setProjects((ps) => [...ps.filter((p) => p.root !== root), { root, name, type }]);
+      setActiveRoot(root);
+      bumpTree();
+      if (isTauri) {
+        try {
+          await gitInit(root);
+        } catch (e) {
+          setError(`项目已创建，但 git 初始化失败（不影响使用）：${errText(e)}`);
+        }
+      }
+    },
+    [bumpTree],
+  );
+
+  const savePrefs = useCallback((next: Preferences) => {
+    setPrefs(next);
+    saveSettings(next);
+    applyAppearance(next);
+  }, []);
+
+  // 全局快捷键（⌘, 设置 / ⌘O 打开 / ⌘N 新建 / ⌘S 保存即快照由编辑器内处理）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (k === "o") {
+        e.preventDefault();
+        void openProject();
+      } else if (k === "n") {
+        e.preventDefault();
+        setNewProjectOpen(true);
+      } else if (k === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (k === "f" && e.shiftKey) {
+        // ⌘⇧F 全库搜索（DESIGN.md 快捷键约定）：与 ⌘K 同入口
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if (k === "a") {
+        // ⌘A 只选中当前内容区（编辑器/渲染面/阅读视图）；焦点在 UI 控件时全选整页无意义，直接拦掉
+        const t = e.target as HTMLElement | null;
+        const inText = t?.closest?.(
+          '.cm-editor, [contenteditable="true"], input, textarea, .md-preview, .paper-scroll, .fusion-view',
+        );
+        if (!inText) e.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openProject]);
+
+  // 定时自动快照（有改动才提交；设置里可调间隔）
+  useEffect(() => {
+    if (!activeRoot || !isTauri) return;
+    const ms = Math.max(5, prefs.autoSnapshotMinutes) * 60_000;
+    const t = setInterval(() => {
+      void gitSnapshot(activeRoot);
+    }, ms);
+    return () => clearInterval(t);
+  }, [activeRoot, prefs.autoSnapshotMinutes]);
+
+  // v0.10.59 手写笔记 AI 结构化：给 OCR 转写稿加结构标记（# 标题/节、定理·定义等 Pandoc 围栏块、证明块与 ∎）。
+  // 失败不翻案 OCR 结果（增强步骤），横幅与状态条提示。LLM 未配置时静默跳过。
+  const structureNote = useCallback(
+    async (root: string, noteRel: string) => {
+      const cfg = loadLlmConfig();
+      if (!cfg) return;
+      // v0.11.18：结构化进度条——阶段百分比由 Rust 侧 rh-convert 事件驱动
+      convertStart(noteRel, "AI 结构化：准备请求…", 5);
+      try {
+        const summary = await noteStructure(root, noteRel, cfg);
+        convertFinish(noteRel, true, summary);
+        // v0.10.63：结构化出了真标题 → 笔记文件按标题改名（单张拍摄/占位标题场景全覆盖）
+        let msg = `笔记已结构化：${noteRel}（${summary}）`;
+        try {
+          const ren = await renameNoteByHeading(root, noteRel);
+          if (ren) {
+            msg = `笔记已结构化并按标题改名：${ren.mdPath}（${summary}）`;
+            bumpTree();
+            if (activeFileRef.current === noteRel) setOpenFileReq({ rel: ren.mdPath, n: Date.now() });
+          }
+        } catch {
+          /* 改名失败不阻断结构化结果 */
+        }
+        setInfo(msg);
+        bumpTree();
+      } catch (err) {
+        // v0.11.18：失败标失败（不再假装「跳过/完成」），并指向同目录详细日志
+        const stem = noteRel.split("/").pop()?.replace(/\.md$/i, "") ?? noteRel;
+        convertFinish(noteRel, false, `结构化失败：${errText(err)}（详细日志见同目录 ${stem}.structure.log）`);
+      }
+    },
+    [bumpTree],
+  );
+
+  // PaddleOCR 识别完成 → 抓取 MD + 原始 JSON → 多模态 LLM 对照手写稿修正 → 对照确认弹窗
+  // v0.10.59：确认覆盖后再跑 AI 结构化（结构建立在已修正的文字上）；其余引擎 OCR 完成即结构化
+  useEffect(() => {
+    return onOcrDone((e) => {
+      if (e.engine === "paddleocr" && e.ocrMd && e.jsonRel) {
+        const cfg = loadLlmConfig();
+        if (!cfg) {
+          // v0.11.30：未配 LLM 不会进入校对，这里直接收尾；**不能**放在共用位置——
+          // v0.11.29 曾在校对开始前就调 noteScanFinish（删 .scan-pages），与校对读页图竞态，
+          // 用户实测校对中途报「page-03 图像无法解码」（实为文件已被删）
+          void noteScanFinish(e.root, e.imageRel)
+            .then((p) =>
+              setInfo(
+                p
+                  ? `PaddleOCR 识别完成，已生成扫描版 ${p}（未配置 LLM，跳过 AI 校对；在 设置 → 通用 填入 OpenAI 兼容 LLM 后自动进入校对与结构化）`
+                  : "PaddleOCR 识别完成（原始 JSON 已存盘）。在 设置 → 通用 填入 OpenAI 兼容 LLM 后，识别将自动进入 AI 校对与结构化",
+              ),
+            )
+            .catch(() =>
+              setInfo("PaddleOCR 识别完成（原始 JSON 已存盘）。在 设置 → 通用 填入 OpenAI 兼容 LLM 后，识别将自动进入 AI 校对与结构化"),
+            );
+          return;
+        }
+        const ocrMd = e.ocrMd;
+        void (async () => {
+          try {
+            // v0.11.25：校对不再携带 OCR 原始 JSON（.note.ocr.json 仍落盘备查）——省约 1.5 万输入 token
+            // v0.11.19：校对挂进角落气泡任务栈（Rust 阶段事件驱动进度条）——不再用 5 秒就消失的信息提示
+            convertStart(e.imageRel, "AI 校对：准备扫描版页图…", 5);
+            // v0.11.29：校对页图 = 扫描版页图（JSON 框裁边 + 背景增白 + 锐化；2 页一块并发），
+            // 原照片已删除；空数组（旧笔记/EditorPane 入口）回退旧的原照路径
+            const corrected = await llmProofread(e.root, e.imageRel, cfg, ocrMd, e.scanPages ?? []);
+            convertFinish(e.imageRel, true, "校对完成，请在对照弹窗中确认");
+            const slash = e.imageRel.lastIndexOf("/");
+            // v0.10.62：批量合成笔记改名后 imageRel 是 <标题>.pdf——正则必须剥 pdf，否则 title 带后缀
+            const stem = (slash >= 0 ? e.imageRel.slice(slash + 1) : e.imageRel).replace(/\.(png|jpe?g|pdf)$/i, "");
+            // 结构化挂在校对确认之后（confirmProofread 里调 runStructure）
+            setProofread({ root: e.root, imageRel: e.imageRel, noteRel: e.noteRel, stem, original: ocrMd, corrected });
+          } catch (err) {
+            // v0.11.22：只报一次——convertFinish 的失败气泡常驻角落（附结构化的善后说明），
+            // 不再叠加 setError 快显 toast（v0.11.21 实测两条几乎相同的错误消息同时出现）
+            convertFinish(e.imageRel, false, `AI 校对失败：${errText(err)}（已转而对 OCR 原稿继续结构化）`);
+            // v0.11.19：校对失败不阻断结构化（结构化不依附校对，v0.10.59 设计本意）——
+            // 否则校对一挂，用户连 Defn/Thm 围栏都见不到（上次实测正是如此）
+            void structureNote(e.root, e.noteRel);
+          } finally {
+            // v0.11.29：校对结束（成败都一样）——.scan-pages 合成 .scan.pdf 并删目录
+            void noteScanFinish(e.root, e.imageRel).catch(() => {});
+          }
+        })();
+        return;
+      }
+      // 其余引擎（MinerU/MiniCPM/OXR）：OCR 完成即结构化
+      void structureNote(e.root, e.noteRel);
+    });
+  }, [structureNote]);
+
+  // v0.10.20 质检一键修复：模型只提 find/replace 方案，Rust 程序对账应用（唯一性 + 不变式护栏）
+  // v0.10.33：改由右下角质检气泡的「一键修复」按钮触发（registerAuditFixHandler 注入）
+  const runAuditFix = useCallback(async () => {
+    if (loadSettings().llmAuditEnabled === false) {
+      setInfo("AI 质检已在设置中关闭（设置 → 通用 → AI 质检）");
+      return;
+    }
+    const a = getAudit();
+    if (!a || !a.report || a.fixing) return;
+    const cfg = loadLlmConfig();
+    if (!cfg) {
+      setInfo("在 设置 → 通用 填入 OpenAI 兼容 LLM 后才能一键修复");
+      return;
+    }
+    auditPatch({ fixing: true });
+    try {
+      const result = await pdfAuditFix(cfg, a.root, a.mdPath, a.report);
+      auditPatch({ fixing: false, fixResult: result });
+      bumpTree(); // 修复已写盘，重读
+      void debugLogAppend(a.root, a.mdPath, `质检修复（${cfg.model}）`, result).catch(() => {});
+    } catch (err) {
+      auditPatch({ fixing: false, fixResult: `修复失败：${errText(err)}` });
+      void debugLogAppend(a.root, a.mdPath, "质检修复失败", errText(err)).catch(() => {});
+    }
+  }, [bumpTree]);
+  useEffect(() => {
+    registerAuditFixHandler(runAuditFix);
+    return () => registerAuditFixHandler(null);
+  }, [runAuditFix]);
+
+  // 确认覆盖：用确认稿重建 OCR 笔记（front matter 与初次识别一致）→ git 打点 → 重新打开
+  const confirmProofread = useCallback(
+    async (finalText: string) => {
+      const p = proofread;
+      setProofread(null);
+      if (!p) return;
+      try {
+        // v0.10.62：覆盖时沿用笔记现有 front matter 标题（不拿文件名当标题）
+        let title = p.stem;
+        try {
+          const cur = await projRead(p.root, p.noteRel);
+          title = cur.match(/^title:\s*(.+)$/m)?.[1]?.trim() ?? p.stem;
+        } catch { /* 读不到就用 stem */ }
+        // v0.11.15：合并导入（多张照片）的校对「原稿」本身就是完整笔记（ocrImportedGroup 的
+        // 合并稿含 front matter/标题/引用行），模型照单全收——此时再包一层单图外壳会让
+        // front matter 与标题整块重复、还多出假的 <!-- page 1 of 1 --> 锚点（用户实测）。
+        // 确认稿已是完整 fm 块时直接落盘；只有正文（单张图像路径）才包外壳。
+        const fullNote = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.test(finalText.trimStart());
+        await projWrite(
+          p.root,
+          p.noteRel,
+          fullNote ? finalText : buildOcrNoteText(p.stem, p.imageRel, "paddleocr", finalText, title),
+        );
+        if (isTauri) await gitSnapshot(p.root, "AI 校对覆盖");
+        bumpTree();
+        setOpenFileReq({ rel: p.noteRel, n: Date.now() });
+        setInfo(`AI 校对稿已覆盖写入 ${p.noteRel}`);
+        // v0.10.59：校对稿落盘后继续 AI 结构化（横幅提示，失败仅提示不翻案）
+        void structureNote(p.root, p.noteRel);
+      } catch (e) {
+        setError(`覆盖写入失败：${errText(e)}`);
+      }
+    },
+    [proofread, bumpTree, structureNote],
+  );
+
+  // Tauri 原生菜单事件
+  useEffect(() => {
+    if (!isTauri) return;
+    let un: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(({ listen }) => {
+      listen<string>("rh-menu", (e) => {
+        if (e.payload === "settings") setSettingsOpen(true);
+        else if (e.payload === "open") void openProject();
+        else if (e.payload === "new") setNewProjectOpen(true);
+        else if (e.payload === "snapshot" && activeRoot) void gitSnapshot(activeRoot, "手动打点");
+        // ⌘W 关闭当前标签页（菜单 accelerator 先于 WebView 收到按键，必须在菜单层接管）
+        else if (e.payload === "close-tab") setCloseTabReq((x) => ({ n: x.n + 1 }));
+        else if (e.payload === "close-window") void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().close());
+      }).then((f) => (un = f));
+    });
+    return () => un?.();
+  }, [openProject, activeRoot]);
+
+  // 后台转换/识别的进度事件 → 右下角浮层（convertBus）
+  useEffect(() => {
+    void startConvertListener();
+  }, []);
+
+  // v0.11.12：校对「识别围栏」介入（首次输出未过校验 → 提取重试）→ 信息浮窗可见
+  useEffect(() => {
+    void startProofreadListener();
+    return onProofreadEvent((e) => {
+      if (e.phase === "retry") setInfo(e.msg);
+    });
+  }, []);
+
+  // PDF 转换完成 → 拿到 Markdown + 引擎原始 JSON → LLM 质检报告
+  const warnBadPagination = (mdPath: string) => {
+    const stem = mdPath.split("/").pop() ?? mdPath;
+    setInfo(
+      `「${stem}」分页标记疑似异常（存在几乎空白的页或仍只有单页），已保留中间文件 ${stem.replace(/\.md$/, "")}.json 供诊断`,
+    );
+  };
+  useEffect(() => {
+    return onPdfConverted(async (e) => {
+      const cfg = loadLlmConfig();
+      if (!cfg) {
+        setInfo("PDF 转换完成（未配置 LLM，跳过 AI 质检；在 设置 → 通用 填入后可自动质检）");
+        // 收尾检查：引擎 JSON 长期保留（v0.10.19），仅清理 style.json
+        void pdfCheckPagination(e.root, e.mdPath).then((ok) => {
+          if (!ok) warnBadPagination(e.mdPath);
+        });
+        return;
+      }
+      // v0.10.81：设置可关闭 LLM 核查——跳过 AI 质检与一键修复；
+      // 环境识别（结构化所必需）与确定性引用对账不受影响，分页收尾照做
+      if (loadSettings().llmAuditEnabled === false) {
+        setInfo("PDF 转换完成（设置中已关闭 AI 质检/LLM 核查）");
+        void pdfCheckPagination(e.root, e.mdPath).then((ok) => {
+          if (!ok) warnBadPagination(e.mdPath);
+        });
+        // v0.10.85：确定性体检无 LLM、成本为零，关闭核查时也照跑（只落盘 .log）
+        void pdfPreflight(e.root, e.mdPath)
+          .then((pf) => {
+            if (pf) void debugLogAppend(e.root, e.mdPath, "确定性体检", pf).catch(() => {});
+          })
+          .catch(() => {});
+        void (async () => {
+          try {
+            const reconciled = await pdfRefReconcile(e.root, e.mdPath).catch(() => "");
+            bumpTree(); // 干净的标签自动重读磁盘
+            if (reconciled && !reconciled.includes("无缺失标签")) {
+              void debugLogAppend(e.root, e.mdPath, "引用对账", reconciled).catch(() => {});
+            }
+          } catch (err) {
+            setInfo(`引用对账跳过：${errText(err)}`);
+            void debugLogAppend(e.root, e.mdPath, "引用对账失败", errText(err)).catch(() => {});
+          }
+        })();
+        return;
+      }
+      const fileName = e.mdPath.split("/").pop() ?? e.mdPath;
+      // v0.10.85 确定性体检前置（无 LLM）：乱码/围栏平衡/$$ 奇偶/图片对账。
+      // 结果落盘 .log，并随质检 prompt 附上——LLM 复核清单而非从头找，降 token、减漏检。
+      const preflight = await pdfPreflight(e.root, e.mdPath).catch(() => "");
+      if (preflight) {
+        void debugLogAppend(e.root, e.mdPath, "确定性体检", preflight).catch(() => {});
+      }
+      // v0.10.85：质检可用独立模型档位（设置 → AI 服务 → AI 质检模型，空 = 跟随主模型）
+      const auditModel = loadSettings().apiKeys.llmAuditModel?.trim();
+      const auditCfg = auditModel ? { ...cfg, model: auditModel } : cfg;
+      // v0.10.33：质检进度/报告走右下角气泡（convertBus），不再弹模态对话框
+      auditStart(e.root, e.mdPath, fileName);
+      void (async () => {
+        // v0.10.75（用户定案）：环境识别放在 AI 质检之前——
+        // 定理/公式/引理等先裹 ::: 围栏、公式编号先落 Pandoc 标记，质检对着结构化后的稿子做符号级检查。
+        // 环境识别失败不阻断质检（仅提示），因为它自身有三重校验回退，极少整体失败。
+        try {
+          auditPatch({ phase: "env" });
+          const envSummary = await envRefine(cfg, e.root, e.mdPath);
+          void debugLogAppend(e.root, e.mdPath, `环境识别（${cfg.model}）`, envSummary).catch(() => {});
+          bumpTree(); // 环境识别已写盘：干净的标签自动重读磁盘
+        } catch (err) {
+          setInfo(`环境识别跳过：${errText(err)}`);
+          void debugLogAppend(e.root, e.mdPath, "环境识别失败", errText(err)).catch(() => {});
+        } finally {
+          auditPatch({ phase: null });
+        }
+        try {
+          const md = await projRead(e.root, e.mdPath);
+          const json = e.jsonRel ? await projRead(e.root, e.jsonRel) : "";
+          const report = await pdfAudit(auditCfg, md, json, preflight);
+          auditPatch({ report });
+          // 调试期：校准产出落盘 <文章目录>/.log，免拷贝粘贴
+          void debugLogAppend(e.root, e.mdPath, `AI 质检（${cfg.model}）`, report).catch(() => {});
+        } catch (err) {
+          auditClear();
+          setError(`AI 质检失败：${errText(err)}`);
+          void debugLogAppend(e.root, e.mdPath, "AI 质检失败", errText(err)).catch(() => {});
+        } finally {
+          // 收尾检查：引擎 JSON 长期保留（v0.10.19），仅清理 style.json；
+          // 分页异常时返回 false，提示用户对照保留的 JSON 诊断
+          void pdfCheckPagination(e.root, e.mdPath).then((ok) => {
+            if (!ok) warnBadPagination(e.mdPath);
+          });
+        }
+        // v0.10.78：pdf_refine（LLM 全文重写）正式退役——它承担的活已由结构管道接管：
+        //   · 公式/定理标签 + 序数引用改写 → 环境识别的阶段 0/0b/3a/3b（确定性 + 窗口化裁决）
+        //   · 符号级修复 → AI 质检（一键修复，用户逐条放行）
+        // 这里只保留确定性引用对账（v0.10.20，无 LLM）：漏标的引用由程序补齐，写盘
+        void (async () => {
+          try {
+            const reconciled = await pdfRefReconcile(e.root, e.mdPath).catch(() => "");
+            bumpTree(); // 干净的标签自动重读磁盘
+            if (reconciled && !reconciled.includes("无缺失标签")) {
+              void debugLogAppend(e.root, e.mdPath, "引用对账", reconciled).catch(() => {});
+            }
+          } catch (err) {
+            setInfo(`引用对账跳过：${errText(err)}`);
+            void debugLogAppend(e.root, e.mdPath, "引用对账失败", errText(err)).catch(() => {});
+          }
+        })();
+      })();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const paletteCommands = useMemo(
+    () =>
+      [
+        { id: "settings", label: "打开设置", hint: "⌘,", run: () => setSettingsOpen(true) },
+        { id: "open", label: "打开项目目录", hint: "⌘O", run: () => void openProject() },
+        { id: "new", label: "新建项目", hint: "⌘N", run: () => setNewProjectOpen(true) },
+        activeRoot
+          ? {
+              id: "snapshot",
+              label: "手动 git 打点",
+              run: () => void gitSnapshot(activeRoot, "手动打点"),
+            }
+          : null,
+        { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
+        { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
+      ].filter((c): c is NonNullable<typeof c> => c !== null),
+    [activeRoot, openProject],
+  );
+
+  return (
+    // v0.11.31：框架改左右两栏——项目栏顶到窗口最上/最下；顶栏（Fn+项目名面包屑行）与
+    // 状态栏只属于右栏，因此面包屑行左端自动右移（用户 UI 调整：左侧项目栏往上顶到头）
+    <div className="flex h-full gap-2 p-2">
+      <CmdPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        root={activeRoot}
+        onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+        commands={paletteCommands}
+      />
+      {newProjectOpen && (
+        <NewProjectDialog
+          onCancel={() => setNewProjectOpen(false)}
+          onCreate={async (parent, name, type, desc) => {
+            setNewProjectOpen(false);
+            try {
+              await createProject(parent, name, type, desc);
+            } catch (e) {
+              setError(`创建项目失败：${errText(e)}`);
+            }
+          }}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsDialog
+          prefs={prefs}
+          onSave={savePrefs}
+          onClose={() => setSettingsOpen(false)}
+          onPreviewTheme={(theme, palette) => setPreviewTheme(theme ? { theme, palette: palette ?? null } : null)}
+        />
+      )}
+      {zoteroOpen && active && (
+        <ZoteroDialog
+          project={active}
+          prefs={prefs}
+          onSavePrefs={savePrefs}
+          onImported={(r) => {
+            setZoteroOpen(false);
+            bumpTree();
+            // v0.10.63：已入库的文献不再重复拉取（保持一份），仅提示并打开现有条目
+            setInfo(r.already ? `文献 @${r.slug} 此前已入库，未重复拉取` : `文献导入完成：@${r.slug}`);
+            setOpenFileReq({ rel: r.relPaper, n: Date.now() });
+            if (activeRoot && !r.already) void gitSnapshot(activeRoot, `导入文献 ${r.slug}`);
+          }}
+          onError={setError}
+          onSaved={setInfo}
+          onTreeChange={bumpTree}
+          onClose={() => setZoteroOpen(false)}
+        />
+      )}
+
+      {historyOpen && active && (
+        <GitDialog
+          project={active}
+          onRestored={(rel) => {
+            bumpTree();
+            setOpenFileReq({ rel, n: Date.now() });
+          }}
+          onInfo={setInfo}
+          onError={setError}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+
+      {proofread && (
+        <ProofreadDialog
+          original={proofread.original}
+          corrected={proofread.corrected}
+          fileName={proofread.noteRel.split("/").pop() ?? proofread.noteRel}
+          onConfirm={(text) => void confirmProofread(text)}
+          onClose={() => {
+            // v0.10.59：放弃校对稿时仍对原始 OCR 稿跑结构化（结构化不依附校对）
+            const p = proofread;
+            setProofread(null);
+            if (p) void structureNote(p.root, p.noteRel);
+          }}
+        />
+      )}
+
+      <Sidebar
+        projects={projects}
+        activeRoot={activeRoot}
+        onSelect={(root) => {
+          setOpenFileReq(null);
+          setActiveFile(null);
+          setActiveRoot(root);
+        }}
+        onOpenProject={() => void openProject()}
+        onNewProject={() => setNewProjectOpen(true)}
+        refreshTree={refreshTree}
+        onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+        onMutate={bumpTree}
+        onImportLiterature={() => setZoteroOpen(true)}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onError={setError}
+        pdfEngine={pdfEngine}
+        zoteroDir={prefs.zoteroDir}
+        onInfo={setInfo}
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <TopBar
+        project={active}
+        activeFile={active ? activeFile : null}
+        onOpenPalette={() => setPaletteOpen(true)}
+      />
+
+      <div className="flex min-h-0 flex-1 gap-2">
+        <main className="card relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          {active ? (
+            <EditorPane
+              key={active.root}
+              project={active}
+              zoteroDir={prefs.zoteroDir}
+              editorTheme={previewTheme?.theme ?? prefs.editorTheme}
+              editorPalette={previewTheme ? (previewTheme.palette ?? prefs.palettes?.[previewTheme.theme] ?? undefined) : prefs.palettes?.[prefs.editorTheme]}
+              editorFont={prefs.editorFont}
+              editorFontSize={prefs.editorFontSize}
+              appDark={appDark}
+              showCodeMode={!!prefs.showCodeMode}
+              openFileReq={openFileReq}
+              closeTabReq={closeTabReq}
+              refreshTree={refreshTree}
+              onChanged={() => bumpTree()}
+              onSnapshot={async () => {
+                if (activeRoot) await gitSnapshot(activeRoot, "手动打点");
+              }}
+              onError={setError}
+              onInfo={setInfo}
+              onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+              onActiveTabChange={setActiveFile}
+            />
+          ) : (
+            <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />
+          )}
+          {/* 后台转换/识别任务进度浮层：贴论文窗口（编辑/阅读区）右上角——
+              该区域大片留白，不再遮挡应用框架右上角（v0.10.14） */}
+          <ConvertBanner />
+        </main>
+        <ChatPanel root={active?.root ?? ""} projectOpen={!!active} />
+      </div>
+
+      <StatusBar
+        project={active}
+        onOpenSettings={() => setSettingsOpen(true)}
+        davSyncing={davSyncing}
+        onDavSync={() => void runDavSync()}
+      />
+      </div>
+      {/* v0.10.33：PDF 转换结果 AI 质检已并入右下角气泡（ConvertBanner），不再渲染模态对话框 */}
+    </div>
+  );
+}

@@ -1,0 +1,362 @@
+[data-eth="gitlab"][data-ethp="default"]{
+    --side-bar-bg-color: #efefef;
+    --control-text-color: #777;
+    --primary-color: #393894;
+    --primary-btn-border-color: #393894;
+    --active-file-bg-color: #eaeaea;
+    --active-file-text-color: inherit;
+    --active-file-border-color: #393894;
+    --item-hover-text-color: #393894;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview{
+    background: none;
+    font-family: "Open Sans", "Clear Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: #2e2e2e;
+    line-height: 1.6;
+    height: 100%;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview{
+    max-width: 990px;
+    margin: 0 auto;
+    padding: 30px;
+    padding-bottom: 100px;
+    position: static;
+    width: 100%;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>ul:first-child,[data-eth="gitlab"][data-ethp="default"] .md-preview>ol:first-child{
+    margin-top: 30px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview a{
+    color: #1b69b6;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h1,[data-eth="gitlab"][data-ethp="default"] .md-preview h2,[data-eth="gitlab"][data-ethp="default"] .md-preview h3,[data-eth="gitlab"][data-ethp="default"] .md-preview h4,[data-eth="gitlab"][data-ethp="default"] .md-preview h5,[data-eth="gitlab"][data-ethp="default"] .md-preview h6{
+    position: relative;
+    margin-top: 1rem;
+    margin-bottom: 1rem;
+    font-weight: bold;
+    line-height: 1.4;
+    cursor: text;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h1:hover a.anchor,[data-eth="gitlab"][data-ethp="default"] .md-preview h2:hover a.anchor,[data-eth="gitlab"][data-ethp="default"] .md-preview h3:hover a.anchor,[data-eth="gitlab"][data-ethp="default"] .md-preview h4:hover a.anchor,[data-eth="gitlab"][data-ethp="default"] .md-preview h5:hover a.anchor,[data-eth="gitlab"][data-ethp="default"] .md-preview h6:hover a.anchor{
+    text-decoration: none;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h1 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h1 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h2 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h2 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h3 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h3 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h4 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h4 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h5 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h5 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h6 tt,[data-eth="gitlab"][data-ethp="default"] .md-preview h6 code{
+    font-size: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h1{
+    padding-bottom: .3em;
+    font-size: 2.25em;
+    line-height: 1.2;
+    border-bottom: 1px solid #eee;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h2{
+    padding-bottom: .3em;
+    font-size: 1.75em;
+    line-height: 1.225;
+    border-bottom: 1px solid #eee;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h3{
+    font-size: 1.5em;
+    line-height: 1.43;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h4{
+    font-size: 1.25em;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h5{
+    font-size: 1em;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview h6{
+    font-size: 1em;
+    color: #777;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview p,[data-eth="gitlab"][data-ethp="default"] .md-preview blockquote,[data-eth="gitlab"][data-ethp="default"] .md-preview ul,[data-eth="gitlab"][data-ethp="default"] .md-preview ol,[data-eth="gitlab"][data-ethp="default"] .md-preview dl,[data-eth="gitlab"][data-ethp="default"] .md-preview table{
+    margin: 0.8em 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview ul li,[data-eth="gitlab"][data-ethp="default"] .md-preview ol li{
+    line-height: 1.2;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview li>ol,[data-eth="gitlab"][data-ethp="default"] .md-preview li>ul{
+    margin: 0 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview hr{
+    height: 2px;
+    padding: 0;
+    margin: 16px 0;
+    background-color: #e7e7e7;
+    border: 0 none;
+    overflow: hidden;
+    box-sizing: content-box;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview li p.first{
+    display: inline-block;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview ul,[data-eth="gitlab"][data-ethp="default"] .md-preview ol{
+    padding-left: 30px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview ul:first-child,[data-eth="gitlab"][data-ethp="default"] .md-preview ol:first-child{
+    margin-top: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview ul:last-child,[data-eth="gitlab"][data-ethp="default"] .md-preview ol:last-child{
+    margin-bottom: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview blockquote{
+    border-left: 4px solid #dfe2e5;
+    font-family: 'Hack';
+    font-size: 13px;
+    padding: 0 15px;
+    color: #707070;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview blockquote blockquote{
+    font-family: 'Hack';
+    padding-right: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table{
+    font-size: .875rem;
+    padding: 0;
+    word-break: initial;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table tr{
+    border-top: 1px solid #dfdfdf;
+    margin: 0;
+    padding: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview thead{
+    background-color: #f8f8f8;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table tr th{
+    font-weight: bold;
+    border: 1px solid #dfdfdf;
+    border-bottom: 0;
+    border-bottom: solid 2px #ccc;
+    margin: 0;
+    padding: 10px 16px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table tr td{
+    border: 1px solid #dfe2e5;
+    margin: 0;
+    padding: 10px 16px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table tr th:first-child,[data-eth="gitlab"][data-ethp="default"] .md-preview table tr td:first-child{
+    margin-top: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview table tr th:last-child,[data-eth="gitlab"][data-ethp="default"] .md-preview table tr td:last-child{
+    margin-bottom: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .CodeMirror-lines{
+    padding: 4px 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .code-tooltip{
+    box-shadow: 0 1px 1px 0 rgba(0, 28, 36, .3);
+    border-top: 1px solid #eef2f2;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-fences,[data-eth="gitlab"][data-ethp="default"] .md-preview tt{
+    border-radius: 3px;
+    color: #b9bcba;
+    padding: 0;
+    font-size: 0.9em;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview code{
+    padding: 2px 4px;
+    color: #c0341d;
+    background-color: #fbe5e1;
+    border-radius: 4px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-fences{
+    margin-bottom: 15px;
+    margin-top: 15px;
+    padding-top: 8px;
+    padding-bottom: 6px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-task-list-item>input{
+    margin-left: -1.3em;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-fences{
+    background-color: #f8f8f8;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview pre.md-meta-block{
+    padding: 1rem;
+    font-size: 85%;
+    line-height: 1.45;
+    background-color: #f7f7f7;
+    border: 0;
+    border-radius: 3px;
+    color: #777777;
+    margin-top: 0 !important;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .mathjax-block>.code-tooltip{
+    bottom: .375rem;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-mathjax-midline{
+    background: #fafafa;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>h3.md-focus:before{
+    left: -1.5625rem;
+    top: .375rem;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>h4.md-focus:before{
+    left: -1.5625rem;
+    top: .285714286rem;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>h5.md-focus:before{
+    left: -1.5625rem;
+    top: .285714286rem;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>h6.md-focus:before{
+    left: -1.5625rem;
+    top: .285714286rem;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-image>.md-meta{
+    border-radius: 3px;
+    padding: 2px 0px 0px 4px;
+    font-size: 0.9em;
+    color: inherit;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-tag{
+    color: #a7a7a7;
+    opacity: 1;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-toc{
+    margin-top: 20px;
+    padding-bottom: 20px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .sidebar-tabs{
+    border-bottom: none;
+    font-weight: normal;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .sidebar-tabs{
+    font-family: 'Open Sans' !important;
+    border-bottom: 1px solid #dfdfdf;
+    font-weight: bold;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-list-item-file-name{
+    font-family: 'Open Sans';
+    font-weight: bold;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-list-item-summary,[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .ty-search-item-line{
+    font-family: 'Open Sans';
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar #outline-content .outline-h1>.outline-item{
+    font-family: 'Open Sans';
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-tree-node.file-library-file-node.active .file-node-background,[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-list-item.file-library-file-node.active{
+    border-left: 4px solid #393894;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-library-node:not(.file-node-root):focus>.file-node-content{
+    outline: none;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-list-item.file-library-file-node:hover{
+    background: #f1f1f1;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-tree-node.file-library-file-node{
+    padding: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-tree-node.file-library-file-node.active .file-node-title{
+    color: #2a2971;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar .file-tree-node{
+    border: 0;
+    padding: 0;
+    margin: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-icon{
+    color: #707070;
+    margin-right: 8px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .active .file-node-icon{
+    color: #2a2971;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-library-node.file-tree-node{
+    padding: 0;
+    margin: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-background{
+    padding: 25px 10px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-content{
+    padding: 15px 5px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-content:hover{
+    cursor: pointer;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .active .file-node-content{
+    font-weight: bold;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-quick-open{
+    border: 1px solid #ddd;
+    background-color: #f8f8f8;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-quick-open-item{
+    background-color: #FAFAFA;
+    border-color: #FEFEFE #e5e5e5 #e5e5e5 #eee;
+    border-style: solid;
+    border-width: 1px;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .on-focus-mode blockquote{
+    border-left-color: rgba(85, 85, 85, 0.12);
+}[data-eth="gitlab"][data-ethp="default"] .md-preview header,[data-eth="gitlab"][data-ethp="default"] .md-preview .context-menu,[data-eth="gitlab"][data-ethp="default"] .md-preview .megamenu-content,[data-eth="gitlab"][data-ethp="default"] .md-preview footer{
+    font-family: "Open Sans", "Arial", sans-serif;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .megamenu-opened header{
+    background-image: none;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #typora-sidebar #ty-sidebar-footer{
+    background-color: #f9f9f9 !important;
+    border-top: 1px solid #dfdfdf;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .megamenu-menu-header{
+    border-bottom: 1px solid #16161a;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .megamenu-menu-list li:not(.saved) a:not(.active):hover,[data-eth="gitlab"][data-ethp="default"] .md-preview .megamenu-menu-list li a.active{
+    background: #101010 !important;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-content:hover .file-node-icon,[data-eth="gitlab"][data-ethp="default"] .md-preview .file-node-content:hover .file-node-open-state{
+    visibility: visible;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .mac-seamless-mode #typora-sidebar{
+    background-color: #f9f9f9;
+    font-weight: 100;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-lang{
+    color: #b4654d;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .html-for-mac .context-menu{
+    --item-hover-bg-color: #E6F0FE;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview #md-notification .btn{
+    border: 0;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .dropdown-menu .divider{
+    border-color: #e5e5e5;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .ty-preferences .window-content{
+    background-color: #fafafa;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .ty-preferences .nav-group-item.active{
+    color: white;
+    background: #999;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner{
+    border: 1px solid var(--accent-color) !important;
+    border-radius: .25rem;
+    font-family: 'Hack';
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner.CodeMirror,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-gutters{
+    background-color: #212425 !important;
+    color: #f8f8f2 !important;
+    border: none;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .CodeMirror{
+    height: 300px;
+    height: auto;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .CodeMirror-lines{
+    padding: 4px 0;
+    
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .CodeMirror div.CodeMirror-cursor{
+    border-left: 1px solid green;
+    z-index: 3;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-gutters{
+    background-color: #0d0e0f !important;
+    border-right: 1px solid #444;
+    border-radius: 4px;
+    width: 5ch;
+    color: #5c5d5c !important;
+    height: 100%;
+    white-space: nowrap;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-cursor{
+    border-left: solid rgb(96, 255, 96) !important;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-linenumber{
+    color: #5c5d5c;
+    font-weight: bold;
+    width: 4ch !important;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line::selection,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line::-moz-selection,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line>span::selection,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line>span::-moz-selection,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line>span>span::selection,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-line>span>span::-moz-selection{
+    background: rgba(255, 255, 255, 0.1);
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-comment{
+    color: #969896;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-string,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-string-2{
+    color: #e4eb9b;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-number{
+    color: #c7b2e4;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-variable,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-variable-2{
+    
+    
+    color: #81a2be;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-def{
+    color: white;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-operator{
+    color: #ff79c6;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-keyword{
+    color: #e79ac6;
+    color: #b294bb;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-atom{
+    color: #bd93f9;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-meta{
+    color: #f8f8f2;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-tag{
+    color: #8abeb7;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-attribute{
+    color: #91eba7;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-qualifier{
+    color: #82ee9d;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-property{
+    
+    color: #7091b1;
+    color: #81a2be;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-builtin{
+    color: #8ffaaa;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-variable-3,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner span.cm-type{
+    color: #f1c290;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .md-fences.md-focus .cm-s-inner .CodeMirror-activeline-background{
+    background: rgba(255, 255, 255, 0.1);
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-matchingbracket{
+    text-decoration: underline;
+    color: white !important;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-selected,[data-eth="gitlab"][data-ethp="default"] .md-preview .cm-s-inner .CodeMirror-selectedtext{
+    background: #3b4254 !important;
+    color: inherit;
+    text-shadow: none;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>p:first-child:empty{
+    position: static;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>p:first-child:not(:only-child)::before,[data-eth="gitlab"][data-ethp="default"] .md-preview>p:only-child::before{
+    content: '';
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: url("gitlab/logo.png") no-repeat 45% 90% transparent;
+    background-size: cover;
+    opacity: 0;
+    height: 100%;
+    max-width: 100%;
+    width: 100%;
+}[data-eth="gitlab"][data-ethp="default"] .md-preview>p:only-child:empty::before{
+    opacity: 1;
+}

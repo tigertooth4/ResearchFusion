@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+target/
+
+# 系统文件
+.DS_Store
+
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+
+# 日志
+*.log
+
+# 如果 Test/ 只是样例数据、不想进入主仓库，再取消下一行注释
+# Test/

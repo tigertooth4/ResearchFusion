@@ -1,0 +1,364 @@
+// Markdown → HTML 渲染统一入口：KaTeX 公式 + 项目内图片懒加载（data-rh-img 占位 → data URL 注水）
+// 约定：
+//  - 公式语法 `$...$` / `$$...$$`（MinerU/Pandoc 通用子集），KaTeX 渲染，失败降级原文红色显示
+//  - 项目内图片：renderer 只输出 `data-rh-img="<原始相对路径>"`，src 留空；
+//    由 hydrateImages() 异步换成 data URL。这样回写 md 时（editableHtmlToBody 还原 src）不会把
+//    巨大的 base64 数据 URL 写进 .md 文件。
+import { marked } from "marked";
+import markedKatex from "marked-katex-extension";
+import "katex/dist/katex.min.css";
+import { imageDataUrl } from "./bridge";
+// v0.11.17：围栏开/闭判定与阅读模式卡片同源（fenceParse.ts），不再各自维护正则
+import { fenceKind, bareCloseCols, fenceAttrString, BLOCK_KINDS } from "./fenceParse";
+
+marked.use(
+  markedKatex({
+    nonStandard: true, // 允许 `$x$紧挨中文` 这类非标准紧邻
+    throwOnError: false,
+    strict: false,
+    output: "htmlAndMathml",
+  }),
+);
+
+// 项目内图片：占位 src，真实路径存 data-rh-img，等 hydrateImages 注水
+marked.use({
+  renderer: {
+    image({ href, title, text }: { href: string; title?: string | null; text?: string }) {
+      const safe = String(href).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      const t = (text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+      return `<img src="" data-rh-img="${safe}" alt="${t}"${title ? ` title="${String(title).replace(/"/g, "&quot;")}"` : ""}>`;
+    },
+  },
+});
+
+/** v0.11.15：Pandoc 围栏块（::: {.theorem} … :::，AI 结构化/环境识别产物）kind → 中文标签 */
+const FENCE_LABEL: Record<string, string> = {
+  theorem: "定理",
+  lemma: "引理",
+  corollary: "推论",
+  proposition: "命题",
+  definition: "定义",
+  assumption: "假设",
+  remark: "注记",
+  example: "例",
+  proof: "证明",
+  // v0.11.21
+  question: "问题",
+  exercise: "习题",
+  property: "性质",
+  claim: "断言",
+  notation: "记号",
+};
+
+/** v0.11.15：marked 不支持 Pandoc fenced div，原文漏出就是一堆 ::: 字样
+ * （用户实测「Defn/Thm 的围栏生成了却像没生效」——其实是根本没被渲染）。
+ * 这里把围栏块转成带标签的结构 div；编辑回写时 editableHtmlToBody 按 data-fence-kind 还原。
+ * v0.11.17：开/闭判定改用 fenceParse 共享解析（与阅读模式卡片同源），data-fence-kind 用
+ * fenceAttrString 生成（.cont / #label 无损携带），修复 v0.11.15 回写 ::: {.theorem ..cont} 双点问题。 */
+function fencesToHtml(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const fk = fenceKind(lines[i]);
+    if (!fk) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+    const kind = fk.kind;
+    // 同行开闭（`::: {.abstract} ABSTRACT. … :::`，paper.ts renderSegment 同款写法）：
+    // 取 `}` 之后、行尾 `:::` 之前的内容，单块渲染
+    const sameLine = lines[i].trim().match(/^:{3,}\s*\{[^}]*\}\s*(.+)$/);
+    if (sameLine) {
+      const innerText = sameLine[1].replace(/\s*:::\s*$/, "");
+      const label = FENCE_LABEL[kind] ?? BLOCK_KINDS[kind]?.zh ?? kind;
+      const cont = !!fk.cont;
+      out.push(
+        `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}" data-fence-kind="${fenceAttrString(fk)}">` +
+          `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}</div>` +
+          `<div class="md-fence-body">${renderMdHtml(innerText)}</div></div>`,
+      );
+      out.push("");
+      i++;
+      continue;
+    }
+    const inner: string[] = [];
+    i++;
+    let closed = false;
+    while (i < lines.length) {
+      // v0.11.17：冒号数 ≥ 开层才闭合（Pandoc 规则）；更短的裸冒号行是内层闭合，保留给递归渲染
+      const cc = bareCloseCols(lines[i]);
+      if (cc !== null && cc >= fk.cols) {
+        closed = true;
+        i++;
+        break;
+      }
+      inner.push(lines[i]);
+      i++;
+    }
+    if (!closed) {
+      // 未闭合的围栏原样放过，绝不吃稿
+      out.push(lines[i - inner.length - 1], ...inner);
+      continue;
+    }
+    const label = FENCE_LABEL[kind] ?? BLOCK_KINDS[kind]?.zh ?? kind;
+    const cont = !!fk.cont;
+    // 递归渲染内部（公式/图片/嵌套围栏都走同一管线）
+    const innerHtml = renderMdHtml(inner.join("\n"));
+    out.push(
+      `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}" data-fence-kind="${fenceAttrString(fk)}">` +
+        `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}</div>` +
+        `<div class="md-fence-body">${innerHtml}</div></div>`,
+    );
+    out.push(""); // 与后文空行隔开，保证 marked 把上面的 div 识别为独立 HTML 块
+  }
+  return out.join("\n");
+}
+
+/** v0.11.44：AI 结构化（尤其英文稿）常产出 Pandoc 风格 LaTeX 定界符——行内 `\(...\)`、
+ * 显示 `\[...\]`（独立行 / 跨行块 / 单行带尾随文字）。渲染层只认 `$`/`$$`，遇到 `\[` 会从
+ * 该处起整段裸出（用户实测：同一篇笔记前两页 `$$` 正常、后两页 `\[...\]` 全错）。
+ * 这里在进渲染前转成 `$`/`$$`：代码围栏内不动；显示块内部的 `\(` 不碰；行内定界只在该行
+ * `\(` 与 `\)` 个数配平时转换（配不齐保守跳过）；显示块形态与 normalizeDisplayMath 的
+ * `$$` 口径一一对应（独立开/闭行、单行 `\[ X \] 尾随`、开/闭栅栏同行带内容）。
+ * v0.11.54：定界符一律经 findGenuineDelim 真假甄别——`\\[2pt]`/`\\(` 这类成对反斜杠
+ * 残段不当定界（此前 `\begin{array}` 里的 `\\[6pt]` 被当成 `\[`，整块公式裸出）。
+ * 纯渲染层规范化，不改磁盘上的 md。 */
+/** v0.11.54：找行内第一个「真」Pandoc 定界符（\ + [ ] ( ) 之一）。`\\[2pt]` 这类
+ * 数组换行间距里也有 `\[` 两字序列，但它前面是偶数个反斜杠（成对转义），绝不能
+ * 当显示公式开栅栏（用户实测：Stokes 笔记 `\begin{array}` 块整块裸出）。规则：
+ * 定界反斜杠前面紧挨的反斜杠个数为偶数 → 真；奇数 → 是 `\\` 转义残段，跳过。 */
+function findGenuineDelim(line: string, ch: "[" | "]" | "(" | ")", from = 0): number {
+  let i = line.indexOf("\\" + ch, from);
+  while (i !== -1) {
+    let bs = 0;
+    for (let j = i - 1; j >= 0 && line[j] === "\\"; j--) bs++;
+    if (bs % 2 === 0) return i;
+    i = line.indexOf("\\" + ch, i + 2);
+  }
+  return -1;
+}
+function countGenuineDelim(line: string, ch: "[" | "]" | "(" | ")"): number {
+  let n = 0, from = 0;
+  for (;;) {
+    const i = findGenuineDelim(line, ch, from);
+    if (i === -1) return n;
+    n++;
+    from = i + 2;
+  }
+}
+
+export function convertLatexDelims(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let inCode = false;
+  let inDisp = false;
+  for (const ln of lines) {
+    const t = ln.trim();
+    if (/^(```|~~~)/.test(t)) {
+      inCode = !inCode;
+      out.push(ln);
+      continue;
+    }
+    if (inCode) {
+      out.push(ln);
+      continue;
+    }
+    if (!inDisp) {
+      // 行内 \(...\) → $...$（仅当该行真 \( 与真 \) 个数相等；逐对真定界符替换，
+      // `\\(` 这类转义残段永不入选）
+      const opens = countGenuineDelim(ln, "(");
+      const closes = countGenuineDelim(ln, ")");
+      let line = ln;
+      if (opens > 0 && opens === closes) {
+        for (let guard = 0; guard < 100; guard++) {
+          const o = findGenuineDelim(line, "(", 0);
+          if (o === -1) break;
+          const c = findGenuineDelim(line, ")", o + 2);
+          if (c === -1) break;
+          line = line.slice(0, o) + "$" + line.slice(o + 2, c) + "$" + line.slice(c + 2);
+        }
+      }
+      const tt = line.trim();
+      if (tt === "\\[") {
+        inDisp = true;
+        // 注意：String.replace 里 "$$" 是转义序列（插入一个字面 $），必须用函数形式
+        out.push(line.replace(/\\\[\s*$/, () => "$$"));
+        continue;
+      }
+      const so = findGenuineDelim(line, "[");
+      const sc = findGenuineDelim(line, "]");
+      if (so !== -1 && sc > so) {
+        // 单行 `\[ X \]`（可带尾随文字）→ 独立 display 块 + 尾随行
+        const body = line.slice(so + 2, sc).trim();
+        const before = line.slice(0, so).replace(/[ \t]+$/, "");
+        if (before) out.push(before);
+        out.push("$$");
+        if (body) out.push(body);
+        out.push("$$");
+        const tail = line.slice(sc + 2).replace(/^[ \t]+/, "");
+        if (tail) out.push(tail);
+        continue;
+      }
+      if (so !== -1) {
+        // 开 `\[` 同行带内容未闭合：拆出独立开栅栏行
+        const before = line.slice(0, so).replace(/[ \t]+$/, "");
+        if (before) out.push(before);
+        out.push("$$");
+        const rest = line.slice(so + 2).replace(/^[ \t]+/, "");
+        if (rest) out.push(rest);
+        inDisp = true;
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    // inDisp：闭 `\]` 同行带内容 / 独立闭行（同样只认真定界，防 `\\]` 误闭）
+    const sc = findGenuineDelim(ln, "]");
+    if (sc !== -1) {
+      const before = ln.slice(0, sc).replace(/[ \t]+$/, "");
+      if (before.trim()) out.push(before);
+      out.push("$$");
+      const tail = ln.slice(sc + 2).replace(/^[ \t]+/, "");
+      if (tail) out.push(tail);
+      inDisp = false;
+      continue;
+    }
+    // 块内行原样（含 \(…\) 不转换）
+    out.push(ln);
+  }
+  return out.join("\n");
+}
+
+/** v0.11.33：显示公式栅栏规范化——marked-katex 只认「$$ 独占一行」的多行块，
+ * OCR/校对常产出 `$$ \begin{aligned}`（开栅栏同行带内容）与 `… \end{aligned} $$`
+ * （闭栅栏同行带内容），整个块降级成段落纯文本（`\\` 被 markdown 转义成 `\`，
+ * 就是用户实测的「公式错乱」）。这里把同行内容拆到相邻行；单行块 `$$…$$` 本就能
+ * 渲染，原样保留；代码围栏内不动。纯渲染层规范化，不改磁盘上的 md。 */
+function normalizeDisplayMath(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let inMath = false;
+  let inCode = false;
+  // 单行块：`$$…$$`（允许行尾标点与 {#eq:…} 标签），与 paper.ts autoEquationRefs 同口径
+  const singleLine = /\$\$([.，,．;；:：!！?？）)]{0,2})[ \t]*(?:\{#eq:[^}]+\})?[ \t]*$/;
+  for (const ln of lines) {
+    const t = ln.trim();
+    if (/^(```|~~~)/.test(t)) {
+      inCode = !inCode;
+      out.push(ln);
+      continue;
+    }
+    if (inCode) {
+      out.push(ln);
+      continue;
+    }
+    if (!inMath) {
+      if (t === "$$" || /^\$\$[ \t]*\{#eq:[^}]+\}[ \t]*$/.test(t)) {
+        inMath = true;
+        out.push(ln);
+        continue;
+      }
+      if (t.startsWith("$$") && t.length > 2 && !singleLine.test(t)) {
+        const afterOpen = ln.slice(ln.indexOf("$$") + 2);
+        const closeIdx = afterOpen.indexOf("$$");
+        if (closeIdx !== -1) {
+          // v0.11.39：单行 `$$ X $$ 尾随文字`（如 `$$ … $$ if $ω∈…$ can be written as…`）——
+          // 拆成独立 display 块 + 尾随行；{#eq:…} 标签贴闭栅栏。
+          const mathBody = afterOpen.slice(0, closeIdx).trim();
+          let trailing = afterOpen.slice(closeIdx + 2);
+          let label = "";
+          const lm = trailing.match(/^[ \t]*(\{#eq:[^}]+\})/);
+          if (lm) {
+            label = lm[1];
+            trailing = trailing.slice(lm[0].length);
+          }
+          out.push("$$");
+          if (mathBody) out.push(mathBody);
+          out.push(`$$${label ? " " + label : ""}`);
+          const tail = trailing.replace(/^[ \t]+/, "");
+          if (tail) out.push(tail);
+          continue;
+        }
+        // 开栅栏同行带内容：拆出独立开栅栏行
+        out.push("$$");
+        const rest = ln.slice(ln.indexOf("$$") + 2).replace(/^[ \t]+/, "");
+        if (rest) out.push(rest);
+        inMath = true;
+        continue;
+      }
+      out.push(ln);
+      continue;
+    }
+    // inMath：闭栅栏同行带内容（`… \end{aligned} $$`、`… $$ {#eq:x}`、
+    // v0.11.39 追加「闭合后还有尾随文字」形态）拆出独立闭栅栏行
+    const close = ln.match(/^(.*?)[ \t]*\$\$([ \t]*\{#eq:[^}]+\})?(.*)$/);
+    if (close && close[1].trim()) {
+      out.push(close[1].replace(/[ \t]+$/, ""));
+      out.push(`$$${close[2] ?? ""}`);
+      const tail = (close[3] ?? "").replace(/^[ \t]+/, "");
+      if (tail) out.push(tail);
+      inMath = false;
+      continue;
+    }
+    if (t === "$$" || /^\$\$[ \t]*\{#eq:[^}]+\}[ \t]*$/.test(t)) {
+      inMath = false;
+      out.push(ln);
+      continue;
+    }
+    out.push(ln);
+  }
+  return out.join("\n");
+}
+
+/** Markdown body → HTML（marked + KaTeX + 图片占位 + Pandoc 围栏块） */
+export function renderMdHtml(md: string): string {
+  // v0.11.44：`\(...\)` / `\[...\]`（Pandoc 风格 LaTeX 定界符）→ `$`/`$$`，最先做
+  const preConv = convertLatexDelims(md);
+  // v0.11.10：PaddleOCR 的图块是原始 HTML（<div><img src="imgs/..."></div>），不经过
+  // md 图片 renderer，相对 src 会按应用源解析而裂图——先把相对 src 换成 data-rh-img
+  // 占位，与 md 图片统一走 hydrateImages 注水；回写时 editableHtmlToBody 会还原 src。
+  const pre0 = preConv.replace(/<img\b[^>]*>/gi, (tag) => {
+    const m = tag.match(/\bsrc\s*=\s*"([^"]*)"/i) ?? tag.match(/\bsrc\s*=\s*'([^']*)'/i);
+    if (!m) return tag;
+    const src = m[1].trim();
+    if (!src || /^(https?:|data:)/i.test(src)) return tag;
+    const safe = src.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    return tag.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*')/i, `src="" data-rh-img="${safe}"`);
+  });
+  // v0.11.33：`$$ 同行内容` 显示公式拆行规范化（在图片/围栏之前，围栏内递归会再套一层，幂等）
+  const pre00 = normalizeDisplayMath(pre0);
+  // v0.11.15：Pandoc 围栏块 → 结构 div（先转换，内部递归走同一渲染）
+  const pre = fencesToHtml(pre00);
+  return marked.parse(pre, { async: false }) as string;
+}
+
+/**
+ * 把容器内 `<img data-rh-img>` 的 src 注成 data URL（异步，逐项失败不阻塞整体）。
+ * @param baseRel 当前 md 文件的项目相对路径（图片相对它解析）
+ */
+export async function hydrateImages(el: HTMLElement, root: string, baseRel: string): Promise<void> {
+  const slash = baseRel.lastIndexOf("/");
+  const baseDir = slash >= 0 ? baseRel.slice(0, slash) : "";
+  const imgs = Array.from(el.querySelectorAll<HTMLImageElement>("img[data-rh-img]"));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const raw = (img.getAttribute("data-rh-img") ?? "").trim();
+      if (!raw) return;
+      if (/^(https?:|data:)/i.test(raw)) {
+        img.setAttribute("src", raw);
+        return;
+      }
+      const rel = baseDir ? `${baseDir}/${raw.replace(/^\.\//, "")}` : raw.replace(/^\.\//, "");
+      try {
+        const u = await imageDataUrl(root, rel);
+        img.setAttribute("src", u);
+      } catch {
+        // 图缺失：标个样式，别留下裂图
+        img.classList.add("md-img-missing");
+        img.setAttribute("alt", `${raw}（找不到图片）`);
+      }
+    }),
+  );
+}
