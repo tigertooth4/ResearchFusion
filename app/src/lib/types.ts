@@ -6,6 +6,8 @@ export interface ProjectMeta {
   name: string;
   type: ProjectType;
   icon?: string; // icon.png 的相对路径或 data URL
+  favorite?: boolean;
+  lastOpenedAt?: number;
 }
 
 export interface FsItem {

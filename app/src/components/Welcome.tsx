@@ -10,10 +10,10 @@ export default function Welcome({ onOpen, onNew }: { onOpen: () => void; onNew: 
         一个项目 = 一个课题 / 一门课 / 一个自学专题。 文献、手写笔记、AI 问答、符号计算、写作输出，同库管理、互相打通。
       </p>
       <div className="flex gap-2">
-        <button className="btn-primary px-4 py-2 text-[13px]" onClick={onNew}>
+        <button className="btn-primary whitespace-nowrap px-4 py-2 text-[13px]" onClick={onNew}>
           新建项目 ⌘N
         </button>
-        <button className="btn-ghost border px-4 py-2 text-[13px]" style={{ borderColor: "var(--hairline)" }} onClick={onOpen}>
+        <button className="btn-ghost whitespace-nowrap border px-4 py-2 text-[13px]" style={{ borderColor: "var(--hairline)" }} onClick={onOpen}>
           打开项目 ⌘O
         </button>
       </div>

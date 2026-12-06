@@ -4,7 +4,7 @@ import CmdPalette from "./components/CmdPalette";
 import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import StatusBar from "./components/StatusBar";
-import TopBar from "./components/TopBar";
+
 import SettingsDialog from "./components/SettingsDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
 import ZoteroDialog from "./components/ZoteroDialog";
@@ -53,6 +53,15 @@ import { getEditorTheme } from "./lib/editorThemes";
 import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
 
 const PROJECTS_KEY = "researchhub.projects.v1";
+const SIDEBAR_COLLAPSE_KEY = "researchfusion.sidebarCollapsed";
+const SIDEBAR_WIDTH_KEY = "researchfusion.sidebarWidth";
+const CHAT_COLLAPSE_KEY = "researchfusion.chatCollapsed";
+const CHAT_WIDTH_KEY = "researchfusion.chatWidth";
+
+function loadPanelWidth(key: string, fallback: number, min: number, max: number) {
+  const n = Number(localStorage.getItem(key));
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+}
 
 /** 把 unknown 错误转成可读的简短文本 */
 function errText(e: unknown): string {
@@ -71,6 +80,10 @@ function loadProjects(): ProjectMeta[] {
 export default function App() {
   const [projects, setProjects] = useState<ProjectMeta[]>(loadProjects);
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
+  const [sidebarWidth, setSidebarWidth] = useState(() => loadPanelWidth(SIDEBAR_WIDTH_KEY, 248, 180, 420));
+  const [chatCollapsed, setChatCollapsed] = useState(() => localStorage.getItem(CHAT_COLLAPSE_KEY) !== "0");
+  const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
   // v0.11.31：WebDAV 同步上移到状态栏右下角（原在编辑器工具条），处理函数随之提升到 App：
   // 拉回的 md 经「树刷新 + 重开当前标签」刷新编辑器（EditorPane 按 openFileReq 变化重载）
@@ -172,6 +185,43 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
   }, [projects]);
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_COLLAPSE_KEY, sidebarCollapsed ? "1" : "0");
+  }, [sidebarCollapsed]);
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+  }, [sidebarWidth]);
+  useEffect(() => {
+    localStorage.setItem(CHAT_COLLAPSE_KEY, chatCollapsed ? "1" : "0");
+  }, [chatCollapsed]);
+  useEffect(() => {
+    localStorage.setItem(CHAT_WIDTH_KEY, String(chatWidth));
+  }, [chatWidth]);
+
+  const startColumnResize = useCallback((side: "left" | "right", event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = side === "left" ? sidebarWidth : chatWidth;
+    const min = side === "left" ? 180 : 240;
+    const max = side === "left" ? 420 : 640;
+    const setWidth = side === "left" ? setSidebarWidth : setChatWidth;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = side === "left" ? moveEvent.clientX - startX : startX - moveEvent.clientX;
+      setWidth(Math.round(Math.min(max, Math.max(min, startWidth + delta))));
+    };
+    const onUp = () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [sidebarWidth, chatWidth]);
 
   // 启动时校验：磁盘上已不存在的项目（目录被删/移动）从列表移除
   useEffect(() => {
@@ -210,7 +260,9 @@ export default function App() {
     if (!root) return;
     const name = root.split("/").filter(Boolean).pop() ?? root;
     setProjects((ps) =>
-      ps.some((p) => p.root === root) ? ps : [...ps, { root, name, type: "科研课题" }],
+      ps.some((p) => p.root === root)
+        ? ps.map((p) => (p.root === root ? { ...p, lastOpenedAt: Date.now() } : p))
+        : [...ps, { root, name, type: "科研课题", lastOpenedAt: Date.now() }],
     );
     setActiveRoot(root);
   }, []);
@@ -219,7 +271,7 @@ export default function App() {
   const createProject = useCallback(
     async (parent: string, name: string, type: ProjectMeta["type"], desc: string) => {
       const root = await projCreate(parent, name, type, desc);
-      setProjects((ps) => [...ps.filter((p) => p.root !== root), { root, name, type }]);
+      setProjects((ps) => [...ps.filter((p) => p.root !== root), { root, name, type, lastOpenedAt: Date.now() }]);
       setActiveRoot(root);
       bumpTree();
       if (isTauri) {
@@ -602,9 +654,7 @@ export default function App() {
   );
 
   return (
-    // v0.11.31：框架改左右两栏——项目栏顶到窗口最上/最下；顶栏（Fn+项目名面包屑行）与
-    // 状态栏只属于右栏，因此面包屑行左端自动右移（用户 UI 调整：左侧项目栏往上顶到头）
-    <div className="flex h-full gap-2 p-2">
+    <div className="relative h-full w-full overflow-hidden">
       <CmdPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -681,74 +731,127 @@ export default function App() {
         />
       )}
 
-      <Sidebar
-        projects={projects}
-        activeRoot={activeRoot}
-        onSelect={(root) => {
-          setOpenFileReq(null);
-          setActiveFile(null);
-          setActiveRoot(root);
-        }}
-        onOpenProject={() => void openProject()}
-        onNewProject={() => setNewProjectOpen(true)}
-        refreshTree={refreshTree}
-        onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
-        onMutate={bumpTree}
-        onImportLiterature={() => setZoteroOpen(true)}
-        onOpenHistory={() => setHistoryOpen(true)}
-        onError={setError}
-        pdfEngine={pdfEngine}
-        zoteroDir={prefs.zoteroDir}
-        onInfo={setInfo}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-      <TopBar
-        project={active}
-        activeFile={active ? activeFile : null}
-        onOpenPalette={() => setPaletteOpen(true)}
-      />
+      <div
+        className="notion-app"
+        style={{
+          "--sidebar-width": sidebarCollapsed ? "0px" : `${sidebarWidth}px`,
+          "--chat-width": chatCollapsed ? "0px" : `${chatWidth}px`,
+        } as React.CSSProperties}
+      >
+        <button
+          className="notion-sidebar-toggle icon-button"
+          onClick={() => setSidebarCollapsed((value) => !value)}
+          title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+        >
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="3" y="4.5" width="18" height="15" rx="1" />
+            <path d="M9 4.5v15" />
+          </svg>
+        </button>
 
-      <div className="flex min-h-0 flex-1 gap-2">
-        <main className="card relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {active ? (
-            <EditorPane
-              key={active.root}
-              project={active}
-              zoteroDir={prefs.zoteroDir}
-              editorTheme={previewTheme?.theme ?? prefs.editorTheme}
-              editorPalette={previewTheme ? (previewTheme.palette ?? prefs.palettes?.[previewTheme.theme] ?? undefined) : prefs.palettes?.[prefs.editorTheme]}
-              editorFont={prefs.editorFont}
-              editorFontSize={prefs.editorFontSize}
-              appDark={appDark}
-              showCodeMode={!!prefs.showCodeMode}
-              openFileReq={openFileReq}
-              closeTabReq={closeTabReq}
-              refreshTree={refreshTree}
-              onChanged={() => bumpTree()}
-              onSnapshot={async () => {
-                if (activeRoot) await gitSnapshot(activeRoot, "手动打点");
-              }}
-              onError={setError}
-              onInfo={setInfo}
-              onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
-              onActiveTabChange={setActiveFile}
-            />
-          ) : (
-            <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />
-          )}
-          {/* 后台转换/识别任务进度浮层：贴论文窗口（编辑/阅读区）右上角——
-              该区域大片留白，不再遮挡应用框架右上角（v0.10.14） */}
-          <ConvertBanner />
-        </main>
-        <ChatPanel root={active?.root ?? ""} projectOpen={!!active} />
-      </div>
+        <Sidebar
+          projects={projects}
+          activeRoot={activeRoot}
+          collapsed={sidebarCollapsed}
+          onSelect={(root) => {
+            setOpenFileReq(null);
+            setActiveFile(null);
+            setActiveRoot(root);
+            setProjects((items) => items.map((item) => (item.root === root ? { ...item, lastOpenedAt: Date.now() } : item)));
+          }}
+          onRenameProject={(root, name) => setProjects((items) => items.map((item) => (item.root === root ? { ...item, name } : item)))}
+          onDeleteProject={(root) => {
+            if (!window.confirm("从 ResearchFusion 移除这个项目？磁盘文件不会被删除。")) return;
+            setProjects((items) => items.filter((item) => item.root !== root));
+            if (activeRoot === root) {
+              setActiveRoot(null);
+              setActiveFile(null);
+              setOpenFileReq(null);
+            }
+          }}
+          onToggleFavorite={(root) => setProjects((items) => items.map((item) => (item.root === root ? { ...item, favorite: !item.favorite } : item)))}
+          onOpenProject={() => void openProject()}
+          onNewProject={() => setNewProjectOpen(true)}
+          onOpenPalette={() => setPaletteOpen(true)}
+          refreshTree={refreshTree}
+          onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+          onMutate={bumpTree}
+          onImportLiterature={() => setZoteroOpen(true)}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onError={setError}
+          pdfEngine={pdfEngine}
+          zoteroDir={prefs.zoteroDir}
+          onInfo={setInfo}
+        />
 
-      <StatusBar
-        project={active}
-        onOpenSettings={() => setSettingsOpen(true)}
-        davSyncing={davSyncing}
-        onDavSync={() => void runDavSync()}
-      />
+        <div className="notion-main">
+          <main className="notion-editor-host">
+            {active ? (
+              <EditorPane
+                key={active.root}
+                project={active}
+                zoteroDir={prefs.zoteroDir}
+                editorTheme={previewTheme?.theme ?? prefs.editorTheme}
+                editorPalette={previewTheme ? (previewTheme.palette ?? prefs.palettes?.[previewTheme.theme] ?? undefined) : prefs.palettes?.[prefs.editorTheme]}
+                editorFont={prefs.editorFont}
+                editorFontSize={prefs.editorFontSize}
+                appDark={appDark}
+                showCodeMode={!!prefs.showCodeMode}
+                openFileReq={openFileReq}
+                closeTabReq={closeTabReq}
+                refreshTree={refreshTree}
+                onChanged={() => bumpTree()}
+                onSnapshot={async () => {
+                  if (activeRoot) await gitSnapshot(activeRoot, "手动打点");
+                }}
+                onError={setError}
+                onInfo={setInfo}
+                onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+                onActiveTabChange={setActiveFile}
+              />
+            ) : (
+              <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />
+            )}
+            <ConvertBanner />
+          </main>
+          <StatusBar
+            project={active}
+            onOpenSettings={() => setSettingsOpen(true)}
+            davSyncing={davSyncing}
+            onDavSync={() => void runDavSync()}
+          />
+        </div>
+
+        <ChatPanel
+          root={active?.root ?? ""}
+          projectOpen={!!active}
+          collapsed={chatCollapsed}
+          onToggleCollapse={() => setChatCollapsed((value) => !value)}
+        />
+
+        {!sidebarCollapsed && (
+          <div
+            className="column-resize-handle column-resize-left"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
+            title="拖拽调整侧边栏宽度，双击复位"
+            onPointerDown={(event) => startColumnResize("left", event)}
+            onDoubleClick={() => setSidebarWidth(248)}
+          />
+        )}
+        {!chatCollapsed && (
+          <div
+            className="column-resize-handle column-resize-right"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整 AI 助理宽度"
+            title="拖拽调整 AI 助理宽度，双击复位"
+            onPointerDown={(event) => startColumnResize("right", event)}
+            onDoubleClick={() => setChatWidth(320)}
+          />
+        )}
       </div>
       {/* v0.10.33：PDF 转换结果 AI 质检已并入右下角气泡（ConvertBanner），不再渲染模态对话框 */}
     </div>

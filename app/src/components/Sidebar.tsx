@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   isTauri,
   bibtexConsolidate,
@@ -31,25 +31,11 @@ import type { FsItem, PdfEngine, ProjectMeta, SearchHit } from "../lib/types";
 
 // —— 收藏（按项目根目录持久化到 localStorage） ——
 const FAV_KEY = "researchfusion.favorites.v1";
-const COLLAPSE_KEY = "researchfusion.sidebarCollapsed";
-
-/** 侧栏宽度可拖拽调节（v0.10.48）：拖右缘手柄调宽，双击复位，宽度记忆。
-    手柄占 8px，与栏间距 gap-2 相加 = 16px，与 AI 对话栏（gap 8 + 手柄 8）间距一致。 */
-const WIDTH_KEY = "researchfusion.sidebarWidth";
-const DEFAULT_WIDTH = 240;
-const MIN_WIDTH = 180;
-const MAX_WIDTH = 420;
-const HANDLE_W = 8;
 
 /** 显示隐藏文件开关（v0.10.53）：默认不显示以 . 开头的文件（OCR 中间产物），可随时切换 */
 const SHOW_HIDDEN_KEY = "researchfusion.showHidden";
 function loadShowHidden(): boolean {
   return localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
-}
-
-function loadWidth(): number {
-  const n = Number(localStorage.getItem(WIDTH_KEY));
-  return Number.isFinite(n) && n >= MIN_WIDTH && n <= MAX_WIDTH ? n : DEFAULT_WIDTH;
 }
 
 function loadFavs(): Record<string, string[]> {
@@ -67,9 +53,14 @@ function saveFavs(all: Record<string, string[]>) {
 interface Props {
   projects: ProjectMeta[];
   activeRoot: string | null;
+  collapsed: boolean;
   onSelect: (root: string) => void;
+  onRenameProject: (root: string, name: string) => void;
+  onDeleteProject: (root: string) => void;
+  onToggleFavorite: (root: string) => void;
   onOpenProject: () => void;
   onNewProject: () => void;
+  onOpenPalette: () => void;
   refreshTree: number;
   /** 点击树中文件：在编辑器中打开 */
   onOpenFile: (rel: string) => void;
@@ -198,7 +189,7 @@ function TreeRows({
         return (
           <div key={it.id}>
             <button
-              className="btn-ghost flex w-full items-center gap-1.5 px-2 py-1 text-left text-[13px]"
+              className="sidebar-row flex w-full items-center gap-1.5 px-2 py-1 text-left text-[13px]"
               style={{ paddingLeft: `${8 + depth * 14}px`, color: "var(--ink)" }}
               onClick={() => ctx.toggle(it)}
               onContextMenu={(e) => ctx.onContext(e, it)}
@@ -258,9 +249,14 @@ export default function Sidebar(props: Props) {
   const {
     projects,
     activeRoot,
+    collapsed,
     onSelect,
+    onRenameProject,
+    onDeleteProject,
+    onToggleFavorite,
     onOpenProject,
     onNewProject,
+    onOpenPalette,
     refreshTree,
     onOpenFile,
     onMutate,
@@ -271,46 +267,15 @@ export default function Sidebar(props: Props) {
     zoteroDir,
     onInfo,
   } = props;
-  const [tree, setTree] = useState<FsItem[]>([]);
+  const [trees, setTrees] = useState<Record<string, FsItem[]>>({});
+  const tree = activeRoot ? (trees[activeRoot] ?? []) : [];
   const [favAll, setFavAll] = useState<Record<string, string[]>>(loadFavs);
   const favorites = activeRoot ? (favAll[activeRoot] ?? []) : [];
-
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
-  // 库内搜索（FTS5，250ms 防抖）
-  const setCollapsedPersist = (v: boolean) => {
-    setCollapsed(v);
-    localStorage.setItem(COLLAPSE_KEY, v ? "1" : "0");
-  };
-
-  // 侧栏宽度：拖拽右缘手柄调节，双击复位，宽度记忆
-  const [width, setWidth] = useState(loadWidth);
-  useEffect(() => {
-    localStorage.setItem(WIDTH_KEY, String(width));
-  }, [width]);
-  const startDrag = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const handle = e.currentTarget;
-      handle.setPointerCapture(e.pointerId);
-      const startX = e.clientX;
-      const startWidth = width;
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "col-resize";
-      const onMove = (ev: PointerEvent) => {
-        const next = Math.round(startWidth + (ev.clientX - startX));
-        setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next)));
-      };
-      const onUp = () => {
-        document.body.style.userSelect = "";
-        document.body.style.cursor = "";
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    },
-    [width],
-  );
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; project: ProjectMeta } | null>(null);
+  const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [projectQuery, setProjectQuery] = useState("");
 
   const toggleFav = (rel: string) => {
     if (!activeRoot) return;
@@ -319,13 +284,6 @@ export default function Sidebar(props: Props) {
     const all = { ...favAll, [activeRoot]: next };
     setFavAll(all);
     saveFavs(all);
-  };
-
-  const toggleShowHidden = () => {
-    setShowHidden((v) => {
-      localStorage.setItem(SHOW_HIDDEN_KEY, v ? "0" : "1");
-      return !v;
-    });
   };
 
   // v0.10.53：右键菜单新增的基础文件操作
@@ -373,7 +331,7 @@ export default function Sidebar(props: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; item: FsItem } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [editValue, setEditValue] = useState("");
-  const [showHidden, setShowHidden] = useState<boolean>(loadShowHidden);
+  const [showHidden] = useState<boolean>(loadShowHidden);
   // 左栏整体收起（DESIGN.md §2：可收起）；折叠态记忆，树开合状态不受影响
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -383,12 +341,27 @@ export default function Sidebar(props: Props) {
     if (!activeRoot) return;
     let dead = false;
     projList(activeRoot, showHidden).then((t) => {
-      if (!dead) setTree(t);
+      if (!dead) setTrees((current) => ({ ...current, [activeRoot]: t }));
     });
     return () => {
       dead = true;
     };
   }, [activeRoot, refreshTree, showHidden]);
+
+  useEffect(() => {
+    const expandedRoots = projects.filter((project) => expandedProjects[project.root]).map((project) => project.root);
+    if (expandedRoots.length === 0) return;
+    let dead = false;
+    Promise.all(expandedRoots.map((root) => projList(root, showHidden))).then((results) => {
+      if (dead) return;
+      setTrees((current) => {
+        const next = { ...current };
+        expandedRoots.forEach((root, index) => { next[root] = results[index]; });
+        return next;
+      });
+    }).catch((e) => fail(e, "读取项目失败"));
+    return () => { dead = true; };
+  }, [expandedProjects, projects, refreshTree, showHidden]);
 
   // 库内搜索：防抖 250ms；清空查询即清结果
   useEffect(() => {
@@ -409,11 +382,11 @@ export default function Sidebar(props: Props) {
 
   // 点击别处关闭右键菜单
   useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
+    if (!menu && !projectMenu) return;
+    const close = () => { setMenu(null); setProjectMenu(null); };
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
-  }, [menu]);
+  }, [menu, projectMenu]);
 
   const fail = (e: unknown, prefix: string) =>
     onError(`${prefix}：${e instanceof Error ? e.message : String(e)}`);
@@ -744,22 +717,7 @@ export default function Sidebar(props: Props) {
     },
   ];
 
-  if (collapsed) {
-    return (
-      <button
-        className="card flex w-8 shrink-0 flex-col items-center gap-2 py-3"
-        onClick={() => setCollapsedPersist(false)}
-        title="展开项目导航"
-      >
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--ink-secondary)" }} aria-hidden>
-          <path d="M6 3.5 10.5 8 6 12.5" />
-        </svg>
-        <span className="text-xs" style={{ writingMode: "vertical-rl", color: "var(--ink-secondary)" }}>
-          项目
-        </span>
-      </button>
-    );
-  }
+  if (collapsed) return null;
 
   const menuItems = menu
     ? menu.item.kind === "dir"
@@ -783,10 +741,7 @@ export default function Sidebar(props: Props) {
           ...(menu.item.name.toLowerCase().endsWith(".pdf")
             ? [{ label: "PDF→MD 转换全文", fn: () => void convertPdf(menu.item) }]
             : []),
-          {
-            label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏",
-            fn: () => toggleFav(menu.item.rel),
-          },
+          { label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏", fn: () => toggleFav(menu.item.rel) },
           ...(isImageFile(menu.item.name)
             ? [
                 { label: "扫描增强（保留色彩）", fn: () => void enhanceImage(menu.item, "color") },
@@ -800,323 +755,224 @@ export default function Sidebar(props: Props) {
         ]
     : [];
 
-  return (
-    <div className="flex h-full shrink-0" style={{ width: width + HANDLE_W }}>
-    <aside className="card flex h-full flex-col overflow-hidden" style={{ width }}>
-      <div className="flex items-center justify-between border-b px-3 py-2" style={{ borderColor: "var(--hairline)" }}>
-        <span className="text-[13px] font-semibold">项目</span>
-        <div className="flex gap-1">
-          <button className="btn-ghost px-2 py-0.5 text-xs" onClick={onOpenProject} title="打开项目目录 (⌘O)">
-            打开
-          </button>
-          <button className="btn-ghost px-2 py-0.5 text-xs" onClick={onNewProject} title="新建项目 (⌘N)">
-            ＋新建
-          </button>
-          <button
-            className={`btn-ghost px-1.5 py-0.5 text-xs${showHidden ? " font-semibold" : ""}`}
-            onClick={toggleShowHidden}
-            title={showHidden ? "隐藏以 . 开头的文件（OCR 中间产物）" : "显示以 . 开头的隐藏文件（OCR 中间产物）"}
-            style={showHidden ? { color: "var(--accent)" } : undefined}
-          >
-            . 文件
-          </button>
-          <button
-            className="btn-ghost px-1.5 py-0.5 text-xs"
-            onClick={() => setCollapsedPersist(true)}
-            title="收起项目导航"
-          >
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <path d="M10 3.5 5.5 8 10 12.5" />
-            </svg>
-          </button>
-        </div>
-      </div>
+  const recent = [...projects]
+    .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))
+    .slice(0, 3);
+  const visibleProjects = projects.filter((project) =>
+    project.name.toLowerCase().includes(projectQuery.trim().toLowerCase()),
+  );
+  const favoriteProjects = projects.filter((project) => project.favorite);
 
-      <div className="min-h-0 flex-1 overflow-y-auto py-1">
-        {projects.length === 0 && (
-          <p className="px-3 py-4 text-xs" style={{ color: "var(--ink-secondary)" }}>
-            还没有项目。新建一个研究课题、一门课或一个自学专题吧。
-          </p>
-        )}
-        {projects.map((p) => (
-          <button
-            key={p.root}
-            className="btn-ghost mx-1 flex w-[calc(100%-8px)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px]"
-            style={
-              p.root === activeRoot
-                ? {
-                    // v0.10.64：选中项目 = 加粗 + 选中底色（用户决策：像系统侧栏选中项）
-                    color: "var(--ink)",
-                    fontWeight: 700,
-                    background: "color-mix(in srgb, var(--accent) 13%, transparent)",
-                  }
-                : undefined
-            }
-            onClick={() => onSelect(p.root)}
-            title={p.root}
-          >
-            <span
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[14px] font-bold text-white"
-              style={{ background: "var(--accent)" }}
-            >
-              {p.name.slice(0, 1)}
-            </span>
-            <span className="truncate">{p.name}</span>
-          </button>
-        ))}
-
-        {activeRoot && (
-          <div className="mt-2 border-t pt-1" style={{ borderColor: "var(--hairline)" }}>
-            {/* 收藏 */}
-            {favorites.length > 0 && (
-              <div className="px-2 pb-1">
-                <p className="px-1 pb-0.5 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-                  ★ 收藏（{favorites.length}）
-                </p>
-                {favorites.map((rel) => (
-                  <div key={rel} className="group flex items-center">
-                    <button
-                      className="btn-ghost min-w-0 flex-1 truncate px-1 py-0.5 text-left text-[12px]"
-                      style={{ color: "var(--accent)" }}
-                      title={rel}
-                      onClick={() => onOpenFile(rel)}
-                    >
-                      ★ {rel.split("/").pop()}
-                    </button>
-                    <button
-                      className="btn-ghost shrink-0 px-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-60"
-                      title={`取消收藏 ${rel}`}
-                      onClick={() => toggleFav(rel)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {/* 库内搜索 */}
-            <div className="px-2 pb-1">
-              <input
-                className="w-full rounded-md border bg-transparent px-2 py-1 text-[12px] outline-none"
-                style={{ borderColor: "var(--hairline)" }}
-                placeholder={searching ? "搜索中…" : "库内全文搜索（FTS5）…"}
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-              />
-              {q.trim() && (
-                <div className="card mt-1 max-h-56 overflow-y-auto py-1" style={{ boxShadow: "0 4px 16px rgba(0,0,0,0.12)" }}>
-                  {hits.length === 0 && !searching && (
-                    <p className="px-2 py-1 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-                      无结果
-                    </p>
-                  )}
-                  {hits.map((h) => (
-                    <button
-                      key={h.rel}
-                      className="btn-ghost block w-full px-2 py-1 text-left"
-                      onClick={() => {
-                        setQ("");
-                        onOpenFile(h.rel);
-                      }}
-                    >
-                      <div className="truncate text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-                        {h.rel}
-                      </div>
-                      <div className="line-clamp-2 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
-                        {h.snippet}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            {/* 目录操作行：常用四键 + 低频五项图标平铺（v0.11.39 撤「⋯」下拉）；shrink-0 防挤压。
-                v0.11.34：文字按钮改 lucide 图标（历史=history，导入文献=book-down，导入图像=image-plus，＋文件=file-plus），悬停提示保留 */}
-            <div className="flex items-center gap-0.5 px-2">
-              <button
-                className="btn-ghost flex shrink-0 items-center px-1 py-1"
-                title="git 快照历史：查看与恢复"
-                onClick={onOpenHistory}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                  <path d="M3 3v5h5" />
-                  <path d="M12 7v5l4 2" />
-                </svg>
-              </button>
-              <button
-                className="btn-ghost flex shrink-0 items-center px-1 py-1"
-                title="从 Zotero 导入文献（PDF + BibTeX + paper.md 骨架）"
-                onClick={onImportLiterature}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M12 13V7" />
-                  <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />
-                  <path d="m9 10 3 3 3-3" />
-                </svg>
-              </button>
-              <button
-                className="btn-ghost flex shrink-0 items-center px-1 py-1"
-                title="导入手写笔记：多张图片（按拍摄时间自动分组、相邻重复剔除）或扫描 PDF（pdf.js 逐页拆图，汇入同一 OCR 管线）→ PaddleOCR 识别 → 另存 .scan.pdf → AI 校对 → AI 结构化"
-                onClick={() => {
-                  void (async () => {
-                    if (!activeRoot) return;
-                    try {
-                      const r = await handwritingImport(activeRoot);
-                      if (r.groups.length === 0) {
-                        onError(r.skipped.length ? `导入失败：${r.skipped.length} 个文件无法读取拍摄时间` : "没有可导入的照片");
-                        return;
-                      }
-                      onMutate();
-                      for (const g of r.groups) {
-                        onInfo(`已合成笔记 ${g.dir}（${g.pages.length} 页），开始逐页手写识别…`);
-                        // v0.11.5：逐页走单图手写识别管线（与图像界面 🔤 同一入口）——
-                        // 整份 PDF 走任务 API 版面检测会崩溃（文本块逐词截断），单图任务实测正常；
-                        // 各页结果按页锚点合并进 note.md，再对整稿发一次 AI 校对（与旧整份流程同口径）
-                        convertStart(g.pdf, `手写识别中…（${g.dir}，整份识别 ${g.pages.length} 页）`);
-                        try {
-                          // v0.11.6：一批次只挂一个任务条目（g.pdf），逐页进度用 convertProgress
-                          // 更新同一条消息——之前每页 convertStart(pageRel) 会各建一条 running
-                          // 任务且从不结束，浮窗/进度条因此永不消失
-                          const o = await ocrImportedGroup(
-                            activeRoot,
-                            g,
-                            (idx, total) => {
-                              convertProgress(g.pdf, `手写识别中…（${g.dir} 第 ${idx}/${total} 页）`);
-                            },
-                            (msg) => convertProgress(g.pdf, msg),
-                          );
-                          convertFinish(g.pdf, true, o.mdPath);
-                          onInfo(`手写识别完成：${o.mdPath}（${o.pages} 页，${o.textChars} 字）`);
-                          emitOcrDone({
-                            root: activeRoot,
-                            imageRel: g.pdf,
-                            noteRel: o.mdPath,
-                            engine: o.engine,
-                            ocrMd: o.ocrMd,
-                            jsonRel: o.paddleJsonRel,
-                            // v0.11.29：扫描版页图是校对的页图来源（空=回退原照路径）
-                            scanPages: o.scanPages ?? [],
-                          });
-                          onMutate();
-                        } catch (e) {
-                          convertFinish(g.pdf, false, e instanceof Error ? e.message : String(e));
-                          onError(`${g.dir} 手写识别失败：${e instanceof Error ? e.message : String(e)}`);
-                        }
-                      }
-                      if (r.skipped.length) {
-                        onError(
-                          `${r.skipped.length} 个文件读取拍摄时间失败已跳过：${r.skipped
-                            .map((s) => s.split("/").pop())
-                            .join("、")}`,
-                        );
-                      }
-                    } catch (e) {
-                      const msg = e instanceof Error ? e.message : String(e);
-                      if (msg !== "未选择文件") onError(`手写照片导入失败：${msg}`);
-                    }
-                  })();
-                }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M12 3v12" />
-                  <path d="m7 10 5 5 5-5" />
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                </svg>
-              </button>
-              <button
-                className="btn-ghost flex shrink-0 items-center px-1 py-1"
-                title="在项目根目录新建文件"
-                onClick={() => beginEdit("newFile", "")}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-                  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-                  <path d="M9 15h6" />
-                  <path d="M12 18v-6" />
-                </svg>
-              </button>
-              {/* v0.11.39：低频五项撤下拉、平铺并列（用户裁定「图标尽可能放在外面」）；
-                  悬停提示沿用原 hint，图标即入口 */}
-              {moreItems.map((mi) => (
-                <button
-                  key={mi.label}
-                  className="btn-ghost flex shrink-0 items-center px-1 py-1"
-                  title={`${mi.label}：${mi.hint}`}
-                  onClick={mi.fn}
-                >
-                  {mi.icon}
-                </button>
-              ))}
-            </div>
-            {/* 根目录的新建输入框 */}
-            {editing && (editing.mode === "newFile" || editing.mode === "newDir") && editing.rel === "" && (
-              <div style={{ paddingLeft: 24, paddingRight: 8 }}>
-                <InlineInput
-                  value={editValue}
-                  onChange={setEditValue}
-                  onSubmit={() => void submitEdit()}
-                  onCancel={cancelEdit}
-                />
-              </div>
-            )}
-            <TreeRows
-              items={tree}
-              depth={0}
-              ctx={{
-                open,
-                toggle,
-                onOpenFile,
-                onContext,
-                favSet: new Set(favorites),
-                editing,
-                editValue,
-                setEditValue,
-                submitEdit: () => void submitEdit(),
-                cancelEdit,
-              }}
-            />
-          </div>
-        )}
-        {!isTauri && (
-          <p className="px-3 py-2 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-            浏览器演示模式：文件操作在 Tauri 中生效
-          </p>
-        )}
-      </div>
-
-      {menu && (
-        <div
-          className="card fixed z-50 min-w-[132px] py-1"
-          style={{ left: menu.x, top: menu.y, boxShadow: "0 8px 24px rgba(0,0,0,0.18)" }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {menuItems.map((mi) => (
-            <button
-              key={mi.label}
-              className="btn-ghost block w-full px-3 py-1.5 text-left text-[13px]"
-              onClick={mi.fn}
-            >
-              {mi.label}
+  const renderProjectActions = () => (
+    <div className="notion-project-tree">
+      {favoriteProjects.length > 0 && (
+        <div className="notion-sidebar-section">
+          <p className="notion-sidebar-label">收藏</p>
+          {favoriteProjects.map((item) => (
+            <button key={item.root} className="notion-nav-row" onClick={() => onSelect(item.root)}>
+              <span className="notion-nav-star">★</span>
+              <span className="truncate">{item.name}</span>
             </button>
           ))}
         </div>
       )}
-    </aside>
-      {/* 拖拽手柄：8px 手柄占据栏间距，与右栏间距（gap 8 + 手柄 8 = 16px）一致；2px 细线平时隐藏、悬停显现 */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        title="拖拽调整侧栏宽度，双击复位"
-        onPointerDown={startDrag}
-        onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
-        className="group relative w-2 shrink-0 cursor-col-resize"
-      >
-        <div
-          className="absolute top-0 bottom-0 left-1/2 w-[2px] -translate-x-1/2 rounded bg-[color-mix(in_srgb,var(--accent)_55%,transparent)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-          aria-hidden
-        />
+      {favorites.length > 0 && (
+        <div className="notion-sidebar-section">
+          <p className="notion-sidebar-label">收藏页面</p>
+          {favorites.map((rel) => (
+            <div key={rel} className="notion-nav-row group">
+              <button className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onOpenFile(rel)}>
+                <span className="text-[var(--ink-tertiary)]">☆</span>
+                <span className="truncate">{rel.split("/").pop()}</span>
+              </button>
+              <button className="notion-row-action" title="取消收藏" onClick={() => toggleFav(rel)}>×</button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="notion-sidebar-section">
+        <div className="notion-search-field">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+            <circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />
+          </svg>
+          <input
+            className="native-field"
+            placeholder="搜索库内内容…"
+            aria-label="搜索库内内容"
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+          />
+        </div>
+        {q.trim() && (
+          <div className="notion-search-results">
+            {hits.length === 0 && !searching && <p className="notion-sidebar-label">无结果</p>}
+            {hits.map((hit) => (
+              <button key={hit.rel} className="notion-search-result" onClick={() => { setQ(""); onOpenFile(hit.rel); }}>
+                <span className="block truncate font-medium">{hit.rel}</span>
+                <span className="line-clamp-2 block opacity-60">{hit.snippet}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+      <div className="notion-project-tools">
+        <button className="notion-tool-button" title="git 快照历史" onClick={onOpenHistory}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></svg>
+        </button>
+        <button className="notion-tool-button" title="从 Zotero 导入文献" onClick={onImportLiterature}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 13V7" /><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19v18H6.5a2.5 2.5 0 0 1 0-5H20" /></svg>
+        </button>
+        <button className="notion-tool-button" title="导入手写笔记" onClick={() => {
+          if (!activeRoot) return;
+          void (async () => {
+            try {
+              const result = await handwritingImport(activeRoot);
+              if (result.groups.length === 0) {
+                onError(result.skipped.length ? `导入失败：${result.skipped.length} 个文件无法读取拍摄时间` : "没有可导入的照片");
+                return;
+              }
+              onMutate();
+              for (const group of result.groups) {
+                onInfo(`已合成笔记 ${group.dir}（${group.pages.length} 页），开始逐页手写识别…`);
+                convertStart(group.pdf, `手写识别中…（${group.dir}，整份识别 ${group.pages.length} 页）`);
+                try {
+                  const output = await ocrImportedGroup(activeRoot, group, (idx, total) => convertProgress(group.pdf, `手写识别中…（${group.dir} 第 ${idx}/${total} 页）`), (msg) => convertProgress(group.pdf, msg));
+                  convertFinish(group.pdf, true, output.mdPath);
+                  onInfo(`手写识别完成：${output.mdPath}（${output.pages} 页，${output.textChars} 字）`);
+                  emitOcrDone({ root: activeRoot, imageRel: group.pdf, noteRel: output.mdPath, engine: output.engine, ocrMd: output.ocrMd, jsonRel: output.paddleJsonRel, scanPages: output.scanPages ?? [] });
+                  onMutate();
+                } catch (error) {
+                  convertFinish(group.pdf, false, error instanceof Error ? error.message : String(error));
+                  onError(`${group.dir} 手写识别失败：${error instanceof Error ? error.message : String(error)}`);
+                }
+              }
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (message !== "未选择文件") onError(`手写照片导入失败：${message}`);
+            }
+          })();
+        }}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
+        </button>
+        <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => beginEdit("newFile", "")}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" /><path d="M9 15h6M12 12v6" /></svg>
+        </button>
+        {moreItems.map((item) => (
+          <button key={item.label} className="notion-tool-button" title={`${item.label}：${item.hint}`} onClick={item.fn}>{item.icon}</button>
+        ))}
+      </div>
+      {editing && (editing.mode === "newFile" || editing.mode === "newDir") && editing.rel === "" && (
+        <div className="px-3 py-1"><InlineInput value={editValue} onChange={setEditValue} onSubmit={() => void submitEdit()} onCancel={cancelEdit} /></div>
+      )}
+      <TreeRows items={tree} depth={0} ctx={{
+        open, toggle, onOpenFile, onContext, favSet: new Set(favorites), editing, editValue,
+        setEditValue, submitEdit: () => void submitEdit(), cancelEdit,
+      }} />
     </div>
+  );
+
+  return (
+    <aside className="notion-sidebar" aria-label="项目导航">
+      <div className="notion-sidebar-top" />
+      <div className="notion-sidebar-scroll">
+        <button className="notion-nav-row notion-search-entry" onClick={onOpenPalette}>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
+          <span>查找</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        {recent.length > 0 && (
+          <div className="notion-sidebar-section">
+            <p className="notion-sidebar-label">Recent</p>
+            {recent.map((project) => (
+              <button key={project.root} className="notion-nav-row" onClick={() => onSelect(project.root)} title={project.root}>
+                <span className="notion-project-glyph">{project.icon ?? project.name.slice(0, 1)}</span>
+                <span className="truncate">{project.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="notion-sidebar-section">
+          <div className="notion-sidebar-heading">
+            <p className="notion-sidebar-label">项目</p>
+            <div className="flex items-center gap-0.5">
+              <button className="notion-row-action" onClick={onOpenProject} title="打开项目目录" aria-label="打开项目目录">＋</button>
+              <button className="notion-row-action" onClick={onNewProject} title="新建项目" aria-label="新建项目">✦</button>
+            </div>
+          </div>
+          {projectQuery && (
+            <input className="native-field notion-project-filter" value={projectQuery} onChange={(event) => setProjectQuery(event.target.value)} placeholder="筛选项目…" aria-label="筛选项目" />
+          )}
+          {visibleProjects.length === 0 && (
+            <p className="px-2 py-3 text-xs text-[var(--ink-secondary)]">还没有项目。打开或新建一个研究课题吧。</p>
+          )}
+          {visibleProjects.map((project) => {
+            const selected = project.root === activeRoot;
+            const expanded = !!expandedProjects[project.root];
+            return (
+              <div key={project.root}>
+                <div className={`notion-project-row group ${selected ? "is-active" : ""}`}>
+                  <button
+                    className={`notion-project-chevron ${expanded ? "is-expanded" : ""}`}
+                    aria-label={expanded ? `折叠 ${project.name}` : `展开 ${project.name}`}
+                    aria-expanded={expanded}
+                    onClick={() => {
+                      onSelect(project.root);
+                      setExpandedProjects((current) => ({ ...current, [project.root]: !current[project.root] }));
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                  </button>
+                  <button className="notion-project-select" onClick={() => onSelect(project.root)} title={project.root} aria-current={selected ? "page" : undefined}>
+                    <span className="notion-project-glyph">{project.icon ?? project.name.slice(0, 1)}</span>
+                    {renamingRoot === project.root ? (
+                      <input
+                        className="native-field notion-rename-input"
+                        autoFocus
+                        value={renameValue}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                        onClick={(event) => event.stopPropagation()}
+                        onBlur={() => { if (renameValue.trim()) onRenameProject(project.root, renameValue.trim()); setRenamingRoot(null); }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") { if (renameValue.trim()) onRenameProject(project.root, renameValue.trim()); setRenamingRoot(null); }
+                          if (event.key === "Escape") setRenamingRoot(null);
+                        }}
+                      />
+                    ) : <span className="truncate">{project.name}</span>}
+                  </button>
+                  {renamingRoot !== project.root && (
+                    <button className="notion-project-more" aria-label={`${project.name} 的操作`} onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setProjectMenu({ x: rect.right - 184, y: rect.bottom + 4, project });
+                    }}>⋯</button>
+                  )}
+                </div>
+                {expanded && selected && renderProjectActions()}
+              </div>
+            );
+          })}
+        </div>
+        {!isTauri && <p className="px-3 py-3 text-[11px] text-[var(--ink-tertiary)]">浏览器演示模式 · 文件操作在桌面应用中生效</p>}
+      </div>
+
+      {menu && (
+        <div className="notion-menu fixed z-[70] min-w-[184px] py-1" style={{ left: menu.x, top: menu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          {menuItems.map((item) => (
+            <button key={item.label} className="notion-menu-item" onClick={item.fn} role="menuitem">{item.label}</button>
+          ))}
+        </div>
+      )}
+      {projectMenu && (
+        <div className="notion-menu fixed z-[70] min-w-[184px] py-1" style={{ left: projectMenu.x, top: projectMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          <button className="notion-menu-item" onClick={() => { onRenameProject(projectMenu.project.root, projectMenu.project.name); setRenamingRoot(projectMenu.project.root); setRenameValue(projectMenu.project.name); setProjectMenu(null); }}>重命名</button>
+          <button className="notion-menu-item" onClick={() => { onToggleFavorite(projectMenu.project.root); setProjectMenu(null); }}>{projectMenu.project.favorite ? "取消收藏" : "设为 Favorite"}</button>
+          <button className="notion-menu-item" onClick={() => { navigator.clipboard.writeText(projectMenu.project.root).then(() => onInfo("已复制项目路径")).catch((e) => onError(String(e))); setProjectMenu(null); }}>复制项目路径</button>
+          <div className="my-1 border-t border-[var(--border)]" />
+          <button className="notion-menu-item notion-menu-danger" onClick={() => { onDeleteProject(projectMenu.project.root); setProjectMenu(null); }}>从列表移除…</button>
+        </div>
+      )}
+    </aside>
   );
 }

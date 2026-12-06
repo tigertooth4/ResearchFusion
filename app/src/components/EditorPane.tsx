@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Decoration, EditorView, ViewPlugin, keymap, drawSelection, highlightActiveLine } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import { EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
@@ -10,7 +10,7 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projRead, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
@@ -979,6 +979,7 @@ function ImageViewer({
           </div>
         )}
       </div>
+
     </div>
   );
 }
@@ -1588,6 +1589,7 @@ function PdfViewer({
         )}
         <div ref={containerRef} />
       </div>
+
     </div>
   );
 }
@@ -1622,6 +1624,41 @@ const highlight = HighlightStyle.define([
   { tag: tags.meta, color: "var(--ink-secondary)" },
   { tag: tags.comment, color: "var(--ink-secondary)", fontStyle: "italic" },
 ]);
+
+function NotionPage({ md, rel, root }: { md: string; rel: string; root: string }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const page = useMemo(() => {
+    const frontmatter = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    const body = frontmatter ? md.slice(frontmatter[0].length) : md;
+    const frontmatterTitle = frontmatter?.[1].match(/^title:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
+    const heading = body.match(/^#\s+(.+)$/m)?.[1]?.replace(/[*_`]/g, "").trim();
+    const title = heading || frontmatterTitle || rel.split("/").pop()?.replace(/\.md$/i, "") || "未命名";
+    const content = body.replace(/^#\s+.+?\r?\n/m, "").trimStart();
+    const rendered = renderPreviewDoc(md, rel);
+    return { title, bodyHtml: renderMdHtml(content), fmHtml: rendered.fmHtml };
+  }, [md, rel]);
+  useEffect(() => {
+    const element = bodyRef.current;
+    if (element) void hydrateImages(element, root, rel);
+  }, [page.bodyHtml, root, rel]);
+  return (
+    <article className="notion-page">
+      <div className="notion-page-banner" aria-hidden="true">
+        <div className="notion-banner-orbit notion-banner-orbit-one" />
+        <div className="notion-banner-orbit notion-banner-orbit-two" />
+        <div className="notion-banner-grid" />
+        <span className="notion-banner-caption">RESEARCH · CONNECT · DISCOVER</span>
+      </div>
+      <div className="notion-page-content">
+        <div className="notion-page-icon" aria-hidden="true">{rel.split("/").pop()?.slice(0, 1).toUpperCase() || "R"}</div>
+        <h1 className="notion-page-title">{page.title}</h1>
+        {page.fmHtml && <div className="notion-properties" dangerouslySetInnerHTML={{ __html: page.fmHtml }} />}
+        <div className="notion-page-divider" />
+        <div ref={bodyRef} className="notion-page-body md-preview md-notebody" dangerouslySetInnerHTML={{ __html: page.bodyHtml }} />
+      </div>
+    </article>
+  );
+}
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
 export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange }: Props) {
@@ -1669,6 +1706,9 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const [readMode, setReadMode] = useState(false);
   const readModeRef = useRef(false);
   readModeRef.current = readMode;
+  const [notionOn, setNotionOn] = useState(true);
+  const [notionMd, setNotionMd] = useState("");
+  const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
   const [readMd, setReadMd] = useState("");
   const [compareOn, setCompareOn] = useState(false);
   const compareOnRef = useRef(false);
@@ -1845,14 +1885,6 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       return next;
     });
   }, []);
-
-  /** 模式切换前记录当前视口位置；切换后（异步排版完成后）按滚动比例还原 */
-  const captureViewPos = useCallback((curMode: "code" | "preview" | "read" | "compare", nextMode: "code" | "preview" | "read" | "compare") => {
-    const el = scrollElOf(curMode);
-    if (!el) return;
-    const max = el.scrollHeight - el.clientHeight;
-    posRestoreRef.current = { mode: nextMode, frac: max > 0 ? el.scrollTop / max : 0 };
-  }, [scrollElOf]);
 
   useEffect(() => {
     const want = posRestoreRef.current;
@@ -2378,8 +2410,9 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         setPreviewDoc(renderPreviewDoc(text, rel));
       }
       // 论文阅读模式：切文档即刷新；v0.10.28 起所有 md 默认阅读模式（编辑走 源码/渲染 切换）
-      setReadMd(text);
-      setReadMode(true);
+      setNotionMd(text);
+      setNotionOn(true);
+      setReadMode(false);
       setCompareOn(false);
       setPreviewOn(false);
     },
@@ -2597,7 +2630,14 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   // 否则切到 PDF 再切回 Markdown 时 CodeMirror 的 DOM 已被卸载，内容区一片空白
   const isMediaTab =
     !!activeTab && (isImageRel(activeTab.rel) || isPdfRel(activeTab.rel));
-  const hostHidden = previewOn || fusionActive || isMediaTab || readMode || compareOn;
+  const hostHidden = notionOn || previewOn || fusionActive || isMediaTab || readMode || compareOn;
+
+  useEffect(() => {
+    if (!pageMenu) return;
+    const close = () => setPageMenu(null);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [pageMenu]);
 
   // v0.10.57：Typora 原版 Markdown 样式复刻——按 (主题, 配色) 把作用域 CSS 注入 <style>。
   // 有效配色（无效 id 回退默认）决定 data-ethp，注入文本与属性选择器一一对应。
@@ -2636,195 +2676,73 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         ["--editor-size" as string]: `${editorFontSize ?? 15}px`,
       }}
     >
-      {/* 标签栏：items-end——选中标签高出的 1px 必须探到容器底边才能盖住分割线（center 会留 0.5px 缝） */}
-      <div
-        className="flex items-end gap-0.5 overflow-x-auto border-b px-2 pt-1"
-        style={{ borderColor: "var(--hairline)" }}
-      >
-        {tabs.map((t) => (
-          // v0.11.34：当前/非当前标签强化区分（用户实测难以辨认）——样式收进 index.css 的
-          // .md-tab / .md-tab-active：当前=卡片实底 + 顶部 2px 强调条 + 半粗体；非当前=无边框透明底灰字。
-          // 选中标签底边画成底色盖住容器分割线（v0.10.64 手法，由 .md-tab-active 的 border-bottom 承担）。
+      <div className="notion-tabs" role="tablist" aria-label="打开的页面">
+        {tabs.map((tab) => (
           <div
-            key={t.rel}
-            className={`group md-tab flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[12px]${t.rel === active ? " md-tab-active" : ""}`}
-            onClick={() => t.rel !== active && activate(t.rel)}
-            title={t.rel}
+            key={tab.rel}
+            className={`notion-tab group ${tab.rel === active ? "is-active" : ""}`}
+            onClick={() => tab.rel !== active && activate(tab.rel)}
+            title={tab.rel}
+            role="tab"
+            aria-selected={tab.rel === active}
           >
-            <span className="max-w-[160px] truncate">{tabName(t.rel)}</span>
-            {t.dirty && <span style={{ color: "var(--accent)" }}>●</span>}
-            {t.missing && <span title="磁盘上已不存在">⚠</span>}
+            <span className="max-w-[180px] truncate">{tabName(tab.rel)}</span>
+            {tab.dirty && <span className="notion-tab-dirty">●</span>}
+            {tab.missing && <span title="磁盘上已不存在">⚠</span>}
             <button
-              className="rounded px-0.5 opacity-0 transition-opacity group-hover:opacity-60"
-              onClick={(e) => {
-                e.stopPropagation();
-                closeTab(t.rel);
-              }}
+              className="notion-tab-close"
+              onClick={(event) => { event.stopPropagation(); closeTab(tab.rel); }}
               title="关闭标签"
-            >
-              ✕
-            </button>
+              aria-label={`关闭 ${tabName(tab.rel)}`}
+            >×</button>
           </div>
         ))}
+        <div className="ml-auto flex items-center gap-1 pr-2">
+          <span className="notion-save-state">
+            {activeTab?.missing ? "文件已不在磁盘上" : savedAt ? `已保存 ${savedAt.toLocaleTimeString()}` : "已保存"}
+          </span>
+        </div>
       </div>
 
-      {/* v0.10.42：原「只读提示 + 反向链接 + 融合视图」整行删除（用户决策），融合视图入口挪到下方工具行 ⌘S 状态旁；
-          v0.10.64：文件路径（面包屑）整片挪到编辑区最底部（用户决策——标签下方永远是按钮行），本行只留按钮 */}
-      <div
-        className="flex items-center justify-end gap-2 border-b px-4 py-2"
-        style={{ borderColor: "var(--hairline)" }}
-      >
-        <div className="flex items-center gap-2" style={{ marginRight: "auto" }}>
-          {/* v0.10.68（用户决策）：模式切换组整体移到本行居左；「渲染」更名「编辑」 */}
-          {/* 源码 / 编辑 / 阅读 三模式切换（图像/PDF 标签页不需要） */}
-          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
-            /* v0.10.58：分段式按钮组——只有组的首尾带圆角（首：左圆角，尾：右圆角，中间直角），
-                隐藏源码按钮时编辑按钮就是组首。父容器不圆角，btn-ghost 自带的圆角逐钮覆盖。 */
-            <div className="flex overflow-hidden border" style={{ borderColor: "var(--hairline)", borderRadius: 6 }}>
-              {(
-                [
-                  { key: "code", label: "源码" },
-                  { key: "preview", label: "编辑" },
-                  { key: "read", label: "阅读" },
-                  { key: "compare", label: "对照" },
-                ] as const
-              ).filter((m) => (m.key !== "code" || showCodeMode) && (m.key !== "compare" || (!!activeTab && isNoteRel(activeTab.rel)))).map((m, i, arr) => {
-                const on = m.key === "read" ? readMode : m.key === "preview" ? previewOn : m.key === "compare" ? compareOn : !previewOn && !readMode && !compareOn;
-                const isFirst = i === 0;
-                const isLast = i === arr.length - 1;
-                return (
-                  <button
-                    key={m.key}
-                    className="btn-ghost px-2 py-0.5 text-[11px]"
-                    style={{
-                      borderRadius: isFirst && isLast ? 6 : isFirst ? "6px 0 0 6px" : isLast ? "0 6px 6px 0" : 0,
-                      borderLeft: i > 0 ? "1px solid var(--hairline)" : undefined,
-                      background: on ? "var(--accent)" : undefined,
-                      color: on ? "#fff" : "var(--ink-secondary)",
-                    }}
-                    title={
-                      m.key === "code"
-                        ? "源码模式（CodeMirror）"
-                        : m.key === "preview"
-                          ? "编辑模式（Notion 式可编辑预览）"
-                          : m.key === "compare"
-                            ? "翻牌对照（正面识别稿 · 背面手写原图）"
-                            : "阅读模式（论文分页排版 · 交叉引用悬浮卡 · 区块折叠）"
-                    }
-                    onClick={() => {
-                      // v0.10.58：切换前记录视口位置，切完后还原（不跳回文首）
-                      const curMode = compareOn ? "compare" : readMode ? "read" : previewOn ? "preview" : "code";
-                      captureViewPos(curMode, m.key);
-                      closeAtPopup(); // 切编辑模式：@ 弹窗随语境失效（v0.10.64）
-                      if (m.key === "code") {
-                        setReadMode(false);
-                        setCompareOn(false);
-                        setPreviewOn(false);
-                      } else if (m.key === "preview") {
-                        setReadMode(false);
-                        setCompareOn(false);
-                        if (!previewOn) togglePreview();
-                      } else {
-                        setPreviewOn(false);
-                        const text = viewRef.current?.state.doc.toString() ?? "";
-                        setReadMd(text);
-                        if (m.key === "compare") {
-                          setReadMode(false);
-                          setCompareOn(true);
-                        } else {
-                          setCompareOn(false);
-                          setReadMode(true);
-                        }
-                      }
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {/* v0.10.66：AI 语义环境识别（Markdown 标签页） */}
-          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
-            <button
-              className="btn-ghost rounded border px-1.5 py-0.5 text-[11px]"
-              style={{
-                borderColor: "var(--hairline)",
-                color: envRefining ? "var(--accent)" : "var(--ink-secondary)",
-              }}
-              title="AI 语义环境识别：确定性切割候选 → 大模型只出批改操作（改类/去框/调边界/新发现）→ 三重校验不过自动回退；结果写回本文档"
-              onClick={() => void runEnvRefine()}
-            >
-              {envRefining ? "环境识别中…" : "⟡ 环境识别"}
-            </button>
-          )}
-          {/* v0.11.31：WebDAV 同步已迁至右下角状态栏（旋转双箭头图标） */}
-          {/* 大纲导航（图像标签页不需要） */}
-          {activeTab && !isImageRel(activeTab.rel) && !isPdfRel(activeTab.rel) && (
-          <div className="relative">
-            <button
-              className="btn-ghost rounded border px-1.5 py-0.5 text-[11px]"
-              style={{
-                borderColor: outlineOpen ? "var(--accent)" : "var(--hairline)",
-                color: outlineOpen ? "var(--accent)" : "var(--ink-secondary)",
-              }}
-              title="标题大纲导航"
-              onClick={toggleOutline}
-            >
-              ☰ 大纲
-            </button>
-            {outlineOpen && (
-              <div
-                className="card absolute right-0 z-20 mt-1 max-h-80 w-64 overflow-y-auto rounded-lg border p-1 shadow-lg"
-                style={{ borderColor: "var(--hairline)" }}
-              >
-                {outline.length === 0 ? (
-                  <div className="px-2 py-1.5 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-                    本文档没有标题（# …）
-                  </div>
-                ) : (
-                  outline.map((it, i) => (
-                    <button
-                      key={i}
-                      className="block w-full truncate rounded px-2 py-1 text-left text-[12px] hover:opacity-80"
-                      style={{
-                        paddingLeft: `${8 + (it.level - 1) * 12}px`,
-                        color: "var(--ink)",
-                        fontWeight: it.level <= 2 ? 500 : 400,
-                      }}
-                      title={it.text}
-                      onClick={() => jumpOutline(it.pos)}
-                    >
-                      {it.text}
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-          )}
-          {/* v0.10.42：融合视图入口（原只读提示行删除后挪到此，与 ⌘S 保存状态同处工具行右侧） */}
-          {activeTab && isReadOnlyRel(activeTab.rel) && (
-            <button
-              className="btn-ghost shrink-0 rounded border px-1.5 py-0.5 text-[11px]"
-              style={{
-                borderColor: fusionActive ? "var(--accent)" : "var(--hairline)",
-                color: fusionActive ? "var(--accent)" : "var(--ink-secondary)",
-              }}
-              title="原文 + 我的笔记按页锚点合并呈现（笔记里写 [[p.页码]] 锚定）"
-              onClick={() => setFusionOn((v) => !v)}
-            >
-              {fusionActive ? "✓ 融合视图" : "融合视图"}
-            </button>
-          )}
-          <div className="text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-            {activeTab?.missing
-              ? "文件已不在磁盘上（可能改名或删除）"
-              : savedAt
-                ? `已保存 ${savedAt.toLocaleTimeString()}`
-                : "⌘S 保存并打点"}
-          </div>
+      <div className="notion-pathbar">
+        <div className="notion-breadcrumb">
+          <span>{project.name}</span>
+          <span className="notion-breadcrumb-slash">/</span>
+          <span className="notion-breadcrumb-file">{active}</span>
+          {activeTab?.dirty && <span className="notion-tab-dirty">●</span>}
         </div>
+        <div className="flex items-center gap-1">
+          {!isMediaTab && (
+            <button
+              className="notion-mode-button"
+              title="切换阅读与编辑模式"
+              onClick={() => {
+                if (notionOn) { setNotionOn(false); togglePreview(); setReadMode(false); setCompareOn(false); }
+                else { setNotionOn(true); setPreviewOn(false); setReadMode(false); setCompareOn(false); setNotionMd(viewRef.current?.state.doc.toString() ?? ""); }
+              }}
+            >
+              {notionOn ? "阅读" : previewOn ? "编辑" : readMode ? "分页" : compareOn ? "对照" : "源码"}
+            </button>
+          )}
+          <button
+            className="notion-page-menu-button"
+            aria-label="页面操作"
+            title="页面操作"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setPageMenu({ x: rect.right - 216, y: rect.bottom + 4 });
+            }}
+          >⋯</button>
+        </div>
+        {outlineOpen && !isMediaTab && (
+          <div className="notion-menu notion-outline-menu">
+            <p className="notion-menu-label">页面大纲</p>
+            {outline.length === 0 && <p className="notion-menu-label">本文档没有标题</p>}
+            {outline.map((item, index) => (
+              <button key={index} className="notion-menu-item" style={{ paddingLeft: 12 + (item.level - 1) * 12 }} onClick={() => { jumpOutline(item.pos); setOutlineOpen(false); }}>{item.text}</button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -2858,6 +2776,11 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
               }}
               onError={onError}
             />
+          </div>
+        )}
+        {!isMediaTab && notionOn && (
+          <div className="notion-page-scroll">
+            <NotionPage key={active} md={notionMd} rel={active} root={project.root} />
           </div>
         )}
         {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (
@@ -3146,18 +3069,39 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
       </div>
 
-      {/* v0.10.64：文件路径（面包屑）行——从标签下方挪到编辑/PDF 窗口最底部
-          （用户决策：标签下方永远是按钮行）。页码浮条在内容区右下角，与本行不冲突。 */}
-      <div
-        className="flex items-center border-t px-4 py-1"
-        style={{ borderColor: "var(--hairline)" }}
-      >
-        <div className="truncate text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-          <span>{project.name} / </span>
-          <span className="font-medium" style={{ color: "var(--ink)" }}>{active}</span>
-          {activeTab?.dirty && <span style={{ color: "var(--accent)" }}> ●</span>}
+      {pageMenu && (
+        <div className="notion-menu notion-page-menu fixed z-[75] w-56 py-1" style={{ left: pageMenu.x, top: pageMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          <p className="notion-menu-label">查看方式</p>
+          <button className="notion-menu-item" onClick={() => { setNotionOn(true); setPreviewOn(false); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>连续阅读 {notionOn ? "✓" : ""}</button>
+          {showCodeMode && <button className="notion-menu-item" onClick={() => { setNotionOn(false); setPreviewOn(false); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>源码 {!notionOn && !previewOn && !readMode && !compareOn ? "✓" : ""}</button>}
+          <button className="notion-menu-item" onClick={() => { setNotionOn(false); setPreviewOn(true); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>编辑 {previewOn ? "✓" : ""}</button>
+          <button className="notion-menu-item" onClick={() => { setPreviewOn(false); setNotionOn(false); setCompareOn(false); setReadMd(viewRef.current?.state.doc.toString() ?? ""); setReadMode(true); setPageMenu(null); }}>分页阅读 {readMode ? "✓" : ""}</button>
+          {isNoteRel(active) && <button className="notion-menu-item" onClick={() => { setPreviewOn(false); setNotionOn(false); setReadMode(false); setReadMd(viewRef.current?.state.doc.toString() ?? ""); setCompareOn(true); setPageMenu(null); }}>翻牌对照 {compareOn ? "✓" : ""}</button>}
+          <div className="my-1 border-t border-[var(--border)]" />
+          <button className="notion-menu-item" onClick={() => { toggleOutline(); setPageMenu(null); }}>页面大纲</button>
+          {!isMediaTab && <button className="notion-menu-item" onClick={() => { setPageMenu(null); void runEnvRefine(); }}>AI 环境识别</button>}
+          {activeTab && isReadOnlyRel(activeTab.rel) && <button className="notion-menu-item" onClick={() => { setFusionOn((value) => !value); setPageMenu(null); }}>{fusionActive ? "关闭融合视图" : "融合视图"}</button>}
+          <div className="my-1 border-t border-[var(--border)]" />
+          <button className="notion-menu-item" onClick={() => {
+            setPageMenu(null);
+            const name = window.prompt("页面文件名", active.split("/").pop() ?? active);
+            if (!name?.trim() || name.trim() === active.split("/").pop()) return;
+            const parent = active.includes("/") ? active.slice(0, active.lastIndexOf("/") + 1) : "";
+            void projRename(project.root, active, name.trim()).then(() => { onChanged(); onOpenFile?.(`${parent}${name.trim()}`); onInfo?.("页面已重命名"); }).catch((error) => onError(`重命名失败：${String(error)}`));
+          }}>重命名…</button>
+          <button className="notion-menu-item" onClick={() => {
+            setPageMenu(null);
+            void projDuplicate(project.root, active).then((rel) => { onChanged(); onOpenFile?.(rel); onInfo?.(`已创建副本：${rel}`); }).catch((error) => onError(`复制失败：${String(error)}`));
+          }}>创建副本</button>
+          <button className="notion-menu-item" onClick={() => { setPageMenu(null); void navigator.clipboard.writeText(`${project.root}/${active}`).then(() => onInfo?.("已复制页面路径")).catch((error) => onError(String(error))); }}>复制页面路径</button>
+          <div className="my-1 border-t border-[var(--border)]" />
+          <button className="notion-menu-item notion-menu-danger" onClick={() => {
+            setPageMenu(null);
+            if (!window.confirm(`确定删除「${active}」吗？此操作会删除磁盘文件。`)) return;
+            void projRemove(project.root, active).then(() => { onChanged(); closeTab(active); onInfo?.("页面已删除"); }).catch((error) => onError(`删除失败：${String(error)}`));
+          }}>删除页面…</button>
         </div>
-      </div>
+      )}
     </div>
   );
 }

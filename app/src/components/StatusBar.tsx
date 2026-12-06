@@ -41,8 +41,8 @@ export default function StatusBar({
 
   return (
     <footer
-      className="flex items-center gap-4 rounded-xl border px-3 py-1 text-[11px]"
-      style={{ borderColor: "var(--hairline)", background: "var(--bg-card)" }}
+      className="status-surface flex h-8 shrink-0 items-center gap-4 px-3 text-[11px]"
+      role="contentinfo"
     >
       <span style={{ color: "var(--ink-secondary)" }}>
         ResearchFusion v{version}
@@ -71,10 +71,11 @@ export default function StatusBar({
         {/* WebDAV 双向同步（v0.11.31 自编辑器工具条迁入；旋转双箭头，同步中旋转） */}
         {isTauri && (
           <button
-            className="btn-ghost flex items-center px-1.5 py-1"
+            className="btn-ghost flex h-6 w-6 items-center justify-center"
             style={{ color: davSyncing ? "var(--accent)" : "var(--ink-secondary)" }}
             title="项目目录 ↔ WebDAV 增量双向同步：md/PDF/bib 同步到远端（如坚果云），换设备拉回来；.researchfusion 派生索引不同步；删除不传播；冲突自动留 .conflict 副本"
             onClick={onDavSync}
+            aria-label="与 WebDAV 同步"
           >
             <svg
               viewBox="0 0 16 16"
@@ -98,10 +99,11 @@ export default function StatusBar({
         )}
         {/* 设置（⌘,）——v0.11.33：换 lucide settings 图标（24×24 视窗 / 2 描边），无文字 */}
         <button
-          className="btn-ghost flex items-center px-1.5 py-1"
+          className="btn-ghost flex h-6 w-6 items-center justify-center"
           style={{ color: "var(--ink-secondary)" }}
           onClick={onOpenSettings}
           title="设置 (⌘,)"
+          aria-label="设置"
         >
           <svg
             viewBox="0 0 24 24"

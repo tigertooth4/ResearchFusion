@@ -46,7 +46,37 @@ export async function projRead(root: string, rel: string): Promise<string> {
   if (isTauri) return invoke<string>("proj_read", { root, rel });
   const hit = demoFiles.get(`${root}//${rel}`);
   if (hit !== undefined) return hit;
-  if (rel === "project.md") return `# 演示项目\n\n浏览器演示模式：文件操作在 Tauri 中生效。\n`;
+  if (rel === "project.md") return `---
+title: 演示研究项目
+authors: ResearchFusion
+status: 进行中
+tags: [研究, 知识管理]
+updated: 2026-12-06
+---
+
+# 演示研究项目
+
+把文献、手写笔记、AI 问答与写作放在同一个知识空间里。这里展示 Notion 风格的连续阅读页面。
+
+## 研究问题
+
+如何让分散的研究资料形成可以追溯、可以连接的知识网络？
+
+## 当前进展
+
+- 建立文献阅读与笔记之间的引用关系
+- 用手写笔记保留原始思考
+- 通过 AI 助理归纳资料并辅助写作
+
+> 好的研究界面应该让内容成为主角，让工具在需要时出现。
+
+## 下一步
+
+1. 阅读并整理核心文献
+2. 记录每周研究进展
+3. 将想法发展为论文初稿
+`;
+  if (rel.endsWith(".md")) return `# ${rel.split("/").pop()?.replace(/\.md$/i, "")}\n\n这是浏览器演示页面。\n`;
   return "";
 }
 
@@ -1144,19 +1174,20 @@ export async function imageEnhance(root: string, rel: string, mode: "color" | "i
 // —— 浏览器演示模式假数据 ——
 
 function demoTree(): FsItem[] {
-  const mk = (id: string, rel: string, name: string, kind: "dir" | "file"): FsItem => ({
+  const mk = (id: string, rel: string, name: string, kind: "dir" | "file", children?: FsItem[]): FsItem => ({
     id,
     rel,
     name,
     kind,
+    children,
   });
   return [
-    mk("d1", "literature", "literature", "dir"),
-    mk("d2", "notes", "notes", "dir"),
+    mk("d1", "literature", "literature", "dir", [mk("f2", "literature/attention.md", "attention.md", "file")]),
+    mk("d2", "notes", "notes", "dir", [mk("f3", "notes/reading.md", "reading.md", "file")]),
     mk("d3", "ai-chats", "ai-chats", "dir"),
-    mk("d4", "ideas", "ideas", "dir"),
+    mk("d4", "ideas", "ideas", "dir", [mk("f4", "ideas/research-plan.md", "research-plan.md", "file")]),
     mk("d5", "computation", "computation", "dir"),
-    mk("d6", "writing", "writing", "dir"),
+    mk("d6", "writing", "writing", "dir", [mk("f5", "writing/outline.md", "outline.md", "file")]),
     mk("f1", "project.md", "project.md", "file"),
   ];
 }

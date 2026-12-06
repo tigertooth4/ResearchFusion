@@ -7,11 +7,7 @@ import { renderMdHtml, hydrateImages } from "../lib/markdownRender";
     库内问答/读写/联网归纳 + Python 生成执行；写文件与跑 Python 走人工放行，
     档位三档下拉（严格/宽松/YOLO，v0.10.79）；思考过程默认折叠（v0.10.79）。 */
 
-const WIDTH_KEY = "researchhub.chatWidth";
 const MODE_KEY = "researchhub.chatApprovalMode";
-const DEFAULT_WIDTH = 320;
-const MIN_WIDTH = 240;
-const MAX_WIDTH = 640;
 
 /** 放行档位（v0.10.79 三档下拉，替代原 YOLO 复选框） */
 type ApprovalMode = "strict" | "lenient" | "yolo";
@@ -35,11 +31,6 @@ interface Decision {
   approvals: { id: number; approve: boolean; note?: string }[];
 }
 
-function loadWidth(): number {
-  const n = Number(localStorage.getItem(WIDTH_KEY));
-  return Number.isFinite(n) && n >= MIN_WIDTH && n <= MAX_WIDTH ? n : DEFAULT_WIDTH;
-}
-
 /** Markdown 渲染（KaTeX 公式 + 项目图片注水） */
 function MarkdownView({ md, root }: { md: string; root: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -54,11 +45,9 @@ function MarkdownView({ md, root }: { md: string; root: string }) {
   return <div ref={ref} className="chat-md" />;
 }
 
-export default function ChatPanel({ root, projectOpen }: { root: string; projectOpen: boolean }) {
-  const [collapsed, setCollapsed] = useState(false);
+export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollapse }: { root: string; projectOpen: boolean; collapsed: boolean; onToggleCollapse: () => void }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
-  const [width, setWidth] = useState(loadWidth);
   const [mode, setMode] = useState<ApprovalMode>(loadMode);
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState("");
@@ -68,15 +57,10 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
   const [pending, setPending] = useState<AgentPendingAction[] | null>(null);
   const [checked, setChecked] = useState<number[]>([]);
   const [note, setNote] = useState("");
-  const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
   const agentStateRef = useRef<string | null>(null);
   const decideRef = useRef<((d: Decision) => void) | null>(null);
-
-  useEffect(() => {
-    localStorage.setItem(WIDTH_KEY, String(width));
-  }, [width]);
 
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
@@ -230,42 +214,13 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
     agentStateRef.current = null;
   };
 
-  // 拖左边缘调宽：指针捕获，拖动期间屏蔽文本选择
-  const startDrag = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const handle = e.currentTarget;
-      handle.setPointerCapture(e.pointerId);
-      const startX = e.clientX;
-      const startWidth = panelRef.current?.getBoundingClientRect().width ?? width;
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "col-resize";
-
-      const onMove = (ev: PointerEvent) => {
-        const next = Math.round(startWidth + (startX - ev.clientX));
-        setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next)));
-      };
-      const onUp = () => {
-        document.body.style.userSelect = "";
-        document.body.style.cursor = "";
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    },
-    [width],
-  );
-
   if (collapsed) {
     return (
-      <button
-        className="card flex w-8 shrink-0 items-center justify-center text-xs"
-        style={{ writingMode: "vertical-rl", color: "var(--ink-secondary)" }}
-        onClick={() => setCollapsed(false)}
-        title="展开 AI 助理"
-      >
-        AI 助理
+      <button className="notion-ai-orb" onClick={onToggleCollapse} title="展开 AI 助理" aria-label="展开 AI 助理">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" />
+          <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+        </svg>
       </button>
     );
   }
@@ -274,38 +229,17 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
     setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
 
   return (
-    <div className="flex shrink-0 self-stretch">
-      {/* 拖拽手柄：默认不可见，悬停才显形的 1px 细分割线（拖它调宽，双击复位） */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        title="拖拽调整宽度，双击复位"
-        onPointerDown={startDrag}
-        onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
-        className="group relative w-2 shrink-0 cursor-col-resize"
-      >
-        <div
-          className="absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2 bg-[color-mix(in_srgb,var(--accent)_55%,transparent)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-          aria-hidden
-        />
-      </div>
-      <section
-        ref={panelRef}
-        className="card flex shrink-0 flex-col overflow-hidden"
-        style={{ width, minWidth: MIN_WIDTH, maxWidth: MAX_WIDTH }}
-      >
-        <div
-          className="flex items-center justify-between gap-2 border-b px-3 py-2"
-          style={{ borderColor: "var(--hairline)" }}
-        >
-          <span className="text-[13px] font-semibold">AI 助理</span>
-          <div className="flex items-center gap-1.5">
+      <section className="notion-chat-panel" aria-label="AI 助理">
+        <div className="notion-chat-header flex shrink-0 items-center gap-2 px-3">
+          <span className="text-[13px] font-semibold" style={{ color: "var(--ink)" }}>AI 助理</span>
+          <div className="ml-auto flex items-center gap-1">
             <select
-              className="cursor-pointer rounded border bg-transparent px-1 py-0.5 text-[11px] outline-none"
-              style={{ borderColor: "var(--hairline)", color: mode === "yolo" ? "var(--accent)" : "var(--ink-secondary)" }}
+              className="native-field cursor-pointer px-2 py-1 text-[11px] outline-none"
+              style={{ color: mode === "yolo" ? "var(--accent)" : "var(--ink-secondary)" }}
               value={mode}
               onChange={(e) => setMode(e.target.value as ApprovalMode)}
               title={MODE_OPTIONS.find((o) => o.value === mode)?.title}
+              aria-label="AI 操作放行档位"
             >
               {MODE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value} title={o.title}>
@@ -313,9 +247,8 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
                 </option>
               ))}
             </select>
-            {/* v0.11.34：文字按钮改 lucide 图标（清空=trash-2，收拢=chevrons-right），悬停提示保留 */}
-            <button className="btn-ghost flex items-center px-1.5 py-1" onClick={clearChat} disabled={busy} title="清空对话">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <button className="icon-button" onClick={clearChat} disabled={busy} title="清空对话" aria-label="清空对话">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="M3 6h18" />
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
                 <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
@@ -323,8 +256,8 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
                 <line x1="14" x2="14" y1="11" y2="17" />
               </svg>
             </button>
-            <button className="btn-ghost flex items-center px-1.5 py-1" onClick={() => setCollapsed(true)} title="收拢面板">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <button className="icon-button" onClick={onToggleCollapse} title="收拢面板" aria-label="收拢 AI 助理">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="m6 17 5-5-5-5" />
                 <path d="m13 17 5-5-5-5" />
               </svg>
@@ -332,18 +265,32 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
           </div>
         </div>
 
-        <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+        <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
           {messages.length === 0 && !busy && (
-            <p className="text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-              向库中资料提问：问答、归纳、联网搜索、读/写文件、生成并运行 Python（批量改名、统计等）。
-              写文件和运行脚本前会先给你看方案，同意后才会执行；右上角可切换放行档位（严格/宽松/YOLO）。
-            </p>
+            <div className="flex flex-col items-start gap-3 px-1 py-2">
+              <span
+                className="notion-ai-empty-icon"
+                style={{ background: "color-mix(in oklab, var(--accent) 12%, transparent)", color: "var(--accent)" }}
+                aria-hidden
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" />
+                  <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+                </svg>
+              </span>
+              <div>
+                <p className="text-[13px] font-medium" style={{ color: "var(--ink)" }}>向库中资料提问</p>
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                  问答、归纳、联网搜索，或让助理读写文件、运行 Python。写文件和执行脚本前会先向你确认。
+                </p>
+              </div>
+            </div>
           )}
           {messages.map((m, i) =>
             m.role === "user" ? (
               <div key={i} className="flex justify-end">
                 <div
-                  className="max-w-[92%] rounded-xl rounded-br-sm px-2.5 py-1.5 text-[13px] leading-relaxed"
+                  className="notion-chat-message max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
                   style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--ink)" }}
                 >
                   {m.text}
@@ -460,17 +407,17 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
           )}
         </div>
 
-        <div className="border-t p-2" style={{ borderColor: "var(--hairline)" }}>
+        <div className="panel-divider shrink-0 border-t p-3">
           {!projectOpen && (
-            <p className="mb-1.5 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+            <p className="mb-2 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
               打开项目后可用。
             </p>
           )}
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
             <input
-              className="min-w-0 flex-1 rounded-lg border bg-transparent px-2 py-1.5 text-[13px] outline-none"
-              style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
-              placeholder={busy ? "助理正在工作…" : "问点什么，例如：帮我归纳 literature 里关于 XXX 的文献"}
+              className="native-field min-w-0 flex-1 px-3 py-2 text-[13px]"
+              placeholder={busy ? "助理正在工作…" : "向 AI 助理提问…"}
+              aria-label="向 AI 助理提问"
               value={input}
               disabled={busy}
               onChange={(e) => setInput(e.target.value)}
@@ -478,7 +425,13 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
                 if (e.key === "Enter") send();
               }}
             />
-            <button className="btn-primary flex items-center px-2.5 py-1.5" onClick={send} disabled={busy || !projectOpen} title="发送 (Enter)">
+            <button
+              className="btn-primary flex h-8 w-8 shrink-0 items-center justify-center"
+              onClick={send}
+              disabled={busy || !projectOpen}
+              title="发送 (Enter)"
+              aria-label="发送"
+            >
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="m22 2-7 20-4-9-9-4z" />
                 <path d="M22 2 11 13" />
@@ -487,6 +440,5 @@ export default function ChatPanel({ root, projectOpen }: { root: string; project
           </div>
         </div>
       </section>
-    </div>
   );
 }
