@@ -156,7 +156,10 @@ export default function FlipCompare({ md, root, rel, appDark }: Props) {
     if (els.length === 0) return;
     if (processedDocRef.current !== doc) {
       postProcessPaper(doc, els);
-      els.forEach((el) => (el.dataset.pp = "1"));
+      els.forEach((el) => {
+        el.querySelectorAll<HTMLElement>(".is-folded").forEach((node) => node.classList.remove("is-folded"));
+        el.dataset.pp = "1";
+      });
       processedDocRef.current = doc;
     }
     if (scrollRef.current) void hydrateImages(scrollRef.current, root, rel);
@@ -208,7 +211,15 @@ export default function FlipCompare({ md, root, rel, appDark }: Props) {
                 aria-label={`第 ${page.no} 页，点击${isFlipped ? "查看识别稿" : "查看手写原图"}`}
                 aria-pressed={isFlipped}
                 onClick={(event) => {
-                  if ((event.target as HTMLElement).closest("a,button,input,textarea,select,[data-no-flip]")) return;
+                  const target = event.target as HTMLElement;
+                  const foldControl = target.closest("[data-fold-toggle], .fold-btn");
+                  if (foldControl) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    foldControl.closest(".pb-block, .fold-sec, .fold-code")?.classList.toggle("is-folded");
+                    return;
+                  }
+                  if (target.closest("a,button,input,textarea,select,[data-no-flip]")) return;
                   toggle(page.no);
                 }}
                 onKeyDown={(event) => {
