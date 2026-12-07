@@ -124,7 +124,7 @@ fn mobile_mirror_plan(
     plan
 }
 
-fn deletion_block_reason(
+fn mobile_deletion_block_reason(
     mode: MobileMirrorMode,
     plan: &MobileMirrorPlan,
     local_count: usize,
@@ -150,7 +150,7 @@ fn mobile_preview_from_plan(
     remote_count: usize,
     plan: MobileMirrorPlan,
 ) -> MobileSyncPreview {
-    let reason = deletion_block_reason(mode, &plan, local_count, remote_count);
+    let reason = mobile_deletion_block_reason(mode, &plan, local_count, remote_count);
     MobileSyncPreview {
         mode: mode.as_str().into(),
         remote_dir,
@@ -475,18 +475,18 @@ mod mobile_sync_tests {
         }
         let plan = mobile_mirror_plan(MobileMirrorMode::Local, &BTreeMap::new(), &local, &remote);
         // 2 / 6 = 33%，允许。
-        assert!(deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
+        assert!(mobile_deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
         remote.insert("remote-3".into(), (1, 1));
         let plan = mobile_mirror_plan(MobileMirrorMode::Local, &BTreeMap::new(), &local, &remote);
         // 3 / 7 = 43%，仍允许。
-        assert!(deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
+        assert!(mobile_deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
         remote.insert("remote-4".into(), (1, 1));
         let plan = mobile_mirror_plan(MobileMirrorMode::Local, &BTreeMap::new(), &local, &remote);
         // 4 / 8 = 50%，严格按“超过 50% 才阻止”。
-        assert!(deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
+        assert!(mobile_deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_none());
         remote.insert("remote-5".into(), (1, 1));
         let plan = mobile_mirror_plan(MobileMirrorMode::Local, &BTreeMap::new(), &local, &remote);
-        assert!(deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_some());
+        assert!(mobile_deletion_block_reason(MobileMirrorMode::Local, &plan, local.len(), remote.len()).is_some());
     }
 
     #[test]
@@ -494,7 +494,7 @@ mod mobile_sync_tests {
         let local = BTreeMap::new();
         let remote = BTreeMap::from([("only.md".into(), (1, 1))]);
         let plan = mobile_mirror_plan(MobileMirrorMode::Local, &BTreeMap::new(), &local, &remote);
-        let reason = deletion_block_reason(MobileMirrorMode::Local, &plan, 0, 1).unwrap();
+        let reason = mobile_deletion_block_reason(MobileMirrorMode::Local, &plan, 0, 1).unwrap();
         assert!(reason.contains("超过"));
         assert!(reason.contains("50%"));
     }

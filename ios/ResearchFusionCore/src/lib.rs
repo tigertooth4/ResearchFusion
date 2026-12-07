@@ -163,7 +163,6 @@ pub mod search {
 
 pub mod dav {
     include!(concat!(env!("OUT_DIR"), "/shared_dav.rs"));
-    include!("mobile_dav.rs");
 }
 
 pub mod davsync {
