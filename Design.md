@@ -6,7 +6,7 @@
 
 跨平台应用，将数学工作（科研 / 教学 / 自学）中的流程自动化：文献管理、手写笔记数字化、AI 问答收集、符号计算、LaTeX 写作输出。
 
-**项目类型（同构，五目录结构通用）：**
+**项目类型（同构，六目录结构通用；`animations/` 为可选目录）：**
 - **科研课题**：文献 → 研究笔记 → 论文产出
 - **教学备课**：教材/参考资料 → 讲义与例题手稿 → 讲义/课件产出
 - **自学专题**：教材/论文 → 精读笔记与习题过程 → 总结/习题解答产出
@@ -43,7 +43,7 @@
 MyProject/                          ← git 仓库根
 ├── icon.png                        # AI 生成项目图标
 ├── project.md                      # 项目说明：YAML frontmatter（type/created/updated/tags）+ 目标与要解决的问题（AI 上下文）+ 常用参考文献声明区
-├── .gitignore                      # 排除 .research-hub/、build/、.DS_Store
+├── .gitignore                      # 排除 .researchfusion/、旧版 .research-hub/、build/、.DS_Store
 │
 ├── literature/                     # 文献：@…@ 自动拉取的目的地
 │   ├── <citekey>/                  # 一篇文献 = 一个子目录（如 smith2020hgt）
@@ -79,7 +79,7 @@ MyProject/                          ← git 仓库根
         └── main.pdf                # 成品（LaTeX 终稿或 Typst）
 ```
 
-设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.research-hub/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余 `.research-hub/` 内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。
+设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.researchfusion/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；旧项目中的 `.research-hub/` 继续兼容；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余派生目录内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。
 
 ## 3.1 文件存储细节（已定案）
 
@@ -201,8 +201,9 @@ MyProject/                          ← git 仓库根
 - [x] 外部 AI 对话：不做导入，问答全部在库内完成
 - [x] 跨内核对象交换格式：沿用 TinyTalk 方案（共享函数表 + SharedObject IR），代码可移植
 
-## 10. 构建进度
+## 10. 版本构建进度
 
+- **Notion 风格工作区 v0.11.59（已完成 2026-12-06）**：桌面端工作区重构为全高三栏（全高侧边栏、标签页/连续阅读页、AI 助理抽屉），取消圆角容器；侧栏加入查找、Recent、可展开项目树与项目菜单；页面默认连续阅读并支持源码/编辑/分页/翻牌模式；左右栏可拖拽调宽，收起态与宽度持久化。版本号统一至 0.11.59，tsc + Vite + Tauri 构建通过，Rust 279 项测试通过、1 项忽略。
 - **公式渲染 + 图片死链修复 + PaddleOCR 走 Rust + 渲染模式 @ 补全 v0.9.4（已完成 2026-11-05）**：用户实测三连修。①「公式还是图片不显示」双根因齐修：(a) MinerU 产物 md 里的图片引用是绝对路径/带前缀相对路径（指向已删除的临时 work 目录）→ engine.rs 加 `rewrite_mineru_image_refs`，统一裁成 `images/<name>`（测试锁定绝对/相对/已合规/纯文本四态）；(b) 预览从未渲染 `$…$`/`$$…$$` → 新 lib/markdownRender.ts：marked-katex-extension（nonStandard 允许 `$x$` 紧邻中文）+ 项目内图片走 `data-rh-img` 占位 → hydrateImages 异步注 data URL（FusionView 同样接入，笔记卡片按各自 rel 注水）；**往返保护**：editableHtmlToBody 回写前把 .katex 还原成 `$…$`（读 annotation TeX）、img src 还原成 data-rh-img 相对路径——base64/公式 HTML 绝不进 md 文件。②PaddleOCR「Load failed」：WebView fetch 被 CORS/混合内容拦且报错无信息 → 请求挪到 Rust 侧（reqwest blocking + rustls，新命令 `paddle_ocr`，base64 crate 编码），HTTP 状态码 + 错误体 300 字回传，120s 超时；前端 imageOcrSmart 改 invoke。③渲染模式下 @ 无响应：补全只接了 CodeMirror → 渲染面（contenteditable）新增 @ 补全弹窗（fixed 定位光标下方，filterZotItems 过滤与代码模式同源，↑↓/Enter/Tab/Esc，点选不触发 blur），选中后 DOM 原位插 `@slug（标签）` → zoteroImport 异步校正 slug（重名续号），与代码模式行为对齐。新依赖：katex、marked-katex-extension、reqwest、base64。
 - **多引擎文档解析 v0.9.5（已完成 2026-11-06）**：文献转换与手写识别引擎可三选一。①**OXR（SoMarkAI/OXR，云端）**：免费 API（免注册免 key，sandbox 2026-11-05 实测 `free-oxr.somark.cn/api/v1/parse/sync` multipart POST 返回 `data.result.outputs.markdown`；限 10MB/20 页）；Rust 侧 run_oxr_parse 走 reqwest multipart（file/api_key=dummy/output_formats=markdown，300s 超时），错误回传 HTTP 状态+错误体；detect_engine 对 OXR 短路「云端 API（免安装）」，pdf_engine_install 直接报状态无安装步骤。②**MiniCPM-OCR 1.0（OpenBMB，本地 GGUF）**：llama.cpp 跑 `MiniCPM-OCR-1_0-F16.gguf`(1.4GB)+`mmproj-model-f16-4x.gguf`，编排层 minicpmvocr SDK（独立 venv-minicpm，装 minicpm-ocr/huggingface_hub/paddlepaddle CPU）+ PP-DocLayoutV3 版面模型（CPU）；一键安装六阶段流式输出（venv→pip→git clone OpenBMB/MiniCPM-OCR→版面模型 tar 下载解压→GGUF hf-mirror 下载→llama-server 检查）。运行时 ensure_minicpm_server 自动拉起 llama-server（PATH/brew 路径探测，127.0.0.1:18499，--ctx-size 40960，日志 tools/minicpm/llama-server.log）并轮询 /health 最多 180s；minicpmvocr parse --backend llamacpp --server-url ... --set layout.device=cpu 串行队列。③前端：设置→转换 tab 两个下拉（文献转换引擎 / 手写识别引擎各 MinerU/MiniCPM-OCR/OXR，手写另加 PaddleOCR 云端）；Preferences 新增 pdfEngine，App 实时取用；OXR 选中时隐藏安装按钮并提示云端立即可用。`image_ocr` 命令新增 engine 参数（缺省 mineru），imageOcrSmart 按设置路由：minicpm/oxr→Rust 管线，paddleocr→云端，其余→mineru；笔记 frontmatter `ocr:` 按引擎记 mineru/minicpm/oxr。已知边界：MiniCPM 安装链与 llama-server 拉启未经沙箱实测（沙箱 Linux 与用户 Mac 环境不同），需用户机器验证；OXR 云端路径已沙箱实测。
 - **安装链路全镜像化 v0.9.6（已完成 2026-11-06）**：MiniCPM-OCR 安装链所有下载走国内镜像——pip 本来就走清华 TUNA；git clone OpenBMB/MiniCPM-OCR 加 ghfast.top 镜像前缀（RESEARCH_HUB_GH_MIRROR 可覆盖，置空则直连）；GGUF 权重 snapshot_download 的 HF_ENDPOINT 默认 hf-mirror.com（RESEARCH_HUB_HF_ENDPOINT 可覆盖）；PP-DocLayoutV3 tar 本就在百度云国内源。安装日志头部会打印所用镜像与覆盖方法。
@@ -244,9 +245,9 @@ MyProject/                          ← git 仓库根
 - **阶段 1 · 地基 v0.1（已完成 2026-10-31）**：Tauri 2 + React 19 + Vite 7 + TS + Tailwind 4 应用壳；三栏浮岛布局 + 底部状态条；项目创建（六目录骨架 + project.md 模板 + .gitignore）；git init / 每小时自动快照（可调间隔）/ ⌘⇧S 手动打点；设置中心（五配色方案、主题、五类 API key）；macOS 原生菜单 + ⌘O/⌘N/⌘S/⌘, 快捷键；浏览器演示模式降级。沙箱内 `npm run build` 通过、Playwright 截图验证（亮/暗双色、零控制台错误）。Rust 侧未能沙箱编译（无 cargo），按审查交付，待 Mac 首次构建验证。
 - 交付：`Research-Hub-v0.1.0.tar.gz`（源码包，用户本地 `npm install && npm run tauri dev/build`）。
 
-## 10. 构建顺序（按依赖与价值排序，已定案）
+## 11. 构建顺序（按依赖与价值排序，已定案）
 
-**阶段 1 · 地基**：Tauri 应用壳；Project 创建/打开/管理（五目录骨架自动生成）；每项目 git 集成（init、commit、历史回溯）；派生索引（SQLite FTS5，可重建）；设置中心（各 API key 配置）
+**阶段 1 · 地基**：Tauri 应用壳；Project 创建/打开/管理（六目录骨架自动生成）；每项目 git 集成（init、commit、历史回溯）；派生索引（SQLite FTS5，可重建）；设置中心（各 API key 配置）
 
 **阶段 2 · 文献闭环**（痛点二上半）：Zotero 本地 SQLite 读取；PDF → Markdown（页锚点 + 公式编号）；Zotero 标注拉取；BibTeX 提取管理；`@…@` 文献自动拉取；AI 批量转换质量核查
 
@@ -262,7 +263,7 @@ MyProject/                          ← git 仓库根
 
 **阶段 8 · 移动端**：iPhone（拍摄/扫描/查看/轻编辑/问答）；iPad（查看/轻编辑/问答/Typst 本地编译 PPT/Pencil 批注）；WebDAV 同步落地（`.git` 排除、桌面端统一 commit）
 
-## 10.1 构建计划基线（待用户确认开工）
+## 11.1 构建计划基线（待用户确认开工）
 
 - **分工**：沙箱负责全部编码/构建验证/回归测试；用户 Mac 负责 `npm install && npm run tauri dev/build` 并回传报错；每阶段交付版本化 tar.gz 源码包。
 - **里程碑**：阶段 1 地基（应用壳/六目录骨架/project.md+图标/git 快照/FTS5 索引/设置中心）→ 阶段 2 文献闭环（Zotero 读取/@…@ 拉取/MinerU basic 转 MD（MiniCPM-OCR 候选实测择优）/标注/融合视图）→ 阶段 3 手写管线（导入→增强→PaddleOCR 识别 + Jev 置信打分（实测定案，双引擎备选）→转写/翻牌/反向链接）→ 阶段 4 AI 问答（RAG/引用溯源/google 搜索/收藏反哺）→ 阶段 5 写作输出（对话组装/LaTeX 模板/Typst 预览）→ 阶段 6 CAS（TinyTalk 移植）→ 阶段 7 Agent（MCP 批处理）→ 阶段 8 移动端（WebDAV/iPhone/iPad，移动端就地 OCR）。

@@ -32,9 +32,10 @@ ${description || "（在这里叙述这个项目要解决的问题和目标…�
 export const GITIGNORE = `# ResearchFusion 派生数据与编译产物
 .researchfusion/
 .research-hub/
-! .research-hub/skills/
+!.research-hub/skills/
 **/build/
 .DS_Store
 node_modules/
+# 调试日志（AI 质检/引用增强产出）
 .log
 `;

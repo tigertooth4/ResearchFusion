@@ -2,11 +2,23 @@
 
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
-设计文档见项目库中的 `DESIGN.md`（单一事实来源）。
+- 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
+- iOS 客户端：`ios/`（SwiftUI v0.4.1，复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+
+设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.11.58（一键补全笔记中的缺失引用：批量扫描 @ 引用名并从 Zotero 拉取）
+## 当前版本：v0.11.59（Notion 风格工作区）
+
+### v0.11.59
+
+- **Notion 风格三栏工作区**：左栏全高侧边栏、中栏标签页与连续阅读页、右栏 AI 助理抽屉；取消界面中的圆角容器，改为细线分隔与平面层级。
+- **侧边栏重构**：顶部仅保留侧栏开关；依次为查找、最近活跃的 3 个项目、项目列表。项目条目悬停显示展开箭头与操作菜单，支持展开项目树、重命名、Favorite、复制路径和从列表移除；收藏页面、库内搜索与文件操作保留。
+- **页面阅读重构**：标签页下方显示项目内路径与页面操作菜单；默认进入连续阅读模式，依次呈现整宽装饰横幅、大标题、无边框 Frontmatter 属性行、分隔线与正文。源码、可编辑渲染、分页阅读和翻牌对照仍可从页面菜单切换。
+- **AI 助理抽屉**：展开时占满窗口高度，收起时显示右下角圆形助手；左右两侧分割线支持拖拽调宽与双击复位，并取消面板自身边框以避免双线。
+- **项目元数据**：`ProjectMeta` 增加 `favorite` 与 `lastOpenedAt`，用于收藏和 Recent 排序；面板宽度、收起状态继续持久化到 localStorage。
+- 验证：`npm run build`、`npm run tauri build` 通过；`cargo test` 279 项通过、1 项忽略。
 
 ### v0.11.58
 
