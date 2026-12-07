@@ -9,7 +9,18 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.11.59（Notion 风格工作区）
+## 当前版本：v0.11.60（WebDAV 三向同步与 OCR / LLM 设置同步）
+
+### v0.11.60
+
+- **WebDAV 同步中心**：状态栏同步按钮现在先打开同步中心，每次同步可选择三种方向：
+  - **双向合并**：保留两端新增与修改，不传播删除；冲突保留本地 `.conflict` 副本并以远端为准。
+  - **以本地为准**：上传本地新增/修改，删除远端多余文件；执行前显示变更预览，删除超过远端文件总数 50% 时自动阻止。
+  - **以远端为准**：拉取远端新增/修改，覆盖本地同名文件；本地多余文件移入 `.researchfusion/trash/`，同样受 50% 删除保护。
+- **OCR / LLM 设置同步**：同步中心新增“推送到远端 / 从远端拉取设置”，复用 `ResearchFusion/.settings/app-settings.json`，与 iOS 设置格式兼容。包含 OCR 引擎、PaddleOCR / SoMark 凭据、LLM 与 Embedding 模型、Google 搜索及 Zotero Web 配置；WebDAV 地址、账号和密码永不进入远端设置文件。拉取后立即应用并持久化。
+- **WebDAV 配置解耦**：项目同步与应用设置同步不再依赖 Zotero API Key，只需 WebDAV 地址、账号和密码。
+- 实现：Rust 新增 `dav_sync_direction_preview`、`dav_sync_direction`、`dav_settings_upload`、`dav_settings_download`；方向镜像从 iOS 实现移植，设置文件由 Rust 按固定结构重建并过滤未知字段。
+- 验证：`cargo test` 283 项通过、1 项忽略；`npm run build` 通过。
 
 ### v0.11.59
 

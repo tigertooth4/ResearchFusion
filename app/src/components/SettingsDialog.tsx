@@ -771,7 +771,9 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                   ))}
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-                  WebDAV 用于项目目录双向同步（远端地址自动加 <code>ResearchFusion/&lt;项目名&gt;/</code> 前缀）与 Zotero 全文 zip 拉取。
+                  WebDAV 用于项目目录同步（双向合并 / 以本地为准 / 以远端为准）与 OCR / LLM 设置同步；
+                  点击右下角 WebDAV 图标打开同步中心。远端项目目录自动使用{" "}
+                  <code>ResearchFusion/&lt;项目名&gt;/</code> 前缀。
                 </p>
               </section>
             </>

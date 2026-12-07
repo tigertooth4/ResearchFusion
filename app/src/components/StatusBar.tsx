@@ -8,13 +8,11 @@ import type { GitStatus, ProjectMeta } from "../lib/types";
 export default function StatusBar({
   project,
   onOpenSettings,
-  davSyncing,
-  onDavSync,
+  onOpenSync,
 }: {
   project: ProjectMeta | null;
   onOpenSettings: () => void;
-  davSyncing: boolean;
-  onDavSync: () => void;
+  onOpenSync: () => void;
 }) {
   const [git, setGit] = useState<GitStatus | null>(null);
   // 版本号构建时注入（vite define ← package.json），随每次发版自动更新
@@ -68,14 +66,14 @@ export default function StatusBar({
           />
           {isTauri ? "本地库" : "演示"}
         </span>
-        {/* WebDAV 双向同步（v0.11.31 自编辑器工具条迁入；旋转双箭头，同步中旋转） */}
+        {/* WebDAV 同步中心：项目三向同步 + OCR / LLM 设置同步 */}
         {isTauri && (
           <button
             className="btn-ghost flex h-6 w-6 items-center justify-center"
-            style={{ color: davSyncing ? "var(--accent)" : "var(--ink-secondary)" }}
-            title="项目目录 ↔ WebDAV 增量双向同步：md/PDF/bib 同步到远端（如坚果云），换设备拉回来；.researchfusion 派生索引不同步；删除不传播；冲突自动留 .conflict 副本"
-            onClick={onDavSync}
-            aria-label="与 WebDAV 同步"
+            style={{ color: "var(--ink-secondary)" }}
+            title="WebDAV 同步：选择双向合并、以本地为准或以远端为准；同步 OCR / LLM 设置"
+            onClick={onOpenSync}
+            aria-label="打开 WebDAV 同步"
           >
             <svg
               viewBox="0 0 16 16"
@@ -86,8 +84,6 @@ export default function StatusBar({
               strokeWidth="1.3"
               strokeLinecap="round"
               strokeLinejoin="round"
-              className={davSyncing ? "animate-spin" : undefined}
-              style={davSyncing ? { animationDirection: "reverse" } : undefined}
               aria-hidden
             >
               <path d="M13.2 6.3A5.4 5.4 0 0 0 4 4.7" />

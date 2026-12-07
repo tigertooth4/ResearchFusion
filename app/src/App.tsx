@@ -4,6 +4,7 @@ import CmdPalette from "./components/CmdPalette";
 import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import StatusBar from "./components/StatusBar";
+import SyncDialog from "./components/SyncDialog";
 
 import SettingsDialog from "./components/SettingsDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
@@ -12,14 +13,12 @@ import GitDialog from "./components/GitDialog";
 import Welcome from "./components/Welcome";
 import {
   buildOcrNoteText,
-  davSync,
   debugLogAppend,
   envRefine,
   gitInit,
   gitSnapshot,
   isTauri,
   loadLlmConfig,
-  loadZotWebConfig,
   llmProofread,
   noteScanFinish,
   noteStructure,
@@ -85,38 +84,7 @@ export default function App() {
   const [chatCollapsed, setChatCollapsed] = useState(() => localStorage.getItem(CHAT_COLLAPSE_KEY) !== "0");
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // v0.11.31：WebDAV 同步上移到状态栏右下角（原在编辑器工具条），处理函数随之提升到 App：
-  // 拉回的 md 经「树刷新 + 重开当前标签」刷新编辑器（EditorPane 按 openFileReq 变化重载）
-  const [davSyncing, setDavSyncing] = useState(false);
-  const runDavSync = async () => {
-    if (davSyncing || !active) return;
-    setDavSyncing(true);
-    try {
-      const cfg = loadZotWebConfig();
-      if (!cfg) throw new Error("未配置 WebDAV（设置 → Zotero / WebDAV：地址/账号/第三方应用密码）");
-      const report = await davSync(cfg, active.root);
-      const parts: string[] = [];
-      if (report.pushed.length) parts.push(`↑ 上传 ${report.pushed.length}：${report.pushed.slice(0, 5).join("、")}${report.pushed.length > 5 ? "…" : ""}`);
-      if (report.pulled.length) parts.push(`↓ 拉取 ${report.pulled.length}：${report.pulled.slice(0, 5).join("、")}${report.pulled.length > 5 ? "…" : ""}`);
-      if (report.conflicts.length) parts.push(`⚠ 冲突 ${report.conflicts.length}（本地已存 .conflict 副本，按远端为准）：${report.conflicts.slice(0, 3).join("、")}`);
-      if (report.skippedDeletes.length) parts.push(`🗑 删除未同步 ${report.skippedDeletes.length} 项（v1 删除不传播）`);
-      if (report.dirsCreated?.length) parts.push(`📁 新建目录 ${report.dirsCreated.length}：${report.dirsCreated.slice(0, 5).join("、")}${report.dirsCreated.length > 5 ? "…" : ""}`);
-      if (report.unchanged) parts.push(`未变化 ${report.unchanged} 项`);
-      setInfo(`${parts.length ? parts.join("；") : "同步完成：无变化"}（详细日志：项目根 .webdav.log，Finder 按 ⌘⇧. 显示隐藏文件）`);
-      if (report.pulled.length) {
-        bumpTree();
-        // 正在编辑被拉取的文件 → 重开标签刷新内容
-        if (activeFile && report.pulled.some((r) => r === activeFile)) {
-          setOpenFileReq({ rel: activeFile, n: Date.now() });
-        }
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg) setError(`WebDAV 同步失败：${msg}\n（详细日志：项目根 .webdav.log，Finder 按 ⌘⇧. 显示隐藏文件）`);
-    } finally {
-      setDavSyncing(false);
-    }
-  };
+  const [syncOpen, setSyncOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -648,6 +616,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
+        { id: "webdav", label: "WebDAV 同步…", run: () => setSyncOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
       ].filter((c): c is NonNullable<typeof c> => c !== null),
     [activeRoot, openProject],
@@ -700,6 +669,21 @@ export default function App() {
           onSaved={setInfo}
           onTreeChange={bumpTree}
           onClose={() => setZoteroOpen(false)}
+        />
+      )}
+
+      {syncOpen && (
+        <SyncDialog
+          project={active}
+          prefs={prefs}
+          onClose={() => setSyncOpen(false)}
+          onProjectApplied={(pulled) => {
+            bumpTree();
+            if (activeFile && pulled.includes(activeFile)) {
+              setOpenFileReq({ rel: activeFile, n: Date.now() });
+            }
+          }}
+          onSettingsPulled={savePrefs}
         />
       )}
 
@@ -818,8 +802,7 @@ export default function App() {
           <StatusBar
             project={active}
             onOpenSettings={() => setSettingsOpen(true)}
-            davSyncing={davSyncing}
-            onDavSync={() => void runDavSync()}
+            onOpenSync={() => setSyncOpen(true)}
           />
         </div>
 

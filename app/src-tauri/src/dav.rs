@@ -160,6 +160,19 @@ impl DavClient {
         self.mkcol_created(path).map(|_| ())
     }
 
+    /// DELETE；404 视为已不存在。
+    pub fn delete(&self, path: &str) -> Result<(), String> {
+        let resp = self.send(self.client.delete(self.url(path)))?;
+        let status = resp.status();
+        self.log_line(format!("DELETE {path} → {status}"));
+        if status.is_success() || status.as_u16() == 404 {
+            Ok(())
+        } else {
+            let tail = resp.text().unwrap_or_default().chars().take(200).collect::<String>();
+            Err(format!("WebDAV DELETE {path} HTTP {status}：{tail}"))
+        }
+    }
+
     /// v0.10.75：返回 true = 本次真正新建（201），false = 已存在（405）
     pub fn mkcol_created(&self, path: &str) -> Result<bool, String> {
         let path = Self::dir_path(path);

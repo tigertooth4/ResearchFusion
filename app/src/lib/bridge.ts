@@ -815,6 +815,27 @@ export async function zoteroWebImport(cfg: ZotWebConfig, root: string, key: stri
   return invoke<ImportResult>("zotero_web_import", { root, key, ...zotwebArgs(cfg) });
 }
 
+export interface DavConfig {
+  webdavUrl: string;
+  webdavUser: string;
+  webdavPass: string;
+}
+
+/** WebDAV 配置独立于 Zotero Web API：只填 WebDAV 三项也可同步。 */
+export function loadDavConfig(): DavConfig | null {
+  const k = loadSettings().apiKeys;
+  const cfg = {
+    webdavUrl: k.webdavUrl.trim(),
+    webdavUser: k.webdavUser.trim(),
+    webdavPass: k.webdavPass.trim(),
+  };
+  return cfg.webdavUrl && cfg.webdavUser && cfg.webdavPass ? cfg : null;
+}
+
+function davArgs(cfg: DavConfig) {
+  return { webdavUrl: cfg.webdavUrl, webdavUser: cfg.webdavUser, webdavPass: cfg.webdavPass };
+}
+
 export interface DavSyncReport {
   pushed: string[];
   pulled: string[];
@@ -826,24 +847,83 @@ export interface DavSyncReport {
 }
 
 /** 项目目录 ↔ WebDAV 增量双向同步（md/PDF/bib；.researchfusion 派生数据不同步；删除不传播） */
-export async function davSync(cfg: ZotWebConfig, root: string): Promise<DavSyncReport> {
+export async function davSync(cfg: DavConfig, root: string): Promise<DavSyncReport> {
   if (!isTauri) throw new Error("浏览器演示模式不支持同步");
-  return invoke<DavSyncReport>("dav_sync", {
-    root,
-    webdavUrl: cfg.webdavUrl,
-    webdavUser: cfg.webdavUser,
-    webdavPass: cfg.webdavPass,
+  return invoke<DavSyncReport>("dav_sync", { root, ...davArgs(cfg) });
+}
+
+export type DavDirectionMode = "local" | "remote";
+
+export interface DavDirectionPreview {
+  mode: DavDirectionMode;
+  remoteDir: string;
+  localFiles: number;
+  remoteFiles: number;
+  uploads: string[];
+  downloads: string[];
+  deleteRemote: string[];
+  moveToTrash: string[];
+  unchanged: number;
+  blocked: boolean;
+  blockReason: string | null;
+}
+
+export interface DavDirectionReport {
+  mode: DavDirectionMode;
+  pushed: string[];
+  pulled: string[];
+  deletedRemote: string[];
+  movedToTrash: string[];
+  unchanged: number;
+  dirsCreated: string[];
+}
+
+export async function davSyncDirectionPreview(
+  cfg: DavConfig,
+  root: string,
+  mode: DavDirectionMode,
+): Promise<DavDirectionPreview> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持同步");
+  return invoke<DavDirectionPreview>("dav_sync_direction_preview", { root, mode, ...davArgs(cfg) });
+}
+
+export async function davSyncDirection(
+  cfg: DavConfig,
+  root: string,
+  mode: DavDirectionMode,
+): Promise<DavDirectionReport> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持同步");
+  return invoke<DavDirectionReport>("dav_sync_direction", { root, mode, ...davArgs(cfg) });
+}
+
+export interface DavSettingsReceipt {
+  path: string;
+  bytes: number;
+}
+
+export interface DavSettingsEnvelope {
+  path: string;
+  settings: Record<string, unknown>;
+}
+
+/** 上传 OCR / LLM 等应用设置（WebDAV 凭据由 Rust 固定结构剔除，不进入远端文件）。 */
+export async function davSettingsUpload(cfg: DavConfig, settings: unknown): Promise<DavSettingsReceipt> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持设置同步");
+  return invoke<DavSettingsReceipt>("dav_settings_upload", {
+    settingsJson: JSON.stringify(settings),
+    ...davArgs(cfg),
   });
 }
 
+export async function davSettingsDownload(cfg: DavConfig): Promise<DavSettingsEnvelope> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持设置同步");
+  return invoke<DavSettingsEnvelope>("dav_settings_download", davArgs(cfg));
+}
+
 /** WebDAV 连通性测试：列根目录前 50 项 */
-export async function davTest(cfg: ZotWebConfig): Promise<string[]> {
+export async function davTest(cfg: DavConfig): Promise<string[]> {
   if (!isTauri) throw new Error("浏览器演示模式不支持连接测试");
-  return invoke<string[]>("dav_test", {
-    webdavUrl: cfg.webdavUrl,
-    webdavUser: cfg.webdavUser,
-    webdavPass: cfg.webdavPass,
-  });
+  return invoke<string[]>("dav_test", davArgs(cfg));
 }
 
 /** AI 语义环境识别：确定性切割 → LLM 批改（JSON 操作脚本）→ 三重校验回退（写盘） */
