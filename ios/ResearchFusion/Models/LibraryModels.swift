@@ -1,0 +1,133 @@
+import Foundation
+
+// 与桌面版 src/lib/types.ts 保持同一组项目类型和六目录约定。
+enum ProjectType: String, Codable, CaseIterable, Identifiable {
+    case research = "科研课题"
+    case teaching = "教学备课"
+    case selfStudy = "自学专题"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .research: "atom"
+        case .teaching: "person.text.rectangle"
+        case .selfStudy: "book.closed"
+        }
+    }
+}
+
+struct ResearchProject: Identifiable, Codable, Hashable {
+    var id: UUID
+    var name: String
+    var type: ProjectType
+    /// 相对于应用 Projects 目录的路径，不持久化会变化的沙箱绝对路径。
+    var relativePath: String
+    var isFavorite: Bool
+    var lastOpenedAt: Date
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        type: ProjectType,
+        relativePath: String,
+        isFavorite: Bool = false,
+        lastOpenedAt: Date = .now,
+        createdAt: Date = .now
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.relativePath = relativePath
+        self.isFavorite = isFavorite
+        self.lastOpenedAt = lastOpenedAt
+        self.createdAt = createdAt
+    }
+}
+
+struct FileNode: Identifiable, Hashable {
+    let relativePath: String
+    let name: String
+    let isDirectory: Bool
+    var children: [FileNode]?
+
+    var id: String { relativePath }
+
+    var symbol: String {
+        if isDirectory { return "folder" }
+        switch name.pathExtension.lowercased() {
+        case "pdf": return "doc.richtext"
+        case "md", "txt": return "text.alignleft"
+        case "bib": return "quote.opening"
+        case "tex": return "function"
+        case "png", "jpg", "jpeg", "heic", "gif", "webp": return "photo"
+        case "json": return "curlybraces"
+        default: return "doc"
+        }
+    }
+}
+
+/// 最近打开的项目页面记录，存 UserDefaults；relativePath 为项目内相对路径。
+struct RecentPage: Codable, Identifiable, Hashable {
+    var projectID: UUID
+    var projectName: String
+    var relativePath: String
+    var title: String
+    var openedAt: Date
+
+    var id: String { "\(projectID.uuidString)::\(relativePath)" }
+}
+
+struct SearchHit: Codable, Hashable {
+    let rel: String
+    let snippet: String
+}
+
+struct ProjectSearchHit: Identifiable, Hashable {
+    let project: ResearchProject
+    let hit: SearchHit
+
+    var id: String { "\(project.id.uuidString)::\(hit.rel)" }
+}
+
+struct RustSearchResponse: Decodable {
+    let hits: [SearchHit]?
+    let error: String?
+}
+
+struct RustIndexResponse: Decodable {
+    let files: Int?
+    let docs: Int?
+    let error: String?
+}
+
+enum LibraryError: LocalizedError {
+    case invalidName
+    case duplicateProject
+    case projectMissing
+    case unsafePath
+    case unsupportedFile
+    case searchFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidName: "请输入有效名称，且不要包含 /、\\ 或冒号。"
+        case .duplicateProject: "同名项目已经存在，请换一个名称。"
+        case .projectMissing: "项目不存在或已被移走。"
+        case .unsafePath: "路径越出项目目录，已拒绝。"
+        case .unsupportedFile: "暂不支持直接阅读这个文件，可通过系统分享面板打开。"
+        case .searchFailed(let message): message
+        }
+    }
+}
+
+extension String {
+    var pathExtension: String {
+        (self as NSString).pathExtension
+    }
+
+    var deletingPathExtension: String {
+        (self as NSString).deletingPathExtension
+    }
+}

@@ -1,0 +1,153 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		AA11CE55E7C0DE0000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Resources/Assets.xcassets"; sourceTree = "<group>"; };
+		AA11CE55E7C0DE0000000002 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA11CE55E7C0DE0000000001 /* Assets.xcassets */; };
+		D9C20CB68B05CF90056E0AF3 /* LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/LibraryModels.swift"; sourceTree = "<group>"; };
+		EFEA627A31B46478644B63C4 /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C20CB68B05CF90056E0AF3 /* LibraryModels.swift */; };
+		DD2F0B8DC202D18E24543364 /* ResearchFusionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ResearchFusionApp.swift"; sourceTree = "<group>"; };
+		B53D54AC9B3CE66ED586B649 /* ResearchFusionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2F0B8DC202D18E24543364 /* ResearchFusionApp.swift */; };
+		BCFCD8E9EA23302BE84AB65D /* Contents.json */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/Assets.xcassets/AccentColor.colorset/Contents.json"; sourceTree = "<group>"; };
+		89BC67FD6AD129C6379DF554 /* AppIcon.png */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"; sourceTree = "<group>"; };
+		B8D341DDE0C73A08A5D88611 /* Contents.json */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/Assets.xcassets/AppIcon.appiconset/Contents.json"; sourceTree = "<group>"; };
+		A7C33563A9846D27FF6E1527 /* Contents.json */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/Assets.xcassets/Contents.json"; sourceTree = "<group>"; };
+		1BA439AD18C890F697F736C5 /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/LibraryStore.swift"; sourceTree = "<group>"; };
+		DC673C98D976A1BAA2B6230C /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BA439AD18C890F697F736C5 /* LibraryStore.swift */; };
+		EFD776ED768E63535EFB078F /* ProjectRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/ProjectRepository.swift"; sourceTree = "<group>"; };
+		3CAB418814A0B7AB620C37C2 /* ProjectRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFD776ED768E63535EFB078F /* ProjectRepository.swift */; };
+		107027595D4B3E4D66873428 /* SearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/SearchService.swift"; sourceTree = "<group>"; };
+		5811B82554EAB7AD2F4D5639 /* SearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 107027595D4B3E4D66873428 /* SearchService.swift */; };
+		E83BB46D40B5E592DF341411 /* DocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/DocumentView.swift"; sourceTree = "<group>"; };
+		1A9A9CD5600FD7B8CC01C649 /* DocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83BB46D40B5E592DF341411 /* DocumentView.swift */; };
+		7C6D1AC2E6EE5B6B4A961364 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/HomeView.swift"; sourceTree = "<group>"; };
+		AF20D9ECB197068E72C3D485 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C6D1AC2E6EE5B6B4A961364 /* HomeView.swift */; };
+		8F1A2D590F933EF2CA5F817B /* LibrarySheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/LibrarySheets.swift"; sourceTree = "<group>"; };
+		1367B49A828FDB32D2E32B02 /* LibrarySheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1A2D590F933EF2CA5F817B /* LibrarySheets.swift */; };
+		34D046368B7AB6B4BA23A0AA /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/ProjectDetailView.swift"; sourceTree = "<group>"; };
+		1005ED481B650994AFD22821 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34D046368B7AB6B4BA23A0AA /* ProjectDetailView.swift */; };
+		AA2200000000000000000001 /* ServiceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/ServiceModels.swift"; sourceTree = "<group>"; };
+		AA2200000000000000000002 /* ServiceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000001 /* ServiceModels.swift */; };
+		AA2200000000000000000003 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/KeychainStore.swift"; sourceTree = "<group>"; };
+		AA2200000000000000000004 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000003 /* KeychainStore.swift */; };
+		AA2200000000000000000005 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/AppSettings.swift"; sourceTree = "<group>"; };
+		AA2200000000000000000006 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000005 /* AppSettings.swift */; };
+		AA2200000000000000000007 /* CoreService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/CoreService.swift"; sourceTree = "<group>"; };
+		AA2200000000000000000008 /* CoreService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000007 /* CoreService.swift */; };
+		AA2200000000000000000009 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/AgentChatView.swift"; sourceTree = "<group>"; };
+		AA220000000000000000000A /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000009 /* AgentChatView.swift */; };
+		AA220000000000000000000B /* ZoteroLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/ZoteroLibraryView.swift"; sourceTree = "<group>"; };
+		AA220000000000000000000C /* ZoteroLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220000000000000000000B /* ZoteroLibraryView.swift */; };
+		AA220000000000000000000D /* MarkdownReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/MarkdownReaderView.swift"; sourceTree = "<group>"; };
+		AA220000000000000000000E /* MarkdownReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220000000000000000000D /* MarkdownReaderView.swift */; };
+		AA2200000000000000000011 /* QuickTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/QuickTools.swift"; sourceTree = "<group>"; };
+		AA2200000000000000000012 /* QuickTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000011 /* QuickTools.swift */; };
+		AA220000000000000000000F /* Reader */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "Resources/Reader"; sourceTree = "<group>"; };
+		AA2200000000000000000010 /* Reader in Resources */ = {isa = PBXBuildFile; fileRef = AA220000000000000000000F /* Reader */; };
+		0F89B18E63F571D12B4305A6 /* ResearchFusionCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "ResearchFusionCore/build/ResearchFusionCore.xcframework"; sourceTree = "<group>"; };
+		2F13ED14767D7E34377FBC0E /* ResearchFusionCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F89B18E63F571D12B4305A6 /* ResearchFusionCore.xcframework */; };
+		74C91CE4343A173245E89BB1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EFEA627A31B46478644B63C4 /* LibraryModels.swift in Sources */,
+				B53D54AC9B3CE66ED586B649 /* ResearchFusionApp.swift in Sources */,
+				DC673C98D976A1BAA2B6230C /* LibraryStore.swift in Sources */,
+				3CAB418814A0B7AB620C37C2 /* ProjectRepository.swift in Sources */,
+				5811B82554EAB7AD2F4D5639 /* SearchService.swift in Sources */,
+				1A9A9CD5600FD7B8CC01C649 /* DocumentView.swift in Sources */,
+				AF20D9ECB197068E72C3D485 /* HomeView.swift in Sources */,
+				1367B49A828FDB32D2E32B02 /* LibrarySheets.swift in Sources */,
+				1005ED481B650994AFD22821 /* ProjectDetailView.swift in Sources */,
+				AA2200000000000000000002 /* ServiceModels.swift in Sources */,
+				AA2200000000000000000004 /* KeychainStore.swift in Sources */,
+				AA2200000000000000000006 /* AppSettings.swift in Sources */,
+				AA2200000000000000000008 /* CoreService.swift in Sources */,
+				AA220000000000000000000A /* AgentChatView.swift in Sources */,
+				AA220000000000000000000C /* ZoteroLibraryView.swift in Sources */,
+				AA220000000000000000000E /* MarkdownReaderView.swift in Sources */,
+				AA2200000000000000000012 /* QuickTools.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		96E3E4E71573F1C5B57815F9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2F13ED14767D7E34377FBC0E /* ResearchFusionCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		50F6A865850D4C9D18E1F14C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA11CE55E7C0DE0000000002 /* Assets.xcassets in Resources */,
+				AA2200000000000000000010 /* Reader in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AC8E74D2EFD27F0D8B8416 = {isa = PBXGroup; children = (
+			73FBECB1C635FC2F1947DFC4 /* ResearchFusion */,
+			0F89B18E63F571D12B4305A6 /* ResearchFusionCore.xcframework */,
+			7378E47FCEE15202E8FAA6D8 /* Products */,
+		); sourceTree = "<group>"; };
+		73FBECB1C635FC2F1947DFC4 /* ResearchFusion */ = {isa = PBXGroup; children = (
+			AA11CE55E7C0DE0000000001 /* Assets.xcassets */,
+			D9C20CB68B05CF90056E0AF3 /* Models/LibraryModels.swift */,
+			DD2F0B8DC202D18E24543364 /* ResearchFusionApp.swift */,
+			BCFCD8E9EA23302BE84AB65D /* Resources/Assets.xcassets/AccentColor.colorset/Contents.json */,
+			89BC67FD6AD129C6379DF554 /* Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png */,
+			B8D341DDE0C73A08A5D88611 /* Resources/Assets.xcassets/AppIcon.appiconset/Contents.json */,
+			A7C33563A9846D27FF6E1527 /* Resources/Assets.xcassets/Contents.json */,
+			1BA439AD18C890F697F736C5 /* Services/LibraryStore.swift */,
+			EFD776ED768E63535EFB078F /* Services/ProjectRepository.swift */,
+			107027595D4B3E4D66873428 /* Services/SearchService.swift */,
+			E83BB46D40B5E592DF341411 /* Views/DocumentView.swift */,
+			7C6D1AC2E6EE5B6B4A961364 /* Views/HomeView.swift */,
+			8F1A2D590F933EF2CA5F817B /* Views/LibrarySheets.swift */,
+			34D046368B7AB6B4BA23A0AA /* Views/ProjectDetailView.swift */,
+			AA2200000000000000000001 /* Models/ServiceModels.swift */,
+			AA2200000000000000000003 /* Services/KeychainStore.swift */,
+			AA2200000000000000000005 /* Services/AppSettings.swift */,
+			AA2200000000000000000007 /* Services/CoreService.swift */,
+			AA2200000000000000000009 /* Views/AgentChatView.swift */,
+			AA220000000000000000000B /* Views/ZoteroLibraryView.swift */,
+			AA220000000000000000000D /* Views/MarkdownReaderView.swift */,
+			AA2200000000000000000011 /* Views/QuickTools.swift */,
+			AA220000000000000000000F /* Resources/Reader */,
+		); name = ResearchFusion; path = ResearchFusion; sourceTree = "<group>"; };
+		7378E47FCEE15202E8FAA6D8 /* Products */ = {isa = PBXGroup; children = (9DFC11C7050BF563C5A97CD9 /* ResearchFusion.app */,); name = Products; sourceTree = "<group>"; };
+		9DFC11C7050BF563C5A97CD9 /* ResearchFusion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ResearchFusion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7B3253D1A6039B9B2A8FB47B /* ResearchFusion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 726D00908AEA403BFC662A32;
+			buildPhases = (
+				74C91CE4343A173245E89BB1 /* Sources */,
+				96E3E4E71573F1C5B57815F9 /* Frameworks */,
+				50F6A865850D4C9D18E1F14C /* Resources */,
+			);
+			buildRules = (); dependencies = ();
+			name = ResearchFusion; productName = ResearchFusion;
+			productReference = 9DFC11C7050BF563C5A97CD9 /* ResearchFusion.app */; productType = "com.apple.product-type.application";
+		};
+		7CB4EE3E5F195B18E64B9EB7 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {
+				7B3253D1A6039B9B2A8FB47B = { CreatedOnToolsVersion = 16.0; };
+			}; };
+			buildConfigurationList = 304B36E0C86E03C4F476C426; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, zh-Hans,);
+			mainGroup = 00AC8E74D2EFD27F0D8B8416; productRefGroup = 7378E47FCEE15202E8FAA6D8 /* Products */; projectDirPath = ""; projectRoot = "";
+			targets = (7B3253D1A6039B9B2A8FB47B /* ResearchFusion */,);
+		};
+		B798A5C2BC85914A8106ED1A /* Debug */ = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ANALYZER_NONNULL = YES; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; CLANG_WARN_DOCUMENTATION_COMMENTS = YES; COPY_PHASE_STRIP = NO; ENABLE_STRICT_OBJC_MSGSEND = YES; ENABLE_TESTABILITY = YES; GCC_NO_COMMON_BLOCKS = YES; GCC_WARN_UNDECLARED_SELECTOR = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE; ONLY_ACTIVE_ARCH = YES; SDKROOT = iphoneos; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+		ECBA0158960614642C3279CB /* Release */ = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; COPY_PHASE_STRIP = NO; ENABLE_NS_ASSERTIONS = NO; ENABLE_STRICT_OBJC_MSGSEND = YES; GCC_NO_COMMON_BLOCKS = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; VALIDATE_PRODUCT = YES; }; name = Release; };
+		78EBC0B6EF2CC90D228A460D /* Debug */ = {isa = XCBuildConfiguration; buildSettings = { ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; ENABLE_USER_SCRIPT_SANDBOXING = YES; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "扫描文档需要使用相机"; INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记需要使用麦克风"; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIFileSharingEnabled = YES; INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; MARKETING_VERSION = 0.4.1; PRODUCT_BUNDLE_IDENTIFIER = com.researchfusion.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		922ED45620329F506C98FD8B /* Release */ = {isa = XCBuildConfiguration; buildSettings = { ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; ENABLE_USER_SCRIPT_SANDBOXING = YES; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "扫描文档需要使用相机"; INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记需要使用麦克风"; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIFileSharingEnabled = YES; INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; MARKETING_VERSION = 0.4.1; PRODUCT_BUNDLE_IDENTIFIER = com.researchfusion.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		304B36E0C86E03C4F476C426 = {isa = XCConfigurationList; buildConfigurations = (B798A5C2BC85914A8106ED1A /* Debug */, ECBA0158960614642C3279CB /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		726D00908AEA403BFC662A32 = {isa = XCConfigurationList; buildConfigurations = (78EBC0B6EF2CC90D228A460D /* Debug */, 922ED45620329F506C98FD8B /* Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = 7CB4EE3E5F195B18E64B9EB7 /* Project object */;
+}

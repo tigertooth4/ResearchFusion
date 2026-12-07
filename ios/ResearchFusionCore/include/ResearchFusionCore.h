@@ -1,0 +1,33 @@
+#ifndef RESEARCH_FUSION_CORE_H
+#define RESEARCH_FUSION_CORE_H
+
+#include <stdint.h>
+
+/// 所有返回字符串均为 UTF-8 JSON；调用方负责用 rf_free_string 释放。
+/// 任一接口失败时返回 {"error":"…"}，不会把密码或 API Key 写入返回值。
+char *rf_search_json(const char *root, const char *query, uint32_t limit);
+char *rf_rebuild_index_json(const char *root);
+
+/// config_json: {"url":"…","user":"…","pass":"…"}
+char *rf_webdav_test_json(const char *config_json);
+char *rf_webdav_sync_json(const char *root, const char *config_json);
+/// mode: mirrorLocal / mirrorRemote。镜像执行前必须预览；核心在执行时仍会重新检查 50% 删除保护。
+char *rf_webdav_mirror_preview_json(const char *root, const char *config_json, const char *mode);
+char *rf_webdav_mirror_execute_json(const char *root, const char *config_json, const char *mode);
+/// 应用设置独立同步；settings_json 不含 WebDAV url/user/pass。
+char *rf_settings_upload_json(const char *config_json, const char *settings_json);
+char *rf_settings_download_json(const char *config_json);
+
+/// config_json: {"apiKey":"…","userId":"…","webdavUrl":"…","webdavUser":"…","webdavPass":"…"}
+char *rf_zotero_list_json(const char *config_json);
+char *rf_zotero_import_json(const char *root, const char *config_json, const char *key);
+
+/// config_json: {"oxrUrl":"https://somark.cn","oxrKey":"…"}；仅开放 SoMark OXR。
+char *rf_pdf_convert_json(const char *root, const char *rel, const char *config_json);
+
+/// request_json 使用 camelCase，含 baseUrl/apiKey/model/state/message/approvals/mode 等字段。
+char *rf_agent_chat_json(const char *root, const char *request_json);
+
+void rf_free_string(char *value);
+
+#endif

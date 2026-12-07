@@ -1,0 +1,265 @@
+import Foundation
+
+struct WebDAVConfiguration: Codable, Sendable {
+    var url: String
+    var user: String
+    var pass: String
+}
+
+struct ZoteroConfiguration: Codable, Sendable {
+    var apiKey: String
+    var userId: String
+    var webdavUrl: String
+    var webdavUser: String
+    var webdavPass: String
+}
+
+struct OXRConfiguration: Codable, Sendable {
+    var oxrUrl: String
+    var oxrKey: String
+}
+
+struct WebDAVEntry: Decodable, Identifiable, Hashable {
+    let href: String
+    let isDir: Bool
+    let size: UInt64
+    let mtimeMs: Int64
+    var id: String { href }
+}
+
+struct WebDAVTestResponse: Decodable {
+    let entries: [WebDAVEntry]?
+    let error: String?
+}
+
+struct WebDAVSyncReport: Decodable {
+    let pushed: [String]
+    let pulled: [String]
+    let conflicts: [String]
+    let skippedDeletes: [String]
+    let unchanged: Int
+    let dirsCreated: [String]
+    let error: String?
+
+    var summary: String {
+        "上传 \(pushed.count) · 拉取 \(pulled.count) · 冲突 \(conflicts.count) · 未变 \(unchanged) · 新建目录 \(dirsCreated.count)"
+    }
+}
+
+enum WebDAVMirrorMode: String, Codable, Sendable, Identifiable {
+    case mirrorLocal
+    case mirrorRemote
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .mirrorLocal: "以本地为准"
+        case .mirrorRemote: "以远端为准"
+        }
+    }
+    var actionTitle: String {
+        switch self {
+        case .mirrorLocal: "确认覆盖远端"
+        case .mirrorRemote: "确认覆盖本地"
+        }
+    }
+}
+
+struct WebDAVSyncPreview: Decodable, Identifiable {
+    let mode: WebDAVMirrorMode
+    let remoteDir: String
+    let localFiles: Int
+    let remoteFiles: Int
+    let uploads: [String]
+    let downloads: [String]
+    let deleteRemote: [String]
+    let moveToTrash: [String]
+    let unchanged: Int
+    let blocked: Bool
+    let blockReason: String?
+    let error: String?
+
+    var id: String { mode.rawValue }
+    var deletionCount: Int {
+        mode == .mirrorLocal ? deleteRemote.count : moveToTrash.count
+    }
+    var changeCount: Int {
+        uploads.count + downloads.count + deletionCount
+    }
+}
+
+struct WebDAVMirrorReport: Decodable {
+    let mode: WebDAVMirrorMode
+    let pushed: [String]
+    let pulled: [String]
+    let deletedRemote: [String]
+    let movedToTrash: [String]
+    let unchanged: Int
+    let dirsCreated: [String]
+    let error: String?
+
+    var summary: String {
+        "上传 \(pushed.count) · 拉取 \(pulled.count) · 删除远端 \(deletedRemote.count) · 移入回收站 \(movedToTrash.count) · 未变 \(unchanged)"
+    }
+}
+
+/// 可跨设备迁移的应用设置；故意不包含 WebDAV 地址、账号或密码。
+struct SyncableSettings: Codable, Sendable {
+    let schemaVersion: Int
+    let appearance: String
+    let oxrUrl: String
+    let oxrApiKey: String
+    let zoteroUserId: String
+    let zoteroApiKey: String
+    let llmBaseUrl: String
+    let llmModel: String
+    let llmApiKey: String
+    let cseCx: String
+    let cseApiKey: String
+}
+
+struct SettingsUploadReceipt: Decodable {
+    let path: String
+    let bytes: Int
+    let error: String?
+}
+
+struct SettingsDownloadResponse: Decodable {
+    let path: String
+    let settings: SyncableSettings
+    let error: String?
+}
+
+struct ZoteroItem: Decodable, Identifiable, Hashable {
+    let key: String
+    let title: String
+    let year: String
+    let creators: String
+    let itemType: String
+    let pdfKey: String?
+    let pdfName: String?
+    var id: String { key }
+}
+
+struct ZoteroListResponse: Decodable {
+    let items: [ZoteroItem]?
+    let error: String?
+}
+
+struct ZoteroImportResult: Decodable {
+    let slug: String
+    let relDir: String
+    let relPaper: String
+    let relBib: String
+    let already: Bool
+    let error: String?
+}
+
+struct PDFConvertResult: Decodable {
+    let mdPath: String
+    let pages: UInt32
+    let images: Int
+    let textChars: Int
+    let jsonRel: String?
+    let imageRel: String?
+    let error: String?
+}
+
+struct AgentPendingAction: Codable, Identifiable, Hashable {
+    let id: Int
+    let tool: String
+    let title: String
+    let detail: String
+}
+
+struct AgentApproval: Codable {
+    let id: Int
+    var approve: Bool
+    var note: String?
+}
+
+struct AgentRequest: Encodable {
+    let baseUrl: String
+    let apiKey: String
+    let model: String
+    let cseKey: String
+    let cseCx: String
+    let state: String?
+    let message: String?
+    let approvals: [AgentApproval]?
+    let mode: String
+}
+
+struct AgentResponse: Decodable {
+    let kind: String
+    let state: String
+    let answer: String?
+    let pending: [AgentPendingAction]?
+    let message: String?
+    let error: String?
+}
+
+enum AgentMessageRole: String, Codable {
+    case user
+    case assistant
+}
+
+struct AgentMessage: Codable, Identifiable, Hashable {
+    var id: UUID
+    var role: AgentMessageRole
+    var content: String
+    var createdAt: Date
+
+    init(id: UUID = UUID(), role: AgentMessageRole, content: String, createdAt: Date = .now) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+    }
+}
+
+struct AgentSession: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    var createdAt: Date
+    var updatedAt: Date
+    var state: String?
+    var messages: [AgentMessage]
+    var pending: [AgentPendingAction]
+
+    init(id: UUID = UUID(), title: String, createdAt: Date = .now) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = createdAt
+        self.state = nil
+        self.messages = []
+        self.pending = []
+    }
+}
+
+struct AgentChatRoute: Identifiable, Hashable {
+    let project: ResearchProject
+    let sessionID: UUID
+    let title: String
+    let updatedAt: Date
+
+    var id: String { "\(project.id.uuidString)::\(sessionID.uuidString)" }
+}
+
+enum CoreServiceError: LocalizedError {
+    case unavailable
+    case emptyResponse
+    case remote(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            "此功能需要 Rust 共享核心。请先在 Mac 上运行 ios/scripts/build-rust.sh，再用 Xcode 编译。"
+        case .emptyResponse:
+            "共享核心未返回结果。"
+        case .remote(let message):
+            message
+        }
+    }
+}

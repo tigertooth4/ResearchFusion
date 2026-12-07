@@ -1,0 +1,362 @@
+import Foundation
+import UniformTypeIdentifiers
+
+/// 唯一负责磁盘读写；界面层不直接拼沙箱路径。
+struct ProjectRepository {
+    static let projectDirectories = ["literature", "notes", "ai-chats", "ideas", "computation", "writing"]
+    static let textExtensions: Set<String> = ["md", "txt", "bib", "tex", "json", "yaml", "yml", "log"]
+
+    private let fileManager: FileManager
+    let libraryRoot: URL
+
+    init(fileManager: FileManager = .default) throws {
+        self.fileManager = fileManager
+        let documents = try fileManager.url(
+            for: .documentDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        libraryRoot = documents.appendingPathComponent("ResearchFusion/Projects", isDirectory: true)
+        try fileManager.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
+    }
+
+    func rootURL(for project: ResearchProject) throws -> URL {
+        let url = libraryRoot.appendingPathComponent(project.relativePath, isDirectory: true).standardizedFileURL
+        guard isDescendant(url, of: libraryRoot), fileManager.fileExists(atPath: url.path) else {
+            throw LibraryError.projectMissing
+        }
+        return url
+    }
+
+    func createProject(name: String, type: ProjectType, description: String) throws -> ResearchProject {
+        let name = try validatedName(name)
+        let root = libraryRoot.appendingPathComponent(name, isDirectory: true)
+        guard !fileManager.fileExists(atPath: root.path) else { throw LibraryError.duplicateProject }
+
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: false)
+        for directory in Self.projectDirectories {
+            try fileManager.createDirectory(
+                at: root.appendingPathComponent(directory, isDirectory: true),
+                withIntermediateDirectories: false
+            )
+        }
+        let gitignore = """
+        # ResearchFusion 派生数据与编译产物
+        .researchfusion/
+        .research-hub/
+        !.research-hub/skills/
+        **/build/
+        .DS_Store
+        node_modules/
+        .log
+
+        """
+        try gitignore.write(to: root.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+
+        let today = ISO8601DateFormatter().string(from: .now).prefix(10)
+        let body = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let projectMarkdown = """
+        ---
+        type: "\(type.rawValue)"
+        created: \(today)
+        updated: \(today)
+        tags: []
+        ---
+
+        # \(name)
+
+        ## 目标与要解决的问题
+
+        \(body.isEmpty ? "（在这里叙述这个项目要解决的问题和目标……）" : body)
+
+        ## 常用参考文献
+
+        <!-- 每行一条：@短标签（姓 年份 标题缩写）→ Zotero 条目 -->
+
+        """
+        try projectMarkdown.write(to: root.appendingPathComponent("project.md"), atomically: true, encoding: .utf8)
+
+        return ResearchProject(name: name, type: type, relativePath: name)
+    }
+
+    /// 从「文件」App 导入时复制进应用文档库，避免安全作用域书签在重启后失效。
+    func importProject(from sourceURL: URL) throws -> ResearchProject {
+        let accessing = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessing { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LibraryError.projectMissing
+        }
+        let name = try validatedName(sourceURL.lastPathComponent)
+        let destination = try uniqueDestination(for: name)
+        try fileManager.copyItem(at: sourceURL, to: destination)
+        for directory in Self.projectDirectories {
+            try fileManager.createDirectory(
+                at: destination.appendingPathComponent(directory, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        return ResearchProject(
+            name: destination.lastPathComponent,
+            type: .research,
+            relativePath: destination.lastPathComponent
+        )
+    }
+
+    func renameProject(_ project: ResearchProject, to newName: String) throws -> ResearchProject {
+        let newName = try validatedName(newName)
+        if newName == project.name { return project }
+        let oldURL = try rootURL(for: project)
+        let newURL = libraryRoot.appendingPathComponent(newName, isDirectory: true)
+        guard !fileManager.fileExists(atPath: newURL.path) else { throw LibraryError.duplicateProject }
+        try fileManager.moveItem(at: oldURL, to: newURL)
+        var renamed = project
+        renamed.name = newName
+        renamed.relativePath = newName
+        return renamed
+    }
+
+    func deleteProject(_ project: ResearchProject) throws {
+        try fileManager.removeItem(at: rootURL(for: project))
+    }
+
+    func scan(project: ResearchProject) throws -> [FileNode] {
+        let root = try rootURL(for: project)
+        return try scanDirectory(root: root, directory: root, prefix: "", depth: 0)
+    }
+
+    func createMarkdown(project: ResearchProject, name: String, directory: String) throws -> FileNode {
+        let root = try rootURL(for: project)
+        let cleanName = try validatedName(name)
+        let filename = cleanName.lowercased().hasSuffix(".md") ? cleanName : "\(cleanName).md"
+        let directoryURL = try safeURL(root: root, relativePath: directory)
+        let url = directoryURL.appendingPathComponent(filename)
+        guard !fileManager.fileExists(atPath: url.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let title = filename.deletingPathExtension
+        try "# \(title)\n\n".write(to: url, atomically: true, encoding: .utf8)
+        return FileNode(relativePath: relativePath(of: url, root: root), name: filename, isDirectory: false, children: nil)
+    }
+
+    /// 创建带正文内容的 Markdown 笔记（速记入口用）；directory 必须是六目录之一。
+    func createNote(project: ResearchProject, name: String, directory: String, content: String) throws -> FileNode {
+        let node = try createMarkdown(project: project, name: name, directory: directory)
+        var text = try readText(project: project, file: node)
+        if !content.isEmpty {
+            text += content.hasPrefix("\n") ? content : "\n\(content)"
+        }
+        try writeText(project: project, file: node, content: text)
+        return node
+    }
+
+    /// 把二进制文件（录音、扫描件等）写入项目内白名单目录，返回 FileNode。
+    func importData(project: ResearchProject, data: Data, filename: String, directory: String) throws -> FileNode {
+        guard Self.projectDirectories.contains(directory) else { throw LibraryError.unsafePath }
+        let root = try rootURL(for: project)
+        let cleanName = try validatedName(filename)
+        let directoryURL = try safeURL(root: root, relativePath: directory)
+        let url = directoryURL.appendingPathComponent(cleanName)
+        guard !fileManager.fileExists(atPath: url.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        try data.write(to: url, options: .atomic)
+        return FileNode(relativePath: relativePath(of: url, root: root), name: cleanName, isDirectory: false, children: nil)
+    }
+
+    func readText(project: ResearchProject, file: FileNode) throws -> String {
+        let root = try rootURL(for: project)
+        let url = try safeURL(root: root, relativePath: file.relativePath)
+        guard Self.textExtensions.contains(url.pathExtension.lowercased()) else { throw LibraryError.unsupportedFile }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    func writeText(project: ResearchProject, file: FileNode, content: String) throws {
+        let root = try rootURL(for: project)
+        let url = try safeURL(root: root, relativePath: file.relativePath)
+        guard Self.textExtensions.contains(url.pathExtension.lowercased()) else { throw LibraryError.unsupportedFile }
+        try content.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
+        let root = try rootURL(for: project)
+        return try safeURL(root: root, relativePath: file.relativePath)
+    }
+
+    func delete(project: ResearchProject, file: FileNode) throws {
+        let root = try rootURL(for: project)
+        try fileManager.removeItem(at: safeURL(root: root, relativePath: file.relativePath))
+    }
+
+    func chatFiles(in projects: [ResearchProject]) -> [(project: ResearchProject, file: FileNode)] {
+        projects.flatMap { project in
+            (try? scan(project: project))?.flatMap { node in
+                flatten(node).filter {
+                    !$0.isDirectory && $0.relativePath.hasPrefix("ai-chats/") && $0.name.hasSuffix(".md")
+                }.map { (project, $0) }
+            } ?? []
+        }
+    }
+
+    func agentSessions(in projects: [ResearchProject]) -> [AgentChatRoute] {
+        var routes: [AgentChatRoute] = []
+        for project in projects {
+            guard let root = try? rootURL(for: project) else { continue }
+            let directory = root.appendingPathComponent("ai-chats", isDirectory: true)
+            guard let urls = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for url in urls where url.lastPathComponent.hasSuffix(".agent.json") {
+                guard let data = try? Data(contentsOf: url),
+                      let session = try? Self.agentDecoder.decode(AgentSession.self, from: data) else { continue }
+                routes.append(AgentChatRoute(
+                    project: project,
+                    sessionID: session.id,
+                    title: session.title,
+                    updatedAt: session.updatedAt
+                ))
+            }
+        }
+        return routes.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func createAgentSession(project: ResearchProject, title: String) throws -> AgentChatRoute {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let session = AgentSession(title: cleanTitle.isEmpty ? "新对话" : cleanTitle)
+        try saveAgentSession(session, project: project)
+        return AgentChatRoute(project: project, sessionID: session.id, title: session.title, updatedAt: session.updatedAt)
+    }
+
+    func loadAgentSession(route: AgentChatRoute) throws -> AgentSession {
+        let root = try rootURL(for: route.project)
+        let url = try safeURL(root: root, relativePath: "ai-chats/\(route.sessionID.uuidString).agent.json")
+        let data = try Data(contentsOf: url)
+        let session = try Self.agentDecoder.decode(AgentSession.self, from: data)
+        guard session.id == route.sessionID else { throw LibraryError.projectMissing }
+        return session
+    }
+
+    func saveAgentSession(_ session: AgentSession, project: ResearchProject) throws {
+        let root = try rootURL(for: project)
+        let directory = try safeURL(root: root, relativePath: "ai-chats")
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = try safeURL(root: root, relativePath: "ai-chats/\(session.id.uuidString).agent.json")
+        let data = try Self.agentEncoder.encode(session)
+        try data.write(to: url, options: .atomic)
+    }
+
+    func exportAgentSession(_ session: AgentSession, project: ResearchProject) throws -> FileNode {
+        let root = try rootURL(for: project)
+        let formatter = ISO8601DateFormatter()
+        var markdown = """
+        ---
+        title: "\(session.title.replacingOccurrences(of: "\"", with: "\\\""))"
+        created: \(formatter.string(from: session.createdAt))
+        agent_session: "\(session.id.uuidString)"
+        ---
+
+        # \(session.title)
+
+        """
+        for message in session.messages {
+            markdown += "\n\n## \(message.role == .user ? "用户" : "ResearchFusion AI")\n\n\(message.content)\n"
+        }
+        if !session.pending.isEmpty {
+            markdown += "\n\n## 待审批操作\n\n"
+            for action in session.pending {
+                markdown += "- \(action.title)\n"
+            }
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
+        let cleaned = String(session.title.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let basename = cleaned.isEmpty ? "AI对话" : cleaned
+        let relativePath = "ai-chats/\(basename)-\(session.id.uuidString.prefix(8)).md"
+        let url = try safeURL(root: root, relativePath: relativePath)
+        try markdown.write(to: url, atomically: true, encoding: .utf8)
+        return FileNode(relativePath: relativePath, name: url.lastPathComponent, isDirectory: false, children: nil)
+    }
+
+    private static var agentEncoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }
+
+    private static var agentDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    private func scanDirectory(root: URL, directory: URL, prefix: String, depth: Int) throws -> [FileNode] {
+        guard depth <= 12 else { return [] }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        let urls = try fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        )
+        let sorted = urls.sorted { lhs, rhs in
+            let lDir = (try? lhs.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let rDir = (try? rhs.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if lDir != rDir { return lDir && !rDir }
+            return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+        }
+        return try sorted.map { url in
+            let values = try url.resourceValues(forKeys: Set(keys))
+            let isDirectory = (values.isDirectory ?? false) && !(values.isPackage ?? false)
+            let relative = prefix.isEmpty ? url.lastPathComponent : "\(prefix)/\(url.lastPathComponent)"
+            return FileNode(
+                relativePath: relative,
+                name: url.lastPathComponent,
+                isDirectory: isDirectory,
+                children: isDirectory ? try scanDirectory(root: root, directory: url, prefix: relative, depth: depth + 1) : nil
+            )
+        }
+    }
+
+    private func flatten(_ node: FileNode) -> [FileNode] {
+        [node] + (node.children?.flatMap(flatten) ?? [])
+    }
+
+    private func safeURL(root: URL, relativePath: String) throws -> URL {
+        let url = root.appendingPathComponent(relativePath).standardizedFileURL
+        guard isDescendant(url, of: root) else { throw LibraryError.unsafePath }
+        return url
+    }
+
+    private func isDescendant(_ url: URL, of root: URL) -> Bool {
+        let child = url.standardizedFileURL.path
+        let parent = root.standardizedFileURL.path
+        return child == parent || child.hasPrefix(parent.hasSuffix("/") ? parent : parent + "/")
+    }
+
+    private func relativePath(of url: URL, root: URL) -> String {
+        String(url.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
+    }
+
+    private func validatedName(_ raw: String) throws -> String {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains(":") else {
+            throw LibraryError.invalidName
+        }
+        return name
+    }
+
+    private func uniqueDestination(for name: String) throws -> URL {
+        var candidate = libraryRoot.appendingPathComponent(name, isDirectory: true)
+        var index = 2
+        while fileManager.fileExists(atPath: candidate.path) {
+            candidate = libraryRoot.appendingPathComponent("\(name) \(index)", isDirectory: true)
+            index += 1
+        }
+        return candidate
+    }
+}

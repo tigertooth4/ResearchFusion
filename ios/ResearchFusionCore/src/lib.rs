@@ -1,0 +1,614 @@
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::json;
+use std::ffi::{c_char, CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
+
+// 让桌面源码中的 tauri::{AppHandle, Emitter} 与 tauri::async_runtime 在无 Tauri
+// 运行时的 iOS 静态库中编译。移动端由 Swift 后台任务调用 C ABI，不使用桌面事件。
+extern crate self as tauri;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppHandle;
+
+pub trait Emitter {
+    fn emit<S: Serialize + Clone>(&self, _event: &str, _payload: S) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Emitter for AppHandle {}
+
+pub mod async_runtime {
+    // 仅用于编译保留下来的桌面 async 命令包装。移动端实际入口是下面的同步 work 函数，
+    // 由 Swift DispatchQueue 在后台执行，因此这里不需要引入 Tokio。
+    pub async fn spawn_blocking<F, R>(work: F) -> Result<R, String>
+    where
+        F: FnOnce() -> R,
+    {
+        Ok(work())
+    }
+}
+
+// 与桌面端 main.rs 相同的路径白名单：拒绝 .. 和越出项目根目录的路径。
+pub(crate) fn proj_abs(root: &str, rel: &str) -> Result<PathBuf, String> {
+    let base = PathBuf::from(root);
+    let joined = if rel.is_empty() { base.clone() } else { base.join(rel) };
+    let canon_base = base.canonicalize().map_err(|e| format!("项目根目录无效: {e}"))?;
+    let canon = if joined.exists() {
+        joined.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        let mut acc = canon_base.clone();
+        for part in std::path::Path::new(rel).components() {
+            use std::path::Component::*;
+            match part {
+                Normal(p) => acc.push(p),
+                ParentDir => return Err("路径不允许包含 ..".into()),
+                _ => {}
+            }
+        }
+        acc
+    };
+    if !canon.starts_with(&canon_base) {
+        return Err("路径越出项目目录，已拒绝".into());
+    }
+    Ok(canon)
+}
+
+// search.rs 还保留桌面 git 历史函数；同一源码可在共享核心完整编译。
+pub(crate) fn git_stdout(root: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("无法执行 git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+// 以下类型与 slug 规则逐字保持桌面 main.rs 的 Zotero Web 导入约定。
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ZoteroItem {
+    key: String,
+    title: String,
+    year: String,
+    creators: String,
+    item_type: String,
+    pdf_key: Option<String>,
+    pdf_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportResult {
+    slug: String,
+    rel_dir: String,
+    rel_paper: String,
+    rel_bib: String,
+    already: bool,
+}
+
+fn slugify(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    while out.contains("--") {
+        out = out.replace("--", "-");
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub(crate) fn author_slug_part(creators: &[(String, String)]) -> String {
+    let lasts: Vec<String> = creators
+        .iter()
+        .map(|(l, _)| slugify(l))
+        .filter(|s| !s.is_empty())
+        .collect();
+    match lasts.len() {
+        0 => "ref".into(),
+        1 => lasts[0].clone(),
+        2 => lasts.join(""),
+        _ => lasts
+            .iter()
+            .map(|l| l.chars().next().unwrap_or('x').to_string())
+            .collect::<Vec<_>>()
+            .join(""),
+    }
+}
+
+pub(crate) fn short_title_part(title: &str, short_title: Option<&str>) -> String {
+    let head: String = short_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let cut = title
+                .find(|c| [':', '：', ',', '，', '.', '。', '—', '–', '-'].contains(&c))
+                .unwrap_or(title.len());
+            title[..cut].trim().to_string()
+        });
+    let mut out = String::with_capacity(head.len().min(36));
+    let mut prev_dash = false;
+    for ch in head.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.chars().count() > 30 {
+        out.chars().take(30).collect::<String>().trim_matches('-').to_string()
+    } else {
+        out
+    }
+}
+
+pub(crate) fn lit_slug(author_part: &str, year: &str, title: &str, short_title: Option<&str>) -> String {
+    let base = format!("{author_part}{}", if year.is_empty() { "nd".into() } else { year.to_string() });
+    let short = short_title_part(title, short_title);
+    if short.is_empty() { base } else { format!("{base}-{short}") }
+}
+
+pub mod search {
+    include!(concat!(env!("OUT_DIR"), "/shared_search.rs"));
+}
+
+pub mod dav {
+    include!(concat!(env!("OUT_DIR"), "/shared_dav.rs"));
+    include!("mobile_dav.rs");
+}
+
+pub mod davsync {
+    include!(concat!(env!("OUT_DIR"), "/shared_davsync.rs"));
+    include!("mobile_davsync.rs");
+}
+
+pub mod zotweb {
+    include!(concat!(env!("OUT_DIR"), "/shared_zotweb.rs"));
+}
+
+pub mod imaging {
+    include!(concat!(env!("OUT_DIR"), "/shared_imaging.rs"));
+}
+
+pub mod engine {
+    include!(concat!(env!("OUT_DIR"), "/shared_engine.rs"));
+
+    pub(crate) fn mobile_pdf_convert_oxr(
+        root: &str,
+        rel: &str,
+        oxr_url: &str,
+        oxr_key: &str,
+    ) -> Result<PdfConvertResult, String> {
+        let pdf = crate::proj_abs(root, rel)?;
+        if pdf.extension().map(|e| e != "pdf").unwrap_or(true) {
+            return Err("只能转换 .pdf 文件".to_string());
+        }
+        if !pdf.exists() {
+            return Err(format!("找不到文件：{}", pdf.display()));
+        }
+        if let Some(n) = pdf_page_count(&pdf) {
+            if n > PDF_MAX_PAGES {
+                return Err(format!(
+                    "这份 PDF 共 {n} 页，超过 {PDF_MAX_PAGES} 页上限，请拆分后再转换。"
+                ));
+            }
+        }
+        pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key)
+    }
+}
+
+pub mod agent {
+    include!(concat!(env!("OUT_DIR"), "/shared_agent.rs"));
+
+    pub(crate) fn mobile_agent_work(
+        root: &str,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        cse_key: &str,
+        cse_cx: &str,
+        state: Option<String>,
+        message: Option<String>,
+        mut approvals: Option<Vec<AgentApproval>>,
+        mode: &str,
+    ) -> Result<AgentResponse, String> {
+        // iOS 不开放本地进程执行。即使用户伪造 yolo 模式或审批数据，run_python 也只能被拒绝，
+        // 不会落到 Command::new("python3")；写文件仍按桌面审批协议处理。
+        let mobile_mode = if cfg!(target_os = "ios") { "strict" } else { mode };
+        let mut mobile_state = state;
+        if cfg!(target_os = "ios") {
+            if let Some(raw) = mobile_state.as_deref() {
+                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
+                    let pending_tools = value["pending"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter(|item| item["tool"].as_str() == Some("run_python"))
+                                .filter_map(|item| item["idx"].as_u64())
+                                .map(|id| id as usize)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    if let Some(items) = approvals.as_mut() {
+                        for approval in items.iter_mut() {
+                            if pending_tools.contains(&approval.id) {
+                                approval.approve = false;
+                                approval.note = Some("iOS 版不支持在项目内运行 Python，已自动拒绝。".into());
+                            }
+                        }
+                    }
+                    if let Some(system) = value["messages"][0]["content"].as_str() {
+                        value["messages"][0]["content"] = json!(format!(
+                            "{system}\n\n当前为 iOS 版：run_python 不可用，不要建议或调用它；批量任务改用 write_file 或直接在回答中给出步骤。"
+                        ));
+                        mobile_state = Some(value.to_string());
+                    }
+                }
+            } else {
+                let prompt = format!(
+                    "{}\n\n当前为 iOS 版：run_python 不可用，不要建议或调用它；批量任务改用 write_file 或直接在回答中给出步骤。",
+                    system_prompt()
+                );
+                mobile_state = Some(
+                    json!({"messages": [{"role": "system", "content": prompt}], "pending": []})
+                        .to_string(),
+                );
+            }
+        }
+        agent_work(
+            &AppHandle,
+            root,
+            base_url,
+            api_key,
+            model,
+            cse_key,
+            cse_cx,
+            mobile_state,
+            message,
+            approvals,
+            mobile_mode,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DavRequest {
+    url: String,
+    user: String,
+    pass: String,
+}
+
+impl DavRequest {
+    fn config(&self) -> dav::DavConfig {
+        dav::DavConfig {
+            url: self.url.clone(),
+            user: self.user.clone(),
+            pass: self.pass.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoteroRequest {
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    user_id: String,
+    #[serde(default)]
+    webdav_url: String,
+    #[serde(default)]
+    webdav_user: String,
+    #[serde(default)]
+    webdav_pass: String,
+}
+
+impl ZoteroRequest {
+    fn config(self) -> zotweb::ZotWebConfig {
+        zotweb::cfg_from(
+            self.api_key,
+            self.user_id,
+            self.webdav_url,
+            self.webdav_user,
+            self.webdav_pass,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OxrRequest {
+    #[serde(default)]
+    oxr_url: String,
+    #[serde(default)]
+    oxr_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRequest {
+    base_url: String,
+    api_key: String,
+    model: String,
+    #[serde(default)]
+    cse_key: String,
+    #[serde(default)]
+    cse_cx: String,
+    state: Option<String>,
+    message: Option<String>,
+    approvals: Option<Vec<agent::AgentApproval>>,
+    #[serde(default = "default_agent_mode")]
+    mode: String,
+}
+
+fn default_agent_mode() -> String {
+    "strict".into()
+}
+
+fn string_arg(value: *const c_char) -> Result<String, String> {
+    if value.is_null() {
+        return Err("收到空字符串指针".into());
+    }
+    unsafe { CStr::from_ptr(value) }
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|e| e.to_string())
+}
+
+fn json_arg<T: DeserializeOwned>(value: *const c_char) -> Result<T, String> {
+    let text = string_arg(value)?;
+    serde_json::from_str(&text).map_err(|e| format!("请求 JSON 无效：{e}"))
+}
+
+fn json_value<T: Serialize>(value: T) -> Result<serde_json::Value, String> {
+    serde_json::to_value(value).map_err(|e| format!("结果编码失败：{e}"))
+}
+
+fn into_raw(value: Result<serde_json::Value, String>) -> *mut c_char {
+    let payload = match value {
+        Ok(value) => value,
+        Err(error) => json!({ "error": error }),
+    };
+    CString::new(payload.to_string())
+        .unwrap_or_else(|_| CString::new("{\"error\":\"结果包含 NUL 字符\"}").unwrap())
+        .into_raw()
+}
+
+fn ffi_json<F>(work: F) -> *mut c_char
+where
+    F: FnOnce() -> Result<serde_json::Value, String>,
+{
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("共享核心发生内部错误，操作已中止。".into()));
+    into_raw(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rf_search_json(root: *const c_char, query: *const c_char, limit: u32) -> *mut c_char {
+    ffi_json(|| {
+        let hits = search::index_search(string_arg(root)?, string_arg(query)?, limit)?;
+        Ok(json!({ "hits": hits }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_rebuild_index_json(root: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let stats = search::index_rebuild(string_arg(root)?)?;
+        Ok(json!({ "files": stats.files, "docs": stats.docs }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_webdav_test_json(config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: DavRequest = json_arg(config_json)?;
+        let client = dav::DavClient::new(&request.config())?;
+        let entries = client.propfind("")?;
+        let values = entries
+            .iter()
+            .filter(|entry| !entry.href.is_empty())
+            .take(50)
+            .map(|entry| {
+                json!({
+                    "href": entry.href,
+                    "isDir": entry.is_dir,
+                    "size": entry.size,
+                    "mtimeMs": entry.mtime_ms,
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({ "entries": values }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_webdav_sync_json(root: *const c_char, config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: DavRequest = json_arg(config_json)?;
+        let report = davsync::dav_sync_work(&request.config(), &root)?;
+        json_value(report)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_webdav_mirror_preview_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    mode: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: DavRequest = json_arg(config_json)?;
+        let mode = string_arg(mode)?;
+        let preview = davsync::mobile_mirror_preview_work(&request.config(), &root, &mode)?;
+        json_value(preview)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_webdav_mirror_execute_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    mode: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: DavRequest = json_arg(config_json)?;
+        let mode = string_arg(mode)?;
+        let report = davsync::mobile_mirror_execute_work(&request.config(), &root, &mode)?;
+        json_value(report)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_settings_upload_json(
+    config_json: *const c_char,
+    settings_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let request: DavRequest = json_arg(config_json)?;
+        let settings = string_arg(settings_json)?;
+        let receipt = davsync::mobile_settings_upload_work(&request.config(), &settings)?;
+        json_value(receipt)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_settings_download_json(config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: DavRequest = json_arg(config_json)?;
+        davsync::mobile_settings_download_work(&request.config())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_zotero_list_json(config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: ZoteroRequest = json_arg(config_json)?;
+        let items = zotweb::zotero_web_list_work(&request.config())?;
+        Ok(json!({ "items": items }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_zotero_import_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    key: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: ZoteroRequest = json_arg(config_json)?;
+        let key = string_arg(key)?;
+        let result = zotweb::zotero_web_import_work(&request.config(), &root, &key)?;
+        json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_pdf_convert_json(
+    root: *const c_char,
+    rel: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let request: OxrRequest = json_arg(config_json)?;
+        let result = engine::mobile_pdf_convert_oxr(&root, &rel, &request.oxr_url, &request.oxr_key)?;
+        json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_agent_chat_json(root: *const c_char, request_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: AgentRequest = json_arg(request_json)?;
+        let response = agent::mobile_agent_work(
+            &root,
+            &request.base_url,
+            &request.api_key,
+            &request.model,
+            &request.cse_key,
+            &request.cse_cx,
+            request.state,
+            request.message,
+            request.approvals,
+            &request.mode,
+        )?;
+        json_value(response)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_free_string(value: *mut c_char) {
+    if !value.is_null() {
+        unsafe { drop(CString::from_raw(value)) };
+    }
+}
+
+#[cfg(test)]
+mod mobile_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn ffi_search_roundtrip_and_free() {
+        let root = std::env::temp_dir().join(format!("rf-mobile-ffi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/test.md"), "微分流形中的 Stokes 定理").unwrap();
+        let root_c = CString::new(root.display().to_string()).unwrap();
+        let query = CString::new("Stokes").unwrap();
+        let pointer = rf_search_json(root_c.as_ptr(), query.as_ptr(), 20);
+        let text = unsafe { CStr::from_ptr(pointer) }.to_str().unwrap();
+        assert!(text.contains("Stokes"), "{text}");
+        assert!(text.contains("notes/test.md"), "{text}");
+        rf_free_string(pointer);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ffi_reports_instead_of_panicking() {
+        let root = CString::new("/definitely/not/a/researchfusion/project").unwrap();
+        let query = CString::new("test").unwrap();
+        let pointer = rf_search_json(root.as_ptr(), query.as_ptr(), 20);
+        let text = unsafe { CStr::from_ptr(pointer) }.to_str().unwrap();
+        assert!(text.contains("error"), "{text}");
+        rf_free_string(pointer);
+    }
+
+    #[test]
+    fn invalid_service_json_is_an_error_not_a_crash() {
+        let invalid = CString::new("not-json").unwrap();
+        let pointer = rf_webdav_test_json(invalid.as_ptr());
+        let text = unsafe { CStr::from_ptr(pointer) }.to_str().unwrap();
+        assert!(text.contains("请求 JSON 无效"), "{text}");
+        assert!(!text.contains("pass"), "错误不得回显配置");
+        rf_free_string(pointer);
+    }
+
+    #[test]
+    fn zotero_slug_matches_desktop_rules() {
+        let creators = vec![("Smith".into(), "Ann".into()), ("Young".into(), "Bo".into())];
+        assert_eq!(author_slug_part(&creators), "smithyoung");
+        assert_eq!(
+            lit_slug("smithyoung", "2026", "Nonlocal Hamiltonians: A Survey", None),
+            "smithyoung2026-nonlocal-hamiltonians"
+        );
+    }
+}

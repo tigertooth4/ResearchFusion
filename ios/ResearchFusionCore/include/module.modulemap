@@ -1,0 +1,4 @@
+module ResearchFusionCore {
+    header "ResearchFusionCore.h"
+    export *
+}

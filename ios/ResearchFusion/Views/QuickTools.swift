@@ -1,0 +1,582 @@
+import SwiftUI
+import AVFoundation
+import PDFKit
+import VisionKit
+
+// 首页左下角快捷工具：搜索、问 AI、速记。均以底部抽屉（sheet + medium/large 停靠）呈现。
+
+enum QuickTool: String, Identifiable {
+    case search
+    case askAI
+    case quickNote
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .search: "搜索"
+        case .askAI: "问 AI"
+        case .quickNote: "速记"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .search: "magnifyingglass"
+        case .askAI: "sparkles"
+        case .quickNote: "square.and.pencil"
+        }
+    }
+}
+
+// MARK: - 项目选择器（抽屉内共用）
+
+struct ProjectPicker: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Binding var selection: ResearchProject?
+
+    var body: some View {
+        Picker("所属项目", selection: $selection) {
+            Text("选择项目").tag(Optional<ResearchProject>.none)
+            ForEach(store.sortedProjects) { project in
+                Label(project.name, systemImage: project.type.symbol).tag(Optional(project))
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(store.projects.isEmpty)
+    }
+}
+
+// MARK: - 搜索抽屉
+
+struct QuickSearchSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: LibraryStore
+    let onOpen: (DocumentRoute) -> Void
+
+    @State private var text = ""
+    @State private var hits: [ProjectSearchHit] = []
+    @State private var isSearching = false
+    @State private var errorMessage: String?
+    @State private var searchTask: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ContentUnavailableView("搜索整个文库", systemImage: "magnifyingglass", description: Text("输入关键词，跨所有项目搜索 Markdown、BibTeX 等文本文件。"))
+                } else if !isSearching && hits.isEmpty {
+                    ContentUnavailableView("没有找到内容", systemImage: "magnifyingglass", description: Text("试试更短的关键词；中文支持子串匹配。"))
+                } else {
+                    List(hits) { result in
+                        Button {
+                            store.recordOpen(result.project)
+                            onOpen(DocumentRoute(project: result.project, file: FileNode(
+                                relativePath: result.hit.rel,
+                                name: URL(fileURLWithPath: result.hit.rel).lastPathComponent,
+                                isDirectory: false,
+                                children: nil
+                            )))
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Label(result.project.name, systemImage: result.project.type.symbol)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Text(result.hit.rel).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text(result.hit.snippet.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: ""))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索库内内容…")
+            .onChange(of: text) { _, _ in searchDebounced() }
+            .alert("搜索失败", isPresented: .constant(errorMessage != nil)) {
+                Button("知道了", role: .cancel) { errorMessage = nil }
+            } message: { Text(errorMessage ?? "") }
+        }
+    }
+
+    private func searchDebounced() {
+        searchTask?.cancel()
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { hits = []; isSearching = false; return }
+        isSearching = true
+        let repository = store.repository
+        let projects = store.projects
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            var collected: [ProjectSearchHit] = []
+            for project in projects {
+                do {
+                    let found = try await SearchService.search(project: project, repository: repository, query: query)
+                    collected.append(contentsOf: found.map { ProjectSearchHit(project: project, hit: $0) })
+                } catch is CancellationError {
+                    return
+                } catch {
+                    await MainActor.run { self.errorMessage = error.localizedDescription }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self.hits = collected
+                self.isSearching = false
+            }
+        }
+    }
+}
+
+// MARK: - 问 AI 抽屉
+
+struct AskAIContent: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let onOpen: (AgentChatRoute) -> Void
+
+    @State private var project: ResearchProject?
+    @State private var input = ""
+    @State private var isSending = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            Section {
+                ProjectPicker(selection: $project)
+            } header: {
+                Text("所属项目")
+            } footer: {
+                Text("AI 可检索、读取该项目文件；写文件必须经过你的审批。")
+            }
+            Section("问题") {
+                TextField("询问当前研究项目…", text: $input, axis: .vertical)
+                    .lineLimit(2...6)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Section {
+                Button {
+                    send()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isSending {
+                            ProgressView().controlSize(.small)
+                            Text("AI 正在检索项目并生成回答…")
+                        } else {
+                            Label("发送并打开对话", systemImage: "paperplane.fill")
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isSending || project == nil || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .alert("发送失败", isPresented: .constant(errorMessage != nil)) {
+            Button("知道了", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    private func send() {
+        guard let project else { return }
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSending = true
+        let repository = store.repository
+        let title = String(text.prefix(20))
+        Task {
+            do {
+                let route = try repository.createAgentSession(project: project, title: title)
+                var session = try repository.loadAgentSession(route: route)
+                session.messages.append(AgentMessage(role: .user, content: text))
+                let request = AppSettings.agentRequest(state: session.state, message: text, approvals: nil)
+                let response = try await CoreService.chat(project: project, repository: repository, request: request)
+                session.state = response.state
+                session.pending = response.pending ?? []
+                if let answer = response.answer, !answer.isEmpty {
+                    session.messages.append(AgentMessage(role: .assistant, content: answer))
+                }
+                session.updatedAt = .now
+                try repository.saveAgentSession(session, project: project)
+                store.rebuildIndex(for: project)
+                await MainActor.run {
+                    isSending = false
+                    onOpen(route)
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSending = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+struct AskAISheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onOpen: (AgentChatRoute) -> Void
+    var body: some View {
+        NavigationStack {
+            AskAIContent(onOpen: onOpen)
+                .navigationTitle("问 AI")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                }
+        }
+    }
+}
+
+// MARK: - 速记抽屉
+
+private enum QuickNoteMode: String, CaseIterable, Identifiable {
+    case text, voice, scan, chat
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .text: "文字"
+        case .voice: "语音"
+        case .scan: "扫描"
+        case .chat: "AI 对话"
+        }
+    }
+}
+
+struct QuickNoteSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: LibraryStore
+    let onOpen: (DocumentRoute) -> Void
+    let onOpenChat: (AgentChatRoute) -> Void
+
+    @State private var project: ResearchProject?
+    @State private var mode: QuickNoteMode = .text
+    @State private var text = ""
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @StateObject private var recorder = VoiceRecorder()
+    @State private var showScanner = false
+
+    var body: some View {
+        NavigationStack {
+            if mode == .chat {
+                AskAIContent(onOpen: onOpenChat)
+                    .navigationTitle("速记 · AI 对话")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                    }
+            } else {
+                noteBody
+            }
+        }
+    }
+
+    private var noteBody: some View {
+        VStack(spacing: 0) {
+            Picker("速记方式", selection: $mode) {
+                ForEach(QuickNoteMode.allCases) { m in
+                    Label(m.title, systemImage: m.symbol).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            Form {
+                Section {
+                    ProjectPicker(selection: $project)
+                }
+
+                switch mode {
+                case .text:
+                    Section("内容") {
+                        TextEditor(text: $text)
+                            .frame(minHeight: 120)
+                            .textInputAutocapitalization(.never)
+                    }
+                case .voice:
+                    Section {
+                        VStack(spacing: 14) {
+                            Image(systemName: recorder.isRecording ? "waveform" : "mic.fill")
+                                .font(.system(size: 34))
+                                .foregroundStyle(recorder.isRecording ? .red : .secondary)
+                            if recorder.isRecording {
+                                Text(recorder.elapsedString).font(.title3.monospacedDigit())
+                            } else {
+                                Text("点下方按钮开始录音，停止后自动保存到所选项目的 ideas 目录，并生成一条笔记。")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            Button(recorder.isRecording ? "停止并保存" : "开始录音") {
+                                recorder.isRecording ? stopRecording() : startRecording()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(recorder.isRecording ? .red : .accentColor)
+                            .disabled(project == nil)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                case .scan:
+                    Section {
+                        VStack(spacing: 12) {
+                            Image(systemName: "doc.viewfinder")
+                                .font(.system(size: 34))
+                                .foregroundStyle(.secondary)
+                            Text("拍摄纸质文档，自动合成 PDF 存入所选项目的 literature 目录。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("开始扫描") { showScanner = true }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(project == nil)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                case .chat:
+                    EmptyView()
+                }
+            }
+        }
+        .navigationTitle("速记")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            if mode == .text {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { saveTextNote() }.disabled(project == nil || isSaving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .disabled(isSaving)
+        .overlay {
+            if isSaving { ProgressView("保存中…") }
+        }
+        .alert("速记失败", isPresented: .constant(errorMessage != nil)) {
+            Button("知道了", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+        .fullScreenCover(isPresented: $showScanner) {
+            DocumentScannerRepresentable { data in
+                saveScannedPDF(data)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private var stamp: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH-mm-ss"
+        return formatter.string(from: .now)
+    }
+
+    private func saveTextNote() {
+        guard let project else { return }
+        isSaving = true
+        do {
+            let node = try store.repository.createNote(
+                project: project,
+                name: "速记 \(stamp)",
+                directory: "ideas",
+                content: text.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            onOpen(DocumentRoute(project: project, file: node))
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func startRecording() {
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted:
+            if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+        case .denied:
+            errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
+        case .undetermined:
+            session.requestRecordPermission { granted in
+                DispatchQueue.main.async {
+                    if granted {
+                        if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+                    } else {
+                        errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
+                    }
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func stopRecording() {
+        guard let project, let data = recorder.stop() else { return }
+        isSaving = true
+        do {
+            let audioName = "语音速记 \(stamp).m4a"
+            let audio = try store.repository.importData(project: project, data: data, filename: audioName, directory: "ideas")
+            let note = try store.repository.createNote(
+                project: project,
+                name: "语音速记 \(stamp)",
+                directory: "ideas",
+                content: "\n\n录制于 \(DateFormatter.localizedString(from: .now, dateStyle: .medium, timeStyle: .short))。\n\n[播放录音](\(audio.name))\n"
+            )
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            onOpen(DocumentRoute(project: project, file: note))
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveScannedPDF(_ data: Data) {
+        guard let project else { return }
+        isSaving = true
+        do {
+            let node = try store.repository.importData(
+                project: project,
+                data: data,
+                filename: "扫描 \(stamp).pdf",
+                directory: "literature"
+            )
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            onOpen(DocumentRoute(project: project, file: node))
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private extension QuickNoteMode {
+    var symbol: String {
+        switch self {
+        case .text: "text.alignleft"
+        case .voice: "mic.fill"
+        case .scan: "doc.viewfinder"
+        case .chat: "sparkles"
+        }
+    }
+}
+
+// MARK: - 语音录制器
+
+final class VoiceRecorder: ObservableObject {
+    @Published private(set) var isRecording = false
+    @Published private(set) var elapsed: TimeInterval = 0
+
+    private var recorder: AVAudioRecorder?
+    private var timer: Timer?
+    private var url: URL?
+
+    var elapsedString: String {
+        let minutes = Int(elapsed) / 60
+        let seconds = Int(elapsed) % 60
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
+    @discardableResult
+    func start() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default)
+            try session.setActive(true)
+        } catch {
+            return false
+        }
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("rf-voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+        guard let recorder = try? AVAudioRecorder(url: destination, settings: settings) else { return false }
+        recorder.record()
+        self.recorder = recorder
+        self.url = destination
+        isRecording = true
+        elapsed = 0
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.elapsed += 1 }
+        }
+        return true
+    }
+
+    func stop() -> Data? {
+        recorder?.stop()
+        timer?.invalidate()
+        timer = nil
+        recorder = nil
+        isRecording = false
+        try? AVAudioSession.sharedInstance().setActive(false)
+        guard let url else { return nil }
+        self.url = nil
+        return try? Data(contentsOf: url)
+    }
+}
+
+// MARK: - 文档扫描（VisionKit）
+
+struct DocumentScannerRepresentable: UIViewControllerRepresentable {
+    let onScan: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let controller = VNDocumentCameraViewController()
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let parent: DocumentScannerRepresentable
+        init(_ parent: DocumentScannerRepresentable) { self.parent = parent }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            let pdf = PDFDocument()
+            for index in 0..<scan.pageCount {
+                let image = scan.imageOfPage(at: index)
+                if let page = PDFPage(image: image) {
+                    pdf.insert(page, at: pdf.pageCount)
+                }
+            }
+            if let data = pdf.dataRepresentation() {
+                parent.onScan(data)
+            }
+            parent.dismiss()
+        }
+
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            parent.dismiss()
+        }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            parent.dismiss()
+        }
+    }
+}

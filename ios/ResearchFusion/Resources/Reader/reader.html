@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ResearchFusion 阅读器</title>
+  <link rel="stylesheet" href="reader.bundle.css">
+  <link rel="stylesheet" href="mobile.css">
+</head>
+<body data-theme="light">
+  <nav class="reader-tools" aria-label="阅读工具">
+    <button id="outline-button" type="button">目录</button>
+    <form id="page-form"><label>第 <input id="page-input" inputmode="numeric" type="number" min="1" value="1"> 页</label><button type="submit">跳转</button></form>
+  </nav>
+  <aside id="reader-outline" aria-label="文档目录"><div class="outline-head"><strong>目录</strong><button id="outline-close" type="button">关闭</button></div><div id="outline-list"></div></aside>
+  <div id="reader-loading">正在排版公式与分页…</div>
+  <div id="reader-error" hidden></div>
+  <main id="reader-content" hidden><div id="paper-host"></div></main>
+  <section id="xref-card" aria-hidden="true"><div class="xref-head"><strong id="xref-title"></strong><button id="xref-close" type="button">关闭</button></div><div id="xref-body"></div></section>
+  <script src="reader.bundle.js"></script>
+</body>
+</html>
