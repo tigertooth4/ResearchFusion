@@ -10,6 +10,7 @@ struct DocumentView: View {
 
     @State private var content = ""
     @State private var savedContent = ""
+    @State private var didLoadText = false
     @State private var isEditing = false
     @State private var fileURL: URL?
     @State private var loadError: String?
@@ -78,7 +79,7 @@ struct DocumentView: View {
         .navigationDestination(item: $convertedDocument) { route in
             DocumentView(project: route.project, file: route.file)
         }
-        .task { load() }
+        .task { await load() }
         .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -146,6 +147,10 @@ struct DocumentView: View {
                         Button("保存") { save() }
                     }
                 }
+        } else if kind == .markdown, !didLoadText {
+            ProgressView("正在加载笔记…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
         } else if kind == .markdown, let root = try? store.repository.rootURL(for: project) {
             MarkdownReaderView(
                 source: content,
@@ -167,16 +172,24 @@ struct DocumentView: View {
         }
     }
 
-    private func load() {
+    private func load() async {
         store.recordPageOpen(project: project, file: file)
         do {
             fileURL = try store.repository.fileURL(project: project, file: file)
             if kind.supportsEditing {
-                content = try store.repository.readText(project: project, file: file)
-                savedContent = content
+                let repository = store.repository
+                let project = self.project
+                let file = self.file
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try repository.readText(project: project, file: file)
+                }.value
+                content = text
+                savedContent = text
+                didLoadText = true
             }
             loadError = nil
         } catch {
+            didLoadText = true
             loadError = error.localizedDescription
         }
     }

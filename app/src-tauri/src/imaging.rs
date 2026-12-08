@@ -3,7 +3,11 @@
 //  → 投影方差法估计倾斜角 → 双线性旋转纠偏 → PNG 落盘
 //  DESIGN 阶段 3：导入/拍摄图像 → 扫描增强（去噪、纠偏）→ PaddleOCR（后续接入）
 
+use base64::Engine as _;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
+use std::io::Cursor;
 use std::path::Path;
 
 /// 读取 JPEG EXIF 方向标记（0x0112）：1 正常，3 旋转180°，6 需顺时针90°，8 需逆时针90°。
@@ -1804,6 +1808,122 @@ pub fn ink_extract_file(src: &Path, dst: &Path) -> Result<EnhanceOutcome, String
     })
 }
 
+
+// ---------- 项目封面 ----------
+
+pub const COVER_REL: &str = "cover.jpg";
+
+fn cover_image(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("封面图片无法解码：{e}"))?;
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let target_ratio = 3.0_f32;
+    let ratio = w as f32 / h as f32;
+    let (cw, ch) = if ratio > target_ratio {
+        ((h as f32 * target_ratio) as u32, h)
+    } else {
+        (w, (w as f32 / target_ratio) as u32)
+    };
+    let x = (w - cw) / 2;
+    let y = (h - ch) / 2;
+    Ok(img.crop_imm(x, y, cw.max(1), ch.max(1)).resize(1800, 600, FilterType::Lanczos3))
+}
+
+fn encode_cover(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    let rgb = img.to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(Cursor::new(&mut out), 90);
+    encoder.encode_image(&rgb).map_err(|e| format!("封面编码失败：{e}"))?;
+    Ok(out)
+}
+
+/// 把任意可解码图片转为项目根 cover.jpg（3:1 居中裁切，1800×600）。
+pub fn cover_set_bytes(root: &str, bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > 40 * 1024 * 1024 {
+        return Err("封面图片超过 40 MB，已拒绝。".into());
+    }
+    let img = cover_image(bytes)?;
+    let encoded = encode_cover(&img)?;
+    let path = crate::proj_abs(root, COVER_REL)?;
+    std::fs::write(path, encoded).map_err(|e| format!("写入封面失败：{e}"))?;
+    Ok(COVER_REL.into())
+}
+
+pub fn cover_set_data_url(root: &str, data_url: &str) -> Result<String, String> {
+    let payload = data_url.split_once(',').map(|(_, data)| data).unwrap_or(data_url);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|e| format!("封面 base64 无效：{e}"))?;
+    cover_set_bytes(root, &bytes)
+}
+
+pub fn cover_clear(root: &str) -> Result<(), String> {
+    let path = crate::proj_abs(root, COVER_REL)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除封面失败：{e}")),
+    }
+}
+
+fn image_api_endpoint(base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if base.ends_with("/images/generations") {
+        base.to_string()
+    } else {
+        format!("{base}/images/generations")
+    }
+}
+
+/// 用 OpenAI 兼容的 /images/generations 接口生成项目封面。
+pub fn cover_generate_ai(root: &str, base_url: &str, api_key: &str, model: &str, prompt: &str) -> Result<String, String> {
+    if base_url.trim().is_empty() || api_key.trim().is_empty() {
+        return Err("图像生成服务未配置：请在设置 → AI 服务填写图像生成 Base URL 与 API Key。".into());
+    }
+    if prompt.trim().len() > 4000 {
+        return Err("封面提示词过长。".into());
+    }
+    let endpoint = image_api_endpoint(base_url);
+    let model = if model.trim().is_empty() { "gpt-image-1" } else { model.trim() };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("创建图像生成客户端失败：{e}"))?;
+    let resp = client
+        .post(&endpoint)
+        .bearer_auth(api_key.trim())
+        .json(&serde_json::json!({
+            "model": model,
+            "prompt": prompt,
+            "n": 1,
+            "size": "1536x1024"
+        }))
+        .send()
+        .map_err(|e| format!("图像生成请求失败：{e}"))?;
+    let status = resp.status();
+    let value: serde_json::Value = resp.json().map_err(|e| format!("图像生成响应无效：{e}"))?;
+    if !status.is_success() {
+        let msg = value["error"]["message"].as_str()
+            .or_else(|| value["message"].as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("图像生成失败 HTTP {status}：{msg}"));
+    }
+    let item = value["data"].get(0).ok_or("图像生成响应缺少 data[0]")?;
+    let bytes = if let Some(b64) = item["b64_json"].as_str() {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("图像生成 base64 无效：{e}"))?
+    } else if let Some(url) = item["url"].as_str() {
+        let download = client.get(url).send().map_err(|e| format!("下载生成图片失败：{e}"))?;
+        if !download.status().is_success() {
+            return Err(format!("下载生成图片 HTTP {}", download.status()));
+        }
+        download.bytes().map_err(|e| format!("读取生成图片失败：{e}"))?.to_vec()
+    } else {
+        return Err("图像生成响应既没有 b64_json 也没有 url。".into());
+    };
+    cover_set_bytes(root, &bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2870,5 +2990,29 @@ mod tests {
         assert!(200 - faint as i32 >= 45, "淡笔偏离放大不足：{faint}");
         // 浓笔顶黑
         assert!(img.get_pixel(200, 202).0[0] < 40, "浓笔未顶黑");
+    }
+}
+
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn cover_is_center_cropped_and_encoded_as_jpeg() {
+        let root = std::env::temp_dir().join(format!("rf-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let img = image::RgbImage::from_pixel(900, 900, image::Rgb([30u8, 120u8, 200u8]));
+        let mut src = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut src), image::ImageFormat::Png)
+            .unwrap();
+        let rel = cover_set_bytes(root.to_str().unwrap(), &src).unwrap();
+        assert_eq!(rel, COVER_REL);
+        let saved = std::fs::read(root.join(COVER_REL)).unwrap();
+        assert_eq!(&saved[..2], &[0xFF, 0xD8]);
+        let decoded = image::load_from_memory(&saved).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1800, 600));
     }
 }

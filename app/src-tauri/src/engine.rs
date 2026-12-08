@@ -10540,7 +10540,6 @@ fn normalize_note_dir(dir: &Path) -> Result<(usize, usize), String> {
     }
     // PDF：note.pdf（或上一轮按旧标题改过的 <旧名>.pdf，占位标题跳过目录后标题更新了的情况）
     // → <base>.pdf（冲突加 -2）
-    let md_stem = md_name.strip_suffix(".md").unwrap_or(&md_name).to_string();
     let pdf_target_name = {
         let target = format!("{}.pdf", dedup_name(dir, &base, "pdf"));
         let old = [md_name.as_str(), "note.md"]

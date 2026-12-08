@@ -127,7 +127,10 @@ impl DavClient {
         self.log_line(format!("PROPFIND {path} → {status}"));
         let text = resp.text().unwrap_or_default();
         if !status.is_success() && status.as_u16() != 207 {
-            return Err(format!("WebDAV PROPFIND {path} HTTP {status}：{}", text.chars().take(200).collect::<String>()));
+            // v0.11.61：用户可见错误只给简短原因（坚果云 XML 整段倾倒既难看又没用）；
+            // 完整响应体记进 .webdav.log 备查。
+            self.log_line(format!("PROPFIND {path} 错误响应体：{}", text.chars().take(500).collect::<String>()));
+            return Err(format!("WebDAV PROPFIND {path} HTTP {status}：{}", brief_error(&text)));
         }
         parse_multistatus(&text, &path, &self.base_path)
     }
@@ -149,7 +152,7 @@ impl DavClient {
         let status = resp.status();
         self.log_line(format!("PUT {path} ({} 字节) → {status}", data.len()));
         if !(status.is_success() || status.as_u16() == 201 || status.as_u16() == 204) {
-            let tail = resp.text().unwrap_or_default().chars().take(200).collect::<String>();
+            let tail = brief_error(&resp.text().unwrap_or_default());
             return Err(format!("WebDAV PUT {path} HTTP {status}：{tail}"));
         }
         Ok(())
@@ -168,7 +171,7 @@ impl DavClient {
         if status.is_success() || status.as_u16() == 404 {
             Ok(())
         } else {
-            let tail = resp.text().unwrap_or_default().chars().take(200).collect::<String>();
+            let tail = brief_error(&resp.text().unwrap_or_default());
             Err(format!("WebDAV DELETE {path} HTTP {status}：{tail}"))
         }
     }
@@ -187,6 +190,24 @@ impl DavClient {
             Err(format!("WebDAV MKCOL {path} HTTP {status}"))
         }
     }
+}
+
+/// 从服务器错误响应体提取简短可读信息：坚果云返回 XML，取 <s:message> 的文本内容；
+/// 其他情况取去控制字符后的前 80 字符。避免把整段 XML 抛给用户。
+fn brief_error(text: &str) -> String {
+    for tag in ["<s:message>", "<message>"] {
+        if let Some(start) = text.find(tag) {
+            let rest = &text[start + tag.len()..];
+            if let Some(end) = rest.find("</") {
+                let msg = rest[..end].trim();
+                if !msg.is_empty() {
+                    return msg.chars().take(120).collect();
+                }
+            }
+        }
+    }
+    let plain: String = text.chars().filter(|c| !c.is_control()).collect();
+    plain.chars().take(80).collect::<String>().trim().to_string()
 }
 
 fn url_encode_seg(s: &str) -> String {

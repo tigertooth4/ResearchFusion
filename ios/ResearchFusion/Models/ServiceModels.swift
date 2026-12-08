@@ -19,6 +19,12 @@ struct OXRConfiguration: Codable, Sendable {
     var oxrKey: String
 }
 
+struct ImageGenConfiguration: Codable, Sendable {
+    var baseUrl: String
+    var apiKey: String
+    var model: String
+}
+
 struct WebDAVEntry: Decodable, Identifiable, Hashable {
     let href: String
     let isDir: Bool
@@ -29,6 +35,11 @@ struct WebDAVEntry: Decodable, Identifiable, Hashable {
 
 struct WebDAVTestResponse: Decodable {
     let entries: [WebDAVEntry]?
+    let error: String?
+}
+
+struct RemoteProjectsResponse: Decodable {
+    let projects: [String]?
     let error: String?
 }
 
@@ -103,6 +114,13 @@ struct WebDAVMirrorReport: Decodable {
     }
 }
 
+/// 库级同步的一行结果（LibraryStore.performLibrarySync 返回）。
+struct ProjectSyncLine: Identifiable {
+    let projectID: UUID
+    let text: String
+    var id: UUID { projectID }
+}
+
 /// 可跨设备迁移的应用设置；故意不包含 WebDAV 地址、账号或密码。
 struct SyncableSettings: Codable, Sendable {
     let schemaVersion: Int
@@ -116,6 +134,9 @@ struct SyncableSettings: Codable, Sendable {
     let llmApiKey: String
     let cseCx: String
     let cseApiKey: String
+    let imageBaseUrl: String?
+    let imageApiKey: String?
+    let imageModel: String?
 }
 
 struct SettingsUploadReceipt: Decodable {
@@ -127,6 +148,11 @@ struct SettingsUploadReceipt: Decodable {
 struct SettingsDownloadResponse: Decodable {
     let path: String
     let settings: SyncableSettings
+    let error: String?
+}
+
+struct CoverResponse: Decodable {
+    let rel: String?
     let error: String?
 }
 

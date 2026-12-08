@@ -107,6 +107,47 @@ export async function projDuplicate(root: string, rel: string): Promise<string> 
   throw new Error("浏览器演示模式不支持复制副本");
 }
 
+export interface ImageGenConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export function loadImageGenConfig(): ImageGenConfig | null {
+  const k = loadSettings().apiKeys;
+  if (!k.imageBaseUrl.trim() || !k.imageApiKey.trim()) return null;
+  return {
+    baseUrl: k.imageBaseUrl.trim(),
+    apiKey: k.imageApiKey.trim(),
+    model: (k.imageModel || "gpt-image-1").trim(),
+  };
+}
+
+export async function coverSaveDataUrl(root: string, dataUrl: string): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持保存封面");
+  return invoke<string>("cover_save_data_url", { root, dataUrl });
+}
+
+export async function coverClear(root: string): Promise<void> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持删除封面");
+  return invoke<void>("cover_clear", { root });
+}
+
+export async function coverGenerateAi(
+  root: string,
+  cfg: ImageGenConfig,
+  prompt: string,
+): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 AI 封面");
+  return invoke<string>("cover_generate_ai", {
+    root,
+    baseUrl: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    prompt,
+  });
+}
+
 /** 在访达中显示（macOS open -R） */
 export async function revealInFinder(root: string, rel: string): Promise<void> {
   if (isTauri) return invoke<void>("reveal_in_finder", { root, rel });

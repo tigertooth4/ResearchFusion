@@ -61,6 +61,9 @@ struct SettingsView: View {
     @State private var llmKey = AppSettings.llmAPIKey
     @State private var cseKey = AppSettings.cseAPIKey
     @State private var cseCX = AppSettings.cseCX
+    @State private var imageBaseURL = AppSettings.imageBaseURL
+    @State private var imageModel = AppSettings.imageModel
+    @State private var imageKey = AppSettings.imageAPIKey
     @State private var testingWebDAV = false
     @State private var webdavTestResult: String?
     @State private var settingsSyncOperation: String?
@@ -168,6 +171,17 @@ struct SettingsView: View {
                     Text("写文件逐条审批后才执行；iOS 不开放本地 Python。对话 JSON 保存在项目 ai-chats，可导出 Markdown。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("项目封面 AI 生成") {
+                    TextField("图像生成 Base URL", text: $imageBaseURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("图像生成模型", text: $imageModel)
+                        .textInputAutocapitalization(.never)
+                    SecureField("图像生成 API Key", text: $imageKey)
+                    Text("使用 OpenAI 兼容的 /images/generations 接口，根据项目主题生成 3:1 封面。未配置时其他封面来源仍可使用。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("本地文档库") {
                     LabeledContent("项目数量", value: "\(store.projects.count)")
                     LabeledContent("存储位置", value: "文件 App → 我的 iPhone → ResearchFusion")
@@ -210,6 +224,9 @@ struct SettingsView: View {
         AppSettings.llmAPIKey = llmKey
         AppSettings.cseAPIKey = cseKey
         AppSettings.cseCX = cseCX.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppSettings.imageBaseURL = imageBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppSettings.imageModel = imageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppSettings.imageAPIKey = imageKey
     }
 
     private func refreshFromSettings() {
@@ -225,6 +242,9 @@ struct SettingsView: View {
         llmKey = AppSettings.llmAPIKey
         cseKey = AppSettings.cseAPIKey
         cseCX = AppSettings.cseCX
+        imageBaseURL = AppSettings.imageBaseURL
+        imageModel = AppSettings.imageModel
+        imageKey = AppSettings.imageAPIKey
         appearance = UserDefaults.standard.string(forKey: "rf.appearance") ?? "system"
     }
 

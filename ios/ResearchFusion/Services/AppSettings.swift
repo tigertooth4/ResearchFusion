@@ -10,6 +10,8 @@ enum AppSettings {
         static let llmBaseURL = "rf.llm.baseURL"
         static let llmModel = "rf.llm.model"
         static let cseCX = "rf.cse.cx"
+        static let imageBaseURL = "rf.image.baseURL"
+        static let imageModel = "rf.image.model"
     }
 
     private enum Secret {
@@ -18,6 +20,7 @@ enum AppSettings {
         static let zoteroAPIKey = "zotero.apiKey"
         static let llmAPIKey = "llm.apiKey"
         static let cseAPIKey = "cse.apiKey"
+        static let imageAPIKey = "image.apiKey"
     }
 
     private static func value(_ key: String, default fallback: String = "") -> String {
@@ -81,6 +84,19 @@ enum AppSettings {
         set { KeychainStore.set(newValue, for: Secret.cseAPIKey) }
     }
 
+    static var imageBaseURL: String {
+        get { value(Key.imageBaseURL, default: "https://api.openai.com/v1") }
+        set { set(Key.imageBaseURL, newValue) }
+    }
+    static var imageModel: String {
+        get { value(Key.imageModel, default: "gpt-image-1") }
+        set { set(Key.imageModel, newValue) }
+    }
+    static var imageAPIKey: String {
+        get { KeychainStore.string(for: Secret.imageAPIKey) }
+        set { KeychainStore.set(newValue, for: Secret.imageAPIKey) }
+    }
+
     static var webdavConfiguration: WebDAVConfiguration {
         WebDAVConfiguration(url: webdavURL, user: webdavUser, pass: webdavPassword)
     }
@@ -111,7 +127,10 @@ enum AppSettings {
             llmModel: llmModel,
             llmApiKey: llmAPIKey,
             cseCx: cseCX,
-            cseApiKey: cseAPIKey
+            cseApiKey: cseAPIKey,
+            imageBaseUrl: imageBaseURL,
+            imageApiKey: imageAPIKey,
+            imageModel: imageModel
         )
     }
 
@@ -126,6 +145,9 @@ enum AppSettings {
         llmAPIKey = settings.llmApiKey
         cseCX = settings.cseCx
         cseAPIKey = settings.cseApiKey
+        imageBaseURL = settings.imageBaseUrl ?? imageBaseURL
+        imageAPIKey = settings.imageApiKey ?? imageAPIKey
+        imageModel = settings.imageModel ?? imageModel
         UserDefaults.standard.set(settings.appearance, forKey: "rf.appearance")
     }
 

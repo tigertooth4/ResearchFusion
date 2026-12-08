@@ -636,7 +636,7 @@ fn git_snapshot(root: String, message: Option<String>) -> Result<GitStatus, Stri
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ZoteroItem {
+pub struct ZoteroItem {
     key: String,
     title: String,
     year: String,
@@ -648,7 +648,7 @@ pub(crate) struct ZoteroItem {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImportResult {
+pub struct ImportResult {
     slug: String,
     rel_dir: String,   // literature/<slug>
     rel_paper: String, // literature/<slug>/paper.md
@@ -2878,6 +2878,31 @@ fn read_abs_file_b64(path: String) -> Result<String, String> {
 /// v0.11.1 mode："ink" = 提取笔迹（.ink.png，纸底色/阴影全透明，仅保留笔写颜色，RGBA 透明底 PNG）；
 /// None/"gray" = 灰度清晰版（.clean.png，原行为，OCR 前置用）。
 #[tauri::command]
+fn cover_save_data_url(root: String, data_url: String) -> Result<String, String> {
+    imaging::cover_set_data_url(&root, &data_url)
+}
+
+#[tauri::command]
+fn cover_clear(root: String) -> Result<(), String> {
+    imaging::cover_clear(&root)
+}
+
+#[tauri::command]
+async fn cover_generate_ai(
+    root: String,
+    base_url: String,
+    api_key: String,
+    model: String,
+    prompt: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        imaging::cover_generate_ai(&root, &base_url, &api_key, &model, &prompt)
+    })
+    .await
+    .map_err(|e| format!("封面生成任务异常：{e}"))?
+}
+
+#[tauri::command]
 fn image_enhance(root: String, rel: String, mode: Option<String>) -> Result<ImageEnhanceResult, String> {
     let color = matches!(mode.as_deref(), Some("color"));
     let ink = matches!(mode.as_deref(), Some("ink"));
@@ -3414,6 +3439,9 @@ fn main() {
             handwriting_import_pdf,
             read_abs_file_b64,
             image_enhance,
+            cover_save_data_url,
+            cover_clear,
+            cover_generate_ai,
             note_finish_pdf,
             note_scan_build,
             note_scan_finish,

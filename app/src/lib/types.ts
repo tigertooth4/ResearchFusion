@@ -44,6 +44,10 @@ export interface ApiKeys {
   oxrApiUrl: string;
   /** SoMark OXR API Key（sk-…，somark.cn/workbench/apikey 获取） */
   oxrApiKey: string;
+  /** 封面图像生成（OpenAI 兼容 /images/generations） */
+  imageBaseUrl: string;
+  imageApiKey: string;
+  imageModel: string;
   googleCseKey: string;
   googleCseCx: string;
   /** Zotero Web API Key（zotero.org → Settings → Feeds/API；iPad 等读不到本地库时用） */

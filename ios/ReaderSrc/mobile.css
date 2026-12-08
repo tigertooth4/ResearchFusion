@@ -29,7 +29,7 @@ button { color: var(--accent); background: var(--paper); border: 1px solid var(-
 #reader-loading, #reader-error { padding: 60px 24px; text-align: center; color: var(--muted); }
 #reader-error { color: #d44; white-space: pre-wrap; }
 #paper-host { width: min(100%, 900px); margin: 0 auto; padding: 14px 10px calc(40px + env(safe-area-inset-bottom)); }
-.paper-page { position: relative; margin: 0 auto 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 16px rgba(0,0,0,.05); overflow: clip; scroll-margin-top: 64px; }
+.paper-page { position: relative; margin: 0 auto 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 16px rgba(0,0,0,.05); overflow: clip; scroll-margin-top: 64px; content-visibility: auto; contain-intrinsic-size: auto 900px; }
 .paper-page-body { padding: 26px clamp(18px, 5vw, 58px) 30px; font-size: calc(17px * var(--reader-scale)); line-height: 1.72; overflow-wrap: break-word; }
 .paper-page-body p { margin: .68em 0; }
 .paper-page-body h1, .paper-page-body h2, .paper-page-body h3, .paper-page-body h4 { color: var(--ink); line-height: 1.32; scroll-margin-top: 68px; }

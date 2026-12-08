@@ -13,12 +13,17 @@ struct ResearchFusionApp: App {
         }
     }
 
+    init() {
+        TablerIcons.registerFont()
+    }
+
     var body: some Scene {
         WindowGroup {
             HomeView()
                 .environmentObject(store)
                 .preferredColorScheme(colorScheme)
                 .tint(Color(red: 0.43, green: 0.16, blue: 0.58))
+                .task { ReaderWebRuntime.warmUp() }
         }
     }
 }

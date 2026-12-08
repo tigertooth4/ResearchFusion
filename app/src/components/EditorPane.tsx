@@ -29,6 +29,8 @@ import type { FusionNote } from "../lib/types";
 import FusionView from "./FusionView";
 import FlipCompare from "./FlipCompare";
 import PaperReader from "./PaperReader";
+import TablerIcon from "./TablerIcon";
+import { COVER_FILE, tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
 import { EDITOR_THEME_CSS } from "../lib/themeCss";
 import type { ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
@@ -647,6 +649,7 @@ interface Props {
   onOpenFile?: (rel: string) => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
+  onEditProjectAppearance?: (tab: "icon" | "cover") => void;
 }
 
 interface Tab {
@@ -1625,8 +1628,28 @@ const highlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--ink-secondary)", fontStyle: "italic" },
 ]);
 
-function NotionPage({ md, rel, root }: { md: string; rel: string; root: string }) {
+function NotionPage({
+  md,
+  rel,
+  root,
+  project,
+  refreshTree,
+  onEdit,
+}: {
+  md: string;
+  rel: string;
+  root: string;
+  project: ProjectMeta;
+  refreshTree: number;
+  onEdit: (tab: "icon" | "cover") => void;
+}) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [cover, setCover] = useState<string | null>(null);
+  useEffect(() => {
+    let dead = false;
+    imageDataUrl(root, COVER_FILE).then((url) => { if (!dead) setCover(url); }).catch(() => { if (!dead) setCover(null); });
+    return () => { dead = true; };
+  }, [root, refreshTree]);
   const page = useMemo(() => {
     const frontmatter = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
     const body = frontmatter ? md.slice(frontmatter[0].length) : md;
@@ -1643,14 +1666,26 @@ function NotionPage({ md, rel, root }: { md: string; rel: string; root: string }
   }, [page.bodyHtml, root, rel]);
   return (
     <article className="notion-page">
-      <div className="notion-page-banner" aria-hidden="true">
-        <div className="notion-banner-orbit notion-banner-orbit-one" />
-        <div className="notion-banner-orbit notion-banner-orbit-two" />
-        <div className="notion-banner-grid" />
-        <span className="notion-banner-caption">RESEARCH · CONNECT · DISCOVER</span>
+      <div
+        className={`notion-page-banner ${cover ? "has-cover" : ""}`}
+        style={cover ? { backgroundImage: `url(${cover})` } : undefined}
+      >
+        {!cover && (
+          <>
+            <div className="notion-banner-orbit notion-banner-orbit-one" />
+            <div className="notion-banner-orbit notion-banner-orbit-two" />
+            <div className="notion-banner-grid" />
+            <span className="notion-banner-caption">RESEARCH · CONNECT · DISCOVER</span>
+          </>
+        )}
+        <button className="notion-cover-edit" onClick={(event) => { event.stopPropagation(); onEdit("cover"); }}>
+          更换封面
+        </button>
       </div>
       <div className="notion-page-content">
-        <div className="notion-page-icon" aria-hidden="true">{rel.split("/").pop()?.slice(0, 1).toUpperCase() || "R"}</div>
+        <button className="notion-page-icon" onClick={() => onEdit("icon")} title="更换项目图标" aria-label="更换项目图标">
+          {tablerName(project.icon) ? <TablerIcon icon={project.icon} size={26} /> : (project.icon ?? rel.split("/").pop()?.slice(0, 1).toUpperCase() ?? "R")}
+        </button>
         <h1 className="notion-page-title">{page.title}</h1>
         {page.fmHtml && <div className="notion-properties" dangerouslySetInnerHTML={{ __html: page.fmHtml }} />}
         <div className="notion-page-divider" />
@@ -1661,7 +1696,7 @@ function NotionPage({ md, rel, root }: { md: string; rel: string; root: string }
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2780,7 +2815,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
         {!isMediaTab && notionOn && (
           <div className="notion-page-scroll">
-            <NotionPage key={active} md={notionMd} rel={active} root={project.root} />
+            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} />
           </div>
         )}
         {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (

@@ -48,7 +48,7 @@ pub(crate) struct SyncPlanItem {
 
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SyncReport {
+pub struct SyncReport {
     pushed: Vec<String>,
     pulled: Vec<String>,
     conflicts: Vec<String>,
@@ -263,15 +263,21 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
     dav_log(log_path, &format!("远端目录 {remote_dir}"));
     let dav = DavClient::new(cfg)?.with_log(log_path);
     // 确保远端目录存在（逐级建，mkcol 幂等，405 视为已存在）
+    // v0.11.61：MKCOL 失败必须立即显形——此前静默吞掉，随后 PROPFIND 404（远端根本没建上）
+    // 让用户看到一条莫名其妙的报错（坚果云首同步实测）。
     {
         let mut acc = String::new();
         for seg in remote_dir.split('/') {
             if seg.is_empty() { continue; }
             if !acc.is_empty() { acc.push('/'); }
             acc.push_str(seg);
-            let r = dav.mkcol(&acc);
-            dav_log(log_path, &format!("MKCOL {acc} → {}", if r.is_ok() { "ok/已存在" } else { "失败（将在后续请求显形）" }));
-            let _ = r;
+            match dav.mkcol(&acc) {
+                Ok(()) => dav_log(log_path, &format!("MKCOL {acc} → ok/已存在")),
+                Err(e) => {
+                    dav_log(log_path, &format!("MKCOL {acc} → 失败：{e}"));
+                    return Err(format!("创建远端目录 {acc} 失败（请检查 WebDAV 账号写权限与地址）：{e}"));
+                }
+            }
         }
     }
 
@@ -431,7 +437,7 @@ impl DirectionMode {
 
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DirectionPreview {
+pub struct DirectionPreview {
     mode: String,
     remote_dir: String,
     local_files: usize,
@@ -447,7 +453,7 @@ pub(crate) struct DirectionPreview {
 
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DirectionReport {
+pub struct DirectionReport {
     mode: String,
     pushed: Vec<String>,
     pulled: Vec<String>,
@@ -773,6 +779,12 @@ pub(crate) struct SyncedSettings {
     embedding_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     embedding_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_model: Option<String>,
 }
 
 impl SyncedSettings {
@@ -795,6 +807,9 @@ impl SyncedSettings {
             self.llm_audit_model.as_deref().unwrap_or(""),
             self.embedding_model.as_deref().unwrap_or(""),
             self.embedding_api_key.as_deref().unwrap_or(""),
+            self.image_base_url.as_deref().unwrap_or(""),
+            self.image_api_key.as_deref().unwrap_or(""),
+            self.image_model.as_deref().unwrap_or(""),
         ];
         if base.iter().any(|value| value.len() > 16 * 1024) || extra.iter().any(|value| value.len() > 16 * 1024) {
             return Err("设置字段过长，已拒绝同步。".into());
@@ -805,7 +820,7 @@ impl SyncedSettings {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SettingsReceipt {
+pub struct SettingsReceipt {
     path: String,
     bytes: usize,
 }

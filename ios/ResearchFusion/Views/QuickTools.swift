@@ -403,14 +403,13 @@ struct QuickNoteSheet: View {
     }
 
     private func startRecording() {
-        let session = AVAudioSession.sharedInstance()
-        switch session.recordPermission {
+        switch AVAudioApplication.shared.recordPermission {
         case .granted:
             if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
         case .denied:
             errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
         case .undetermined:
-            session.requestRecordPermission { granted in
+            AVAudioApplication.requestRecordPermission { granted in
                 DispatchQueue.main.async {
                     if granted {
                         if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }

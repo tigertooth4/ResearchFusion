@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class LibraryStore: ObservableObject {
@@ -8,6 +9,8 @@ final class LibraryStore: ObservableObject {
     @Published var query = ""
     @Published private(set) var searchHits: [ProjectSearchHit] = []
     @Published private(set) var isSearching = false
+    @Published private(set) var syncInProgress = false
+    @Published private(set) var syncProgress: String?
     @Published var errorMessage: String?
     @Published var notice: String?
 
@@ -17,6 +20,7 @@ final class LibraryStore: ObservableObject {
     private let recentPagesKey = "researchfusion.ios.recentPages.v1"
     private static let recentPagesLimit = 12
     private var searchTask: Task<Void, Never>?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     @Published private(set) var recentPages: [RecentPage] = []
 
@@ -68,6 +72,30 @@ final class LibraryStore: ObservableObject {
             selectedProjectID = project.id
             save()
             notice = "已导入项目「\(project.name)」"
+        }
+    }
+
+    /// 从项目根同步图标选择；封面文件由项目页按 cover.jpg 直接读取。
+    func refreshProjectAppearances() {
+        var changed = false
+        for index in projects.indices {
+            let icon = repository.readIcon(project: projects[index])
+            if icon != projects[index].icon {
+                projects[index].icon = icon
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
+    func setProjectIcon(_ project: ResearchProject, icon: String?) {
+        guard let index = projects.firstIndex(of: project) else { return }
+        do {
+            try repository.writeIcon(project: project, icon: icon)
+            projects[index].icon = icon
+            save()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -161,6 +189,151 @@ final class LibraryStore: ObservableObject {
             } catch {
                 self?.errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// 开始一次应用级 WebDAV 同步。视图关闭后任务仍继续，前台由 syncProgress 展示。
+    /// 使用 UIKit 的后台任务断言争取退出前台后的完成时间；系统到期时会主动结束断言。
+    @discardableResult
+    func beginBackgroundSync(_ title: String) -> Bool {
+        guard !syncInProgress else { return false }
+        syncInProgress = true
+        syncProgress = title
+        endBackgroundAssertion()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "ResearchFusion WebDAV Sync") { [weak self] in
+            Task { @MainActor in self?.endBackgroundAssertion() }
+        }
+        return true
+    }
+
+    func updateSyncProgress(_ title: String) {
+        if syncInProgress { syncProgress = title }
+    }
+
+    func endBackgroundSync() {
+        guard syncInProgress else { return }
+        syncInProgress = false
+        syncProgress = nil
+        endBackgroundAssertion()
+    }
+
+    private func endBackgroundAssertion() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
+    }
+
+    /// 远端 `ResearchFusion/` 下的项目目录名，用于发现尚未下载到本机的项目。
+    func remoteProjectNames() async throws -> [String] {
+        try await CoreService.remoteProjects(configuration: AppSettings.webdavConfiguration)
+    }
+
+    /// 把远端独有项目创建到本机，并以远端为权威端下载全部内容。
+    /// 失败时删除刚创建的空项目，避免留下半成品。
+    func importRemoteProject(named remoteName: String) async throws -> (ResearchProject, String) {
+        let project = try repository.createProjectForRemoteImport(name: remoteName)
+        do {
+            let report = try await CoreService.executeMirror(
+                project: project,
+                repository: repository,
+                configuration: AppSettings.webdavConfiguration,
+                mode: .mirrorRemote
+            )
+            projects.append(project)
+            selectedProjectID = project.id
+            refreshProjectAppearances()
+            save()
+            rebuildIndex(for: project)
+            return (project, report.summary)
+        } catch {
+            try? repository.deleteProject(project)
+            throw error
+        }
+    }
+
+    /// 库级同步：先发现并下载远端独有项目，再同步本机已有项目。
+    /// “以本地为准”不自动下载，避免用空项目覆盖远端权威数据。
+    func performLibrarySync(mode: LibrarySyncMode) async -> [ProjectSyncLine] {
+        var lines: [ProjectSyncLine] = []
+        if mode != .mirrorLocal {
+            updateSyncProgress("正在发现远端项目…")
+            do {
+                let remoteNames = try await CoreService.remoteProjects(configuration: AppSettings.webdavConfiguration)
+                let localNames = Set(projects.map(\.name))
+                for remoteName in remoteNames where !localNames.contains(remoteName) {
+                    updateSyncProgress("正在下载远端项目 \(remoteName)…")
+                    do {
+                        let (project, summary) = try await importRemoteProject(named: remoteName)
+                        lines.append(ProjectSyncLine(
+                            projectID: project.id,
+                            text: "已下载远端项目「\(project.name)」：\(summary)"
+                        ))
+                    } catch {
+                        lines.append(ProjectSyncLine(
+                            projectID: UUID(),
+                            text: "下载远端项目「\(remoteName)」失败：\(error.localizedDescription)"
+                        ))
+                    }
+                }
+            } catch {
+                lines.append(ProjectSyncLine(
+                    projectID: UUID(),
+                    text: "读取远端项目列表失败：\(error.localizedDescription)"
+                ))
+            }
+        }
+        for project in projects {
+            updateSyncProgress("正在同步 \(project.name)…")
+            let text: String
+            do {
+                if mode == .merge {
+                    let report = try await CoreService.synchronize(
+                        project: project,
+                        repository: repository,
+                        configuration: AppSettings.webdavConfiguration
+                    )
+                    text = report.summary
+                } else if let mirror = mode.mirrorMode {
+                    let preview = try await CoreService.previewMirror(
+                        project: project,
+                        repository: repository,
+                        configuration: AppSettings.webdavConfiguration,
+                        mode: mirror
+                    )
+                    if preview.blocked {
+                        text = preview.blockReason ?? "已被安全保护阻止"
+                    } else if preview.changeCount == 0 {
+                        text = "已一致"
+                    } else {
+                        let report = try await CoreService.executeMirror(
+                            project: project,
+                            repository: repository,
+                            configuration: AppSettings.webdavConfiguration,
+                            mode: mirror
+                        )
+                        text = report.summary
+                    }
+                } else {
+                    text = "未知同步模式"
+                }
+            } catch {
+                text = error.localizedDescription
+            }
+            lines.append(ProjectSyncLine(projectID: project.id, text: text))
+            rebuildIndex(for: project)
+        }
+        return lines
+    }
+
+    /// 重建全部项目的搜索索引（v0.5.2：首页右上角菜单入口）。
+    func rebuildAllIndexes(showNotice: Bool = false) {
+        let repository = self.repository
+        let projects = self.projects
+        Task { [weak self] in
+            for project in projects {
+                try? await SearchService.rebuildIndex(project: project, repository: repository)
+            }
+            if showNotice { self?.notice = "已重建 \(projects.count) 个项目的搜索索引" }
         }
     }
 

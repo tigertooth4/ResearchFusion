@@ -13,6 +13,9 @@ export interface SyncableSettings {
   llmApiKey: string;
   cseCx: string;
   cseApiKey: string;
+  imageBaseUrl?: string;
+  imageApiKey?: string;
+  imageModel?: string;
   pdfEngine?: PdfEngine;
   handwritingEngine?: NonNullable<Preferences["handwritingEngine"]>;
   paddleApiUrl?: string;
@@ -36,6 +39,9 @@ export function syncableSettingsFromPrefs(prefs: Preferences): SyncableSettings 
     llmApiKey: prefs.apiKeys.llmApiKey,
     cseCx: prefs.apiKeys.googleCseCx,
     cseApiKey: prefs.apiKeys.googleCseKey,
+    imageBaseUrl: prefs.apiKeys.imageBaseUrl,
+    imageApiKey: prefs.apiKeys.imageApiKey,
+    imageModel: prefs.apiKeys.imageModel,
     pdfEngine: prefs.pdfEngine ?? "mineru",
     handwritingEngine: prefs.handwritingEngine ?? "mineru",
     paddleApiUrl: prefs.apiKeys.paddleApiUrl,
@@ -76,6 +82,9 @@ export function applySyncableSettings(
   setApi("llmApiKey", remote.llmApiKey);
   setApi("googleCseCx", remote.cseCx);
   setApi("googleCseKey", remote.cseApiKey);
+  setApi("imageBaseUrl", remote.imageBaseUrl);
+  setApi("imageApiKey", remote.imageApiKey);
+  setApi("imageModel", remote.imageModel);
   setApi("paddleApiUrl", remote.paddleApiUrl);
   setApi("paddleApiKey", remote.paddleApiKey);
   setApi("llmAuditModel", remote.llmAuditModel);

@@ -1,4 +1,6 @@
+import CoreText
 import Foundation
+import SwiftUI
 
 // 与桌面版 src/lib/types.ts 保持同一组项目类型和六目录约定。
 enum ProjectType: String, Codable, CaseIterable, Identifiable {
@@ -26,6 +28,7 @@ struct ResearchProject: Identifiable, Codable, Hashable {
     var isFavorite: Bool
     var lastOpenedAt: Date
     var createdAt: Date
+    var icon: String?
 
     init(
         id: UUID = UUID(),
@@ -34,7 +37,8 @@ struct ResearchProject: Identifiable, Codable, Hashable {
         relativePath: String,
         isFavorite: Bool = false,
         lastOpenedAt: Date = .now,
-        createdAt: Date = .now
+        createdAt: Date = .now,
+        icon: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -43,6 +47,7 @@ struct ResearchProject: Identifiable, Codable, Hashable {
         self.isFavorite = isFavorite
         self.lastOpenedAt = lastOpenedAt
         self.createdAt = createdAt
+        self.icon = icon
     }
 }
 
@@ -129,5 +134,63 @@ extension String {
 
     var deletingPathExtension: String {
         (self as NSString).deletingPathExtension
+    }
+}
+
+
+// MARK: - Tabler Icons（MIT，项目图标库）
+
+struct TablerIconInfo: Decodable {
+    let n: String
+    let c: String
+}
+
+enum TablerIcons {
+    static let entries: [TablerIconInfo] = {
+        guard let url = Bundle.main.resourceURL?
+            .appendingPathComponent("Reader/tabler-icons.json"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(TablerCatalog.self, from: data) else { return [] }
+        return catalog.icons
+    }()
+
+    private static let byName: [String: String] = Dictionary(
+        uniqueKeysWithValues: entries.map { ($0.n, $0.c) }
+    )
+
+    private struct TablerCatalog: Decodable { let icons: [TablerIconInfo] }
+
+    @discardableResult
+    static func registerFont() -> Bool {
+        guard let url = Bundle.main.resourceURL?
+            .appendingPathComponent("Reader/tabler-icons.ttf") else { return false }
+        return CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+
+    static func character(_ icon: String?) -> String? {
+        guard let icon, icon.hasPrefix("tabler:") else { return nil }
+        let name = String(icon.dropFirst("tabler:".count))
+        guard let hex = byName[name], let scalar = UnicodeScalar(Int(hex, radix: 16) ?? 0) else { return nil }
+        return String(Character(scalar))
+    }
+}
+
+struct ProjectIconView: View {
+    let icon: String?
+    let fallback: String
+    let size: CGFloat
+
+    var body: some View {
+        if let glyph = TablerIcons.character(icon) {
+            Text(glyph)
+                .font(.custom("tabler-icons", size: size))
+                .foregroundStyle(.secondary)
+                .frame(width: size + 5, height: size + 5)
+        } else {
+            Text(fallback)
+                .font(.system(size: size * 0.82, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: size + 5, height: size + 5)
+        }
     }
 }

@@ -28,6 +28,8 @@ import { emitOcrDone } from "../lib/proofreadBus";
 import { invalidateMentionCache } from "./PaperReader";
 import { convertFinish, convertProgress, convertStart, emitPdfConverted } from "../lib/convertBus";
 import type { FsItem, PdfEngine, ProjectMeta, SearchHit } from "../lib/types";
+import TablerIcon from "./TablerIcon";
+import { tablerName } from "../lib/projectAppearance";
 
 // —— 收藏（按项目根目录持久化到 localStorage） ——
 const FAV_KEY = "researchfusion.favorites.v1";
@@ -58,6 +60,7 @@ interface Props {
   onRenameProject: (root: string, name: string) => void;
   onDeleteProject: (root: string) => void;
   onToggleFavorite: (root: string) => void;
+  onEditAppearance: (root: string, tab: "icon" | "cover") => void;
   onOpenProject: () => void;
   onNewProject: () => void;
   onOpenPalette: () => void;
@@ -254,6 +257,7 @@ export default function Sidebar(props: Props) {
     onRenameProject,
     onDeleteProject,
     onToggleFavorite,
+    onEditAppearance,
     onOpenProject,
     onNewProject,
     onOpenPalette,
@@ -886,7 +890,7 @@ export default function Sidebar(props: Props) {
             <p className="notion-sidebar-label">Recent</p>
             {recent.map((project) => (
               <button key={project.root} className="notion-nav-row" onClick={() => onSelect(project.root)} title={project.root}>
-                <span className="notion-project-glyph">{project.icon ?? project.name.slice(0, 1)}</span>
+                <span className="notion-project-glyph">{tablerName(project.icon) ? <TablerIcon icon={project.icon} size={16} /> : (project.icon ?? project.name.slice(0, 1))}</span>
                 <span className="truncate">{project.name}</span>
               </button>
             ))}
@@ -925,7 +929,7 @@ export default function Sidebar(props: Props) {
                     <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
                   </button>
                   <button className="notion-project-select" onClick={() => onSelect(project.root)} title={project.root} aria-current={selected ? "page" : undefined}>
-                    <span className="notion-project-glyph">{project.icon ?? project.name.slice(0, 1)}</span>
+                    <span className="notion-project-glyph">{tablerName(project.icon) ? <TablerIcon icon={project.icon} size={16} /> : (project.icon ?? project.name.slice(0, 1))}</span>
                     {renamingRoot === project.root ? (
                       <input
                         className="native-field notion-rename-input"
@@ -968,6 +972,7 @@ export default function Sidebar(props: Props) {
         <div className="notion-menu fixed z-[70] min-w-[184px] py-1" style={{ left: projectMenu.x, top: projectMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
           <button className="notion-menu-item" onClick={() => { onRenameProject(projectMenu.project.root, projectMenu.project.name); setRenamingRoot(projectMenu.project.root); setRenameValue(projectMenu.project.name); setProjectMenu(null); }}>重命名</button>
           <button className="notion-menu-item" onClick={() => { onToggleFavorite(projectMenu.project.root); setProjectMenu(null); }}>{projectMenu.project.favorite ? "取消收藏" : "设为 Favorite"}</button>
+          <button className="notion-menu-item" onClick={() => { onEditAppearance(projectMenu.project.root, "icon"); setProjectMenu(null); }}>图标与封面…</button>
           <button className="notion-menu-item" onClick={() => { navigator.clipboard.writeText(projectMenu.project.root).then(() => onInfo("已复制项目路径")).catch((e) => onError(String(e))); setProjectMenu(null); }}>复制项目路径</button>
           <div className="my-1 border-t border-[var(--border)]" />
           <button className="notion-menu-item notion-menu-danger" onClick={() => { onDeleteProject(projectMenu.project.root); setProjectMenu(null); }}>从列表移除…</button>

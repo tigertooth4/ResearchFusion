@@ -11,6 +11,8 @@ char *rf_rebuild_index_json(const char *root);
 /// config_json: {"url":"…","user":"…","pass":"…"}
 char *rf_webdav_test_json(const char *config_json);
 char *rf_webdav_sync_json(const char *root, const char *config_json);
+/// 列出远端 ResearchFusion/ 下的项目目录名（排除 .settings 与隐藏目录）。
+char *rf_webdav_remote_projects_json(const char *config_json);
 /// mode: mirrorLocal / mirrorRemote。镜像执行前必须预览；核心在执行时仍会重新检查 50% 删除保护。
 char *rf_webdav_mirror_preview_json(const char *root, const char *config_json, const char *mode);
 char *rf_webdav_mirror_execute_json(const char *root, const char *config_json, const char *mode);
@@ -21,6 +23,12 @@ char *rf_settings_download_json(const char *config_json);
 /// config_json: {"apiKey":"…","userId":"…","webdavUrl":"…","webdavUser":"…","webdavPass":"…"}
 char *rf_zotero_list_json(const char *config_json);
 char *rf_zotero_import_json(const char *root, const char *config_json, const char *key);
+
+/// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 cover.jpg。
+char *rf_cover_save_base64_json(const char *root, const char *data_url);
+char *rf_cover_clear_json(const char *root);
+/// config_json: {"baseUrl":"…","apiKey":"…","model":"gpt-image-1"}；prompt 为项目主题描述。
+char *rf_cover_generate_ai_json(const char *root, const char *config_json, const char *prompt);
 
 /// config_json: {"oxrUrl":"https://somark.cn","oxrKey":"…"}；仅开放 SoMark OXR。
 char *rf_pdf_convert_json(const char *root, const char *rel, const char *config_json);

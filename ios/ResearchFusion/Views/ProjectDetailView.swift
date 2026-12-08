@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct ProjectDetailView: View {
@@ -13,9 +14,10 @@ struct ProjectDetailView: View {
     @State private var newFileName = ""
     @State private var activeDocument: DocumentRoute?
     @State private var showZotero = false
-    @State private var isSyncing = false
     @State private var syncPreview: WebDAVSyncPreview?
-    @State private var syncProgressTitle = "WebDAV 同步中…"
+    @State private var showIconPicker = false
+    @State private var showCoverPicker = false
+    @State private var coverImage: UIImage?
 
     private var project: ResearchProject? { store.project(id: projectID) }
 
@@ -32,8 +34,20 @@ struct ProjectDetailView: View {
         .navigationDestination(item: $activeDocument) { route in
             DocumentView(project: route.project, file: route.file)
         }
-        .toolbar { toolbarContent }
-        .task(id: project?.relativePath) { reload() }
+        .task(id: project?.relativePath) {
+            reload()
+            loadAppearance()
+        }
+        .sheet(isPresented: $showIconPicker) {
+            if let project { IconPickerSheet(project: project) }
+        }
+        .sheet(isPresented: $showCoverPicker) {
+            if let project {
+                CoverPickerSheet(project: project) {
+                    loadAppearance()
+                }
+            }
+        }
         .sheet(isPresented: $showZotero) {
             if let project {
                 ZoteroLibraryView(project: project) { result in
@@ -54,14 +68,6 @@ struct ProjectDetailView: View {
                 let mode = preview.mode
                 syncPreview = nil
                 executeMirror(mode)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if isSyncing {
-                Label(syncProgressTitle, systemImage: "arrow.triangle.2.circlepath")
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 18)
             }
         }
         .alert("新建 Markdown 笔记", isPresented: $showNewFile) {
@@ -100,6 +106,12 @@ struct ProjectDetailView: View {
     private func fileList(project: ResearchProject) -> some View {
         List {
             Section {
+                appearanceHeader(project: project)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+
+            Section {
                 HStack(spacing: 12) {
                     Label(project.type.rawValue, systemImage: project.type.symbol)
                     Spacer()
@@ -125,6 +137,68 @@ struct ProjectDetailView: View {
         }
         .listStyle(.insetGrouped)
         .refreshable { reload() }
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Spacer(minLength: 0)
+                actionBar
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func appearanceHeader(project: ResearchProject) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let coverImage {
+                        Image(uiImage: coverImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        CoverStyleArtwork(preset: .defaultCover, compact: true)
+                    }
+                }
+                .frame(height: 154)
+                .clipped()
+                Button {
+                    showCoverPicker = true
+                } label: {
+                    Label("更换封面", systemImage: "photo")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    showIconPicker = true
+                } label: {
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 26)
+                        .frame(width: 38, height: 38)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更换项目图标")
+                Text(project.name)
+                    .font(.system(size: 23, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+        }
+    }
+
+    private func loadAppearance() {
+        guard let project else { coverImage = nil; return }
+        coverImage = store.repository.coverImage(project: project)
     }
 
     @ViewBuilder
@@ -159,41 +233,65 @@ struct ProjectDetailView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button { showNewFile = true } label: { Image(systemName: "square.and.pencil") }
-                .accessibilityLabel("新建笔记")
+    // MARK: - 底部居中工具栏（v0.5.2：取代原右上角铅笔与「…」菜单）
+
+    private func barLabel(_ title: String, symbol: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
         }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("双向合并（不传播删除）") { synchronize() }
-                .disabled(isSyncing)
-        }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
-                .disabled(isSyncing)
-        }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("以远端为准（先预览）") { previewMirror(.mirrorRemote) }
-                .disabled(isSyncing)
-        }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("从 Zotero 导入") { showZotero = true }
-        }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("重建搜索索引") {
-                if let project { store.rebuildIndex(for: project, showNotice: true) }
+        .foregroundStyle(.primary)
+        .frame(width: 60, height: 50)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var actionBar: some View {
+        HStack(spacing: 2) {
+            Button {
+                showNewFile = true
+            } label: {
+                barLabel("新建笔记", symbol: "square.and.pencil")
             }
-        }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("重命名项目") {
-                name = project?.name ?? ""
-                showRename = true
+            .buttonStyle(.plain)
+            .accessibilityLabel("新建笔记")
+
+            Menu {
+                Button("双向合并（不传播删除）") { synchronize() }
+                Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
+                Button("以远端为准（先预览）") { previewMirror(.mirrorRemote) }
+            } label: {
+                barLabel("同步", symbol: "arrow.triangle.2.circlepath")
             }
+            .accessibilityLabel("同步")
+
+            Menu {
+                Button("从 Zotero 导入") { showZotero = true }
+                Button("重建搜索索引") {
+                    if let project { store.rebuildIndex(for: project, showNotice: true) }
+                }
+                Button("重命名项目") {
+                    name = project?.name ?? ""
+                    showRename = true
+                }
+                Button("删除项目", role: .destructive) { showDelete = true }
+            } label: {
+                barLabel("更多", symbol: "ellipsis")
+            }
+            .accessibilityLabel("更多")
         }
-        ToolbarItem(placement: .secondaryAction) {
-            Button("删除项目", role: .destructive) { showDelete = true }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .disabled(store.syncInProgress)
     }
 
     private func reload() {
@@ -201,6 +299,8 @@ struct ProjectDetailView: View {
         do {
             nodes = try store.repository.scan(project: project)
             loadError = nil
+            store.refreshProjectAppearances()
+            loadAppearance()
         } catch {
             loadError = error.localizedDescription
         }
@@ -216,11 +316,11 @@ struct ProjectDetailView: View {
     }
 
     private func synchronize() {
-        guard let project, !isSyncing else { return }
-        isSyncing = true
-        syncProgressTitle = "双向合并中…"
+        guard let project, !store.syncInProgress else { return }
+        guard store.beginBackgroundSync("双向合并中…") else { return }
         loadError = nil
         Task {
+            defer { store.endBackgroundSync() }
             do {
                 let report = try await CoreService.synchronize(
                     project: project,
@@ -233,16 +333,15 @@ struct ProjectDetailView: View {
             } catch {
                 loadError = error.localizedDescription
             }
-            isSyncing = false
         }
     }
 
     private func previewMirror(_ mode: WebDAVMirrorMode) {
-        guard let project, !isSyncing else { return }
-        isSyncing = true
-        syncProgressTitle = "正在检查同步变更…"
+        guard let project, !store.syncInProgress else { return }
+        guard store.beginBackgroundSync("正在检查同步变更…") else { return }
         loadError = nil
         Task {
+            defer { store.endBackgroundSync() }
             do {
                 let preview = try await CoreService.previewMirror(
                     project: project,
@@ -250,7 +349,10 @@ struct ProjectDetailView: View {
                     configuration: AppSettings.webdavConfiguration,
                     mode: mode
                 )
-                if preview.changeCount == 0 {
+                if preview.blocked {
+                    // v0.5.2：被阻止的预览（如远端目录不存在）也要展示原因，而不是误报「已一致」。
+                    syncPreview = preview
+                } else if preview.changeCount == 0 {
                     store.notice = "本地与远端已一致，无需执行镜像同步"
                 } else {
                     syncPreview = preview
@@ -258,16 +360,15 @@ struct ProjectDetailView: View {
             } catch {
                 loadError = error.localizedDescription
             }
-            isSyncing = false
         }
     }
 
     private func executeMirror(_ mode: WebDAVMirrorMode) {
-        guard let project, !isSyncing else { return }
-        isSyncing = true
-        syncProgressTitle = "\(mode.title)同步中…"
+        guard let project, !store.syncInProgress else { return }
+        guard store.beginBackgroundSync("\(mode.title)同步中…") else { return }
         loadError = nil
         Task {
+            defer { store.endBackgroundSync() }
             do {
                 let report = try await CoreService.executeMirror(
                     project: project,
@@ -281,13 +382,13 @@ struct ProjectDetailView: View {
             } catch {
                 loadError = error.localizedDescription
             }
-            isSyncing = false
         }
     }
 }
 
 
-private struct SyncPreviewSheet: View {
+/// 镜像同步预览确认面板；项目详情页与库级同步面板共用。
+struct SyncPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let preview: WebDAVSyncPreview
     let onConfirm: () -> Void
@@ -356,6 +457,442 @@ private struct SyncPreviewSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 项目图标选择
+
+private struct IconPickerSheet: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let project: ResearchProject
+    @State private var query = ""
+
+    private var filtered: [TablerIconInfo] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return q.isEmpty ? TablerIcons.entries : TablerIcons.entries.filter { $0.n.contains(q) }
+    }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(filtered, id: \.n) { icon in
+                        Button {
+                            store.setProjectIcon(project, icon: "tabler:\(icon.n)")
+                            dismiss()
+                        } label: {
+                            iconGlyph(icon)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(project.icon == "tabler:\(icon.n)" ? Color.accentColor.opacity(0.18) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 24)
+            }
+            .overlay {
+                if TablerIcons.entries.isEmpty {
+                    ContentUnavailableView("图标库未加载", systemImage: "square.grid.2x2", description: Text("请重新生成 Reader 资源，确保 tabler-icons.json 已打包。"))
+                }
+            }
+            .searchable(text: $query, prompt: "搜索 \(TablerIcons.entries.count) 个 Tabler 图标")
+            .navigationTitle("选择项目图标")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if project.icon != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("移除") {
+                            store.setProjectIcon(project, icon: nil)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func iconGlyph(_ icon: TablerIconInfo) -> some View {
+        if let cp = Int(icon.c, radix: 16), let scalar = UnicodeScalar(cp) {
+            Text(String(Character(scalar)))
+                .font(.custom("tabler-icons", size: 23))
+                .foregroundStyle(.primary)
+        } else {
+            Image(systemName: "questionmark")
+        }
+    }
+}
+
+// MARK: - 封面风格
+
+private struct CoverStylePreset: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let colors: [Color]
+    let accent: Color
+    let variant: Int
+
+    static let all: [CoverStylePreset] = [
+        .init(id: "aurora", name: "极光", colors: [Color(hex: 0x172a46), Color(hex: 0x3e5c76), Color(hex: 0x9ab6a6)], accent: .mint, variant: 0),
+        .init(id: "kraft", name: "牛皮纸", colors: [Color(hex: 0xe8ddc5), Color(hex: 0xcbb894)], accent: .brown, variant: 1),
+        .init(id: "grid", name: "坐标纸", colors: [Color(hex: 0xe9efe8), Color(hex: 0xd5e4d8)], accent: .green, variant: 2),
+        .init(id: "ink", name: "墨迹", colors: [Color(hex: 0x33404a), Color(hex: 0x111820)], accent: .white, variant: 3),
+        .init(id: "sunset", name: "暮色", colors: [Color(hex: 0xe9b7a0), Color(hex: 0xb9757a), Color(hex: 0x45364e)], accent: .orange, variant: 4),
+        .init(id: "ocean", name: "深海", colors: [Color(hex: 0x06283d), Color(hex: 0x0f6a7a)], accent: .cyan, variant: 5),
+        .init(id: "lavender", name: "雾紫", colors: [Color(hex: 0xe7def2), Color(hex: 0xb9a7cf)], accent: .purple, variant: 6),
+        .init(id: "paper", name: "纸白", colors: [Color(hex: 0xfbfaf6), Color(hex: 0xe9e5da)], accent: .red, variant: 7),
+        .init(id: "forest", name: "森林", colors: [Color(hex: 0xcbdcce), Color(hex: 0x52705b)], accent: .green, variant: 8),
+        .init(id: "night", name: "星夜", colors: [Color(hex: 0x111827), Color(hex: 0x28324b)], accent: .yellow, variant: 9),
+        .init(id: "terracotta", name: "陶土", colors: [Color(hex: 0xd9a38b), Color(hex: 0xa85746)], accent: .orange, variant: 10),
+        .init(id: "mint", name: "薄荷", colors: [Color(hex: 0xd9f2e5), Color(hex: 0x93cbb6)], accent: .teal, variant: 11),
+    ]
+
+    static let defaultCover = all[2]
+}
+
+private struct CoverStyleArtwork: View {
+    let preset: CoverStylePreset
+    var compact = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            ZStack {
+                LinearGradient(colors: preset.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                switch preset.variant % 4 {
+                case 0:
+                    Circle().fill(preset.accent.opacity(0.22))
+                        .frame(width: h * 1.1, height: h * 1.1)
+                        .offset(x: w * 0.3, y: -h * 0.2)
+                    Circle().strokeBorder(preset.accent.opacity(0.25), lineWidth: 1)
+                        .frame(width: h * 0.75, height: h * 0.75)
+                        .offset(x: -w * 0.28, y: h * 0.2)
+                case 1:
+                    ForEach(0..<8, id: \.self) { index in
+                        Path { path in
+                            let x = w * CGFloat(index) / 8
+                            path.move(to: CGPoint(x: x, y: 0))
+                            path.addLine(to: CGPoint(x: x, y: h))
+                        }
+                        .stroke(preset.accent.opacity(0.12), lineWidth: 1)
+                    }
+                case 2:
+                    ForEach(1..<9, id: \.self) { index in
+                        Path { path in
+                            let y = h * CGFloat(index) / 9
+                            path.move(to: CGPoint(x: 0, y: y))
+                            path.addLine(to: CGPoint(x: w, y: y))
+                        }
+                        .stroke(preset.accent.opacity(0.12), lineWidth: 1)
+                    }
+                default:
+                    Path { path in
+                        path.move(to: CGPoint(x: -w * 0.05, y: h * 0.8))
+                        path.addCurve(
+                            to: CGPoint(x: w * 1.05, y: h * 0.45),
+                            control1: CGPoint(x: w * 0.25, y: h * 0.25),
+                            control2: CGPoint(x: w * 0.65, y: h * 0.95)
+                        )
+                    }
+                    .stroke(preset.accent.opacity(0.24), lineWidth: compact ? 2 : 18)
+                }
+            }
+        }
+        .clipped()
+    }
+}
+
+private extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xff) / 255,
+            green: Double((hex >> 8) & 0xff) / 255,
+            blue: Double(hex & 0xff) / 255
+        )
+    }
+}
+
+// MARK: - 封面选择
+
+private struct CoverPickerSheet: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let project: ResearchProject
+    let onChanged: () -> Void
+
+    @State private var photoItem: PhotosPickerItem?
+    @State private var images: [FileNode] = []
+    @State private var busy = false
+    @State private var error: String?
+    @State private var aiPrompt = ""
+
+    private var columnItems: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if busy {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在更新封面…").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .font(.footnote)
+                    }
+                }
+
+                Section {
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        Label("从相册选择", systemImage: "photo.on.rectangle")
+                    }
+                    if images.isEmpty {
+                        Text("项目中没有 PNG / JPEG 手稿图片")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHGrid(rows: [GridItem(.fixed(74)), GridItem(.fixed(74))], spacing: 6) {
+                                ForEach(images.prefix(40), id: \.relativePath) { node in
+                                    ProjectCoverThumbnail(project: project, node: node) { image in
+                                        save(image)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } header: {
+                    Text("照片与手稿")
+                } footer: {
+                    Text("手稿缩略图取自项目 notes / 图片文件；选择后会居中裁切为 3:1 封面。")
+                }
+
+                Section("风格封面") {
+                    LazyVGrid(columns: columnItems, spacing: 7) {
+                        ForEach(CoverStylePreset.all) { preset in
+                            Button {
+                                applyPreset(preset)
+                            } label: {
+                                VStack(spacing: 4) {
+                                    CoverStyleArtwork(preset: preset, compact: true)
+                                        .frame(height: 58)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    Text(preset.name)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Section {
+                    TextEditor(text: $aiPrompt)
+                        .frame(minHeight: 76)
+                        .font(.system(size: 13))
+                    Button {
+                        generateAI()
+                    } label: {
+                        Label("生成 3:1 项目封面", systemImage: "sparkles")
+                    }
+                    .disabled(aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+                } header: {
+                    Text("AI 根据项目主题生成")
+                } footer: {
+                    Text("使用设置中的图像生成服务（OpenAI 兼容 /images/generations）。提示词会自动加入“无文字、编辑级研究封面”约束。")
+                }
+
+                if store.repository.coverImage(project: project) != nil {
+                    Section {
+                        Button("移除封面", role: .destructive) { removeCover() }
+                    }
+                }
+            }
+            .navigationTitle("更换项目封面")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                loadPhoto(item)
+            }
+            .task { loadContext() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func loadContext() {
+        images = (try? store.repository.projectImages(project: project)) ?? []
+        guard let root = try? store.repository.rootURL(for: project) else { return }
+        let text = (try? String(contentsOf: root.appendingPathComponent("project.md"), encoding: .utf8)) ?? ""
+        let body = text.replacingOccurrences(of: #"(?s)^---.*?---\s*"#, with: "", options: .regularExpression)
+        let hint = body.split(separator: "\n")
+            .map(String.init)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") }
+            .prefix(8)
+            .joined(separator: " ")
+        aiPrompt = "\(project.name)\(hint.isEmpty ? "" : "：\(hint.prefix(700))")"
+    }
+
+    private func loadPhoto(_ item: PhotosPickerItem) {
+        busy = true
+        error = nil
+        Task {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data) else {
+                    throw CoreServiceError.remote("无法读取所选照片")
+                }
+                save(image)
+            } catch {
+                self.error = error.localizedDescription
+                busy = false
+            }
+        }
+    }
+
+    private func save(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.92) else {
+            error = "无法编码图片"
+            busy = false
+            return
+        }
+        let url = "data:image/jpeg;base64,\(data.base64EncodedString())"
+        busy = true
+        error = nil
+        Task {
+            do {
+                _ = try await CoreService.saveCover(project: project, repository: store.repository, dataUrl: url)
+                store.notice = "项目封面已更新"
+                onChanged()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+                busy = false
+            }
+        }
+    }
+
+    private func applyPreset(_ preset: CoverStylePreset) {
+        let renderer = ImageRenderer(content: CoverStyleArtwork(preset: preset).frame(width: 1800, height: 600))
+        renderer.scale = 1
+        guard let image = renderer.uiImage else {
+            error = "风格封面渲染失败"
+            return
+        }
+        save(image)
+    }
+
+    private func generateAI() {
+        let config = ImageGenConfiguration(
+            baseUrl: AppSettings.imageBaseURL,
+            apiKey: AppSettings.imageAPIKey,
+            model: AppSettings.imageModel
+        )
+        guard !config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !config.apiKey.isEmpty else {
+            error = "请先在设置中配置图像生成 Base URL 与 API Key。"
+            return
+        }
+        let prompt = "Create a wide 3:1 editorial cover illustration for a research project. Theme: \(aiPrompt). Abstract, elegant, refined, no text, no letters, no logos, cohesive muted or scientific color palette, suitable as a subtle project banner background."
+        busy = true
+        error = nil
+        Task {
+            do {
+                _ = try await CoreService.generateCover(
+                    project: project,
+                    repository: store.repository,
+                    configuration: config,
+                    prompt: prompt
+                )
+                store.notice = "AI 项目封面已生成"
+                onChanged()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+                busy = false
+            }
+        }
+    }
+
+    private func removeCover() {
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await CoreService.clearCover(project: project, repository: store.repository)
+                store.notice = "项目封面已移除"
+                onChanged()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+                busy = false
+            }
+        }
+    }
+}
+
+private struct ProjectCoverThumbnail: View {
+    @EnvironmentObject private var store: LibraryStore
+    let project: ResearchProject
+    let node: FileNode
+    let onPick: (UIImage) -> Void
+    @State private var thumbnail: UIImage?
+
+    var body: some View {
+        Button {
+            guard let url = try? store.repository.fileURL(project: project, file: node),
+                  let image = UIImage(contentsOfFile: url.path) else { return }
+            onPick(image)
+        } label: {
+            Group {
+                if let thumbnail {
+                    Image(uiImage: thumbnail).resizable().scaledToFill()
+                } else {
+                    Color.secondary.opacity(0.12)
+                }
+            }
+            .frame(width: 104, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(alignment: .bottomLeading) {
+                Text(node.name)
+                    .font(.system(size: 8))
+                    .lineLimit(1)
+                    .padding(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.ultraThinMaterial)
+            }
+        }
+        .buttonStyle(.plain)
+        .task {
+            guard let url = try? store.repository.fileURL(project: project, file: node) else { return }
+            thumbnail = await Task.detached(priority: .utility) {
+                UIImage(contentsOfFile: url.path)?.preparingThumbnail(of: CGSize(width: 208, height: 128))
+            }.value
         }
     }
 }

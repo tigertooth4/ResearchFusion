@@ -3,13 +3,27 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.4.1，复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.5.4，复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.11.60（WebDAV 三向同步与 OCR / LLM 设置同步）
+## 当前版本：v0.11.62（项目图标与封面）
+
+### v0.11.62
+
+- **Tabler Icons 项目图标库**：内置 MIT 开源 Tabler Icons 3.56 的 5607 个图标，支持搜索、选择与移除。项目图标保存为项目根 `.project-icon.json`，并随 WebDAV 同步。
+- **Notion 风格项目页封面**：项目页横幅支持从本地图片、项目手稿图片、12 种内置风格或 AI 图像生成中选择；统一裁切为 3:1 并保存为项目根 `cover.jpg`，随项目数据跨设备同步。
+- **AI 封面生成**：新增 OpenAI 兼容 `/images/generations` 图像生成配置（Base URL / API Key / 模型），根据项目名称与说明自动生成无文字封面；配置随 WebDAV 应用设置同步。
+- **侧栏入口**：项目悬浮菜单新增“图标与封面…”，项目页图标和横幅也可直接点击编辑。
+- 验证：Rust 284 项测试通过、1 项忽略；tsc + Vite + Tauri 构建通过；iOS 模拟器与真机构建 0 警告。
+
+### v0.11.61
+
+- **首同步 404 修复（坚果云实测）**：双向合并此前在远端目录不存在时可能报 `PROPFIND … HTTP 404`——原因是建远端目录（MKCOL）失败被静默吞掉，后续 PROPFIND 找不到目录。现在 MKCOL 逐级创建失败会立即给出明确报错（提示检查写权限），不再静默。
+- **错误信息净化**：PROPFIND / PUT / DELETE 的错误不再把服务器返回的整段 XML（如坚果云 404 页面）倾倒给用户，只显示提取后的简短原因（如 `the object /test doesn't exist`），完整响应体记入项目根 `.webdav.log`。
+- 镜像同步（以本地／远端为准）沿用「远端目录不存在＝空远端」的判定；iOS 端「以远端为准」在远端目录不存在时阻止执行并给出首次同步指引（见 ios/README.md v0.5.2）。
 
 ### v0.11.60
 

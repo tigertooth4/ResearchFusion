@@ -8,6 +8,9 @@ BUILD="$CORE/build"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CORE/target}"
 
+# 与 Xcode 工程的 IPHONEOS_DEPLOYMENT_TARGET 保持一致，避免依赖对象文件以更高 SDK 版本链接。
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+
 # 沿用用户要求的国内镜像；已配置的本地 ~/.cargo/config.toml 优先。
 if [[ ! -f "$HOME/.cargo/config.toml" && ! -f "$HOME/.cargo/config" ]]; then
   mkdir -p "$HOME/.cargo"

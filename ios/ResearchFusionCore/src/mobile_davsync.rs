@@ -166,16 +166,39 @@ fn mobile_preview_from_plan(
     }
 }
 
+/// 返回 (远端文件表, 远端目录是否存在)。坚果云对不存在目录的 PROPFIND 返回 404：
+/// 一律视为「空远端」而不是报错；目录不存在这个事实交给调用方决定如何处理
+/// （本地为准＝全量上传；远端为准＝阻止，绝不能用空远端把本地清进回收站）。
 fn mobile_collect_remote(
     dav: &DavClient,
     remote_dir: &str,
-    allow_missing: bool,
-) -> Result<BTreeMap<String, (i64, u64)>, String> {
+) -> Result<(BTreeMap<String, (i64, u64)>, bool), String> {
     match collect_remote(dav, remote_dir) {
-        Ok(files) => Ok(files),
-        Err(error) if allow_missing && error.contains("HTTP 404") => Ok(BTreeMap::new()),
+        Ok(files) => Ok((files, true)),
+        Err(error) if error.contains("HTTP 404") => Ok((BTreeMap::new(), false)),
         Err(error) => Err(error),
     }
+}
+
+/// 远端目录不存在时的镜像预览处理（v0.5.2）：
+/// - 以本地为准：维持计划（全量上传），符合「首次同步」直觉；
+/// - 以远端为准：清空计划并阻止，附下一步指引，而不是抛出整段 XML 404。
+fn mobile_preview_for_missing_remote(
+    mode: MobileMirrorMode,
+    mut preview: MobileSyncPreview,
+) -> MobileSyncPreview {
+    if mode == MobileMirrorMode::Remote {
+        preview.uploads.clear();
+        preview.downloads.clear();
+        preview.move_to_trash.clear();
+        preview.delete_remote.clear();
+        preview.blocked = true;
+        preview.block_reason = Some(format!(
+            "远端目录 {} 不存在，不能用空远端覆盖本地。若是首次同步，请先用「双向合并」或「以本地为准」把项目上传到 WebDAV。",
+            preview.remote_dir
+        ));
+    }
+    preview
 }
 
 pub(crate) fn mobile_mirror_preview_work(
@@ -195,9 +218,10 @@ pub(crate) fn mobile_mirror_preview_work(
     let dav = DavClient::new(cfg)?;
     let state = load_state(&root_path);
     let local = collect_local(&root_path)?;
-    let remote = mobile_collect_remote(&dav, &remote_dir, mode == MobileMirrorMode::Local)?;
+    let (remote, remote_existed) = mobile_collect_remote(&dav, &remote_dir)?;
     let plan = mobile_mirror_plan(mode, &state.files, &local, &remote);
-    Ok(mobile_preview_from_plan(mode, remote_dir, local.len(), remote.len(), plan))
+    let preview = mobile_preview_from_plan(mode, remote_dir, local.len(), remote.len(), plan);
+    Ok(if remote_existed { preview } else { mobile_preview_for_missing_remote(mode, preview) })
 }
 
 fn mobile_ensure_remote_path(dav: &DavClient, path: &str) -> Result<(), String> {
@@ -350,6 +374,12 @@ pub(crate) struct MobileSettings {
     cse_cx: String,
     #[serde(default)]
     cse_api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_model: Option<String>,
 }
 
 fn mobile_settings_version() -> u32 { 1 }
@@ -369,7 +399,12 @@ impl MobileSettings {
             &self.oxr_url, &self.oxr_api_key, &self.zotero_user_id, &self.zotero_api_key,
             &self.llm_base_url, &self.llm_model, &self.llm_api_key, &self.cse_cx, &self.cse_api_key,
         ];
-        if fields.iter().any(|value| value.len() > 16 * 1024) {
+        let extras = [
+            self.image_base_url.as_deref().unwrap_or(""),
+            self.image_api_key.as_deref().unwrap_or(""),
+            self.image_model.as_deref().unwrap_or(""),
+        ];
+        if fields.iter().any(|value| value.len() > 16 * 1024) || extras.iter().any(|value| value.len() > 16 * 1024) {
             return Err("设置字段过长，已拒绝同步。".into());
         }
         Ok(())
@@ -381,6 +416,34 @@ impl MobileSettings {
 pub(crate) struct MobileSettingsReceipt {
     path: String,
     bytes: usize,
+}
+
+fn remote_project_names(entries: &[crate::dav::DavEntry]) -> Vec<String> {
+    let mut names = entries
+        .iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| entry.href.trim_matches('/').to_string())
+        .filter(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && !name.contains('/')
+                && name != "ResearchFusion"
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 列出 WebDAV `ResearchFusion/` 下的远端项目目录；.settings 与隐藏目录被排除。
+pub(crate) fn mobile_remote_projects_work(cfg: &DavConfig) -> Result<Vec<String>, String> {
+    cfg.ok()?;
+    let dav = DavClient::new(cfg)?;
+    match dav.propfind("ResearchFusion") {
+        Ok(entries) => Ok(remote_project_names(&entries)),
+        Err(error) if error.contains("HTTP 404") => Ok(Vec::new()),
+        Err(error) => Err(format!("读取远端项目列表失败：{error}")),
+    }
 }
 
 pub(crate) fn mobile_settings_upload_work(
@@ -500,6 +563,25 @@ mod mobile_sync_tests {
     }
 
     #[test]
+    fn remote_project_names_filters_settings_files_and_nested_paths() {
+        let entry = |href: &str, is_dir: bool| crate::dav::DavEntry {
+            href: href.into(),
+            is_dir,
+            size: 0,
+            mtime_ms: 0,
+        };
+        let names = remote_project_names(&[
+            entry("Alpha", true),
+            entry("Beta/", true),
+            entry(".settings", true),
+            entry("paper.md", false),
+            entry("nested/Project", true),
+            entry("Alpha/", true),
+        ]);
+        assert_eq!(names, ["Alpha", "Beta"]);
+    }
+
+    #[test]
     fn settings_schema_drops_webdav_credentials() {
         let raw = json!({
             "schemaVersion": 1,
@@ -520,5 +602,46 @@ mod mobile_sync_tests {
         assert!(!encoded.contains("must-not-sync"));
         assert!(encoded.contains("oxr-secret"));
         assert!(encoded.contains("llm-secret"));
+    }
+}
+
+#[cfg(test)]
+mod missing_remote_tests {
+    use super::*;
+
+    fn sample_preview(mode: MobileMirrorMode) -> MobileSyncPreview {
+        MobileSyncPreview {
+            mode: mode.as_str().to_string(),
+            remote_dir: "ResearchFusion/test".into(),
+            local_files: 3,
+            remote_files: 0,
+            uploads: vec!["a.md".into(), "b.md".into()],
+            downloads: vec![],
+            delete_remote: vec![],
+            move_to_trash: vec!["a.md".into(), "b.md".into(), "c.md".into()],
+            unchanged: 0,
+            blocked: false,
+            block_reason: None,
+        }
+    }
+
+    /// 坚果云首同步实测：远端目录不存在时 PROPFIND 404。
+    /// 以本地为准＝维持全量上传；以远端为准＝清空计划并阻止（空远端绝不允许覆盖本地）。
+    #[test]
+    fn missing_remote_blocks_remote_mirror_but_keeps_local_mirror() {
+        let local = mobile_preview_for_missing_remote(MobileMirrorMode::Local, sample_preview(MobileMirrorMode::Local));
+        assert!(!local.blocked);
+        assert!(local.block_reason.is_none());
+        assert_eq!(local.uploads.len(), 2);
+
+        let remote = mobile_preview_for_missing_remote(MobileMirrorMode::Remote, sample_preview(MobileMirrorMode::Remote));
+        assert!(remote.blocked);
+        assert!(remote.uploads.is_empty());
+        assert!(remote.downloads.is_empty());
+        assert!(remote.delete_remote.is_empty());
+        assert!(remote.move_to_trash.is_empty());
+        let reason = remote.block_reason.unwrap_or_default();
+        assert!(reason.contains("远端目录 ResearchFusion/test 不存在"), "{reason}");
+        assert!(reason.contains("首次同步"), "{reason}");
     }
 }

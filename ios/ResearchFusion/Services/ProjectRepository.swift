@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UniformTypeIdentifiers
 
 /// 唯一负责磁盘读写；界面层不直接拼沙箱路径。
@@ -80,6 +81,22 @@ struct ProjectRepository {
         return ResearchProject(name: name, type: type, relativePath: name)
     }
 
+    /// 为下载远端项目准备一个空的本地项目目录；不预建 project.md，
+    /// 让远端权威内容原样落地，避免本地占位文件在镜像下载时被当成多余文件。
+    func createProjectForRemoteImport(name rawName: String) throws -> ResearchProject {
+        let name = try validatedName(rawName)
+        let destination = try uniqueDestination(for: name)
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: false)
+        for directory in Self.projectDirectories {
+            try fileManager.createDirectory(
+                at: destination.appendingPathComponent(directory, isDirectory: true),
+                withIntermediateDirectories: false
+            )
+        }
+        let localName = destination.lastPathComponent
+        return ResearchProject(name: localName, type: .research, relativePath: localName)
+    }
+
     /// 从「文件」App 导入时复制进应用文档库，避免安全作用域书签在重启后失效。
     func importProject(from sourceURL: URL) throws -> ResearchProject {
         let accessing = sourceURL.startAccessingSecurityScopedResource()
@@ -120,6 +137,48 @@ struct ProjectRepository {
 
     func deleteProject(_ project: ResearchProject) throws {
         try fileManager.removeItem(at: rootURL(for: project))
+    }
+
+    static let coverName = "cover.jpg"
+    static let iconFileName = ".project-icon.json"
+
+    func coverURL(project: ResearchProject) throws -> URL {
+        try rootURL(for: project).appendingPathComponent(Self.coverName)
+    }
+
+    func coverImage(project: ResearchProject) -> UIImage? {
+        guard let url = try? coverURL(project: project) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    func projectImages(project: ResearchProject) throws -> [FileNode] {
+        let allowed: Set<String> = ["png", "jpg", "jpeg"]
+        return try scan(project: project)
+            .flatMap { flatten($0) }
+            .filter { !$0.isDirectory && allowed.contains($0.name.pathExtension.lowercased()) && $0.relativePath != Self.coverName }
+            .sorted {
+                let left = $0.relativePath.hasPrefix("notes/") ? 0 : 1
+                let right = $1.relativePath.hasPrefix("notes/") ? 0 : 1
+                return left != right ? left < right : $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+            }
+    }
+
+    func readIcon(project: ResearchProject) -> String? {
+        guard let root = try? rootURL(for: project) else { return nil }
+        let url = root.appendingPathComponent(Self.iconFileName)
+        guard let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode(ProjectIconPayload.self, from: data) else { return nil }
+        return value.icon
+    }
+
+    func writeIcon(project: ResearchProject, icon: String?) throws {
+        let root = try rootURL(for: project)
+        let data = try JSONEncoder().encode(ProjectIconPayload(icon: icon))
+        try data.write(to: root.appendingPathComponent(Self.iconFileName), options: .atomic)
+    }
+
+    private struct ProjectIconPayload: Codable {
+        let icon: String?
     }
 
     func scan(project: ResearchProject) throws -> [FileNode] {

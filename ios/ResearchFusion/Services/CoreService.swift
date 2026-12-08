@@ -15,11 +15,25 @@ enum CoreService {
 
     static func testWebDAV(configuration: WebDAVConfiguration) async throws -> [WebDAVEntry] {
         let json = try encode(configuration)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try json.withCString { pointer in
                 let response: WebDAVTestResponse = try decode(rf_webdav_test_json(pointer))
                 return response.entries ?? []
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func remoteProjects(configuration: WebDAVConfiguration) async throws -> [String] {
+        let json = try encode(configuration)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try json.withCString { pointer in
+                let response: RemoteProjectsResponse = try decode(rf_webdav_remote_projects_json(pointer))
+                return response.projects ?? []
             }
             #else
             throw CoreServiceError.unavailable
@@ -34,7 +48,7 @@ enum CoreService {
     ) async throws -> WebDAVSyncReport {
         let root = try repository.rootURL(for: project).path
         let json = try encode(configuration)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try root.withCString { rootPointer in
                 try json.withCString { jsonPointer in
@@ -56,7 +70,7 @@ enum CoreService {
     ) async throws -> WebDAVSyncPreview {
         let root = try repository.rootURL(for: project).path
         let json = try encode(configuration)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try root.withCString { rootPointer in
                 try json.withCString { jsonPointer in
@@ -79,7 +93,7 @@ enum CoreService {
     ) async throws -> WebDAVMirrorReport {
         let root = try repository.rootURL(for: project).path
         let json = try encode(configuration)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try root.withCString { rootPointer in
                 try json.withCString { jsonPointer in
@@ -100,7 +114,7 @@ enum CoreService {
     ) async throws -> SettingsUploadReceipt {
         let configurationJSON = try encode(configuration)
         let settingsJSON = try encode(settings)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try configurationJSON.withCString { configurationPointer in
                 try settingsJSON.withCString { settingsPointer in
@@ -117,10 +131,68 @@ enum CoreService {
         configuration: WebDAVConfiguration
     ) async throws -> SettingsDownloadResponse {
         let json = try encode(configuration)
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             #if canImport(ResearchFusionCore)
             return try json.withCString { pointer in
                 try decode(rf_settings_download_json(pointer))
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func saveCover(project: ResearchProject, repository: ProjectRepository, dataUrl: String) async throws -> String {
+        let root = try repository.rootURL(for: project).path
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try dataUrl.withCString { dataPointer in
+                    let response: CoverResponse = try decode(rf_cover_save_base64_json(rootPointer, dataPointer))
+                    guard let rel = response.rel else { throw CoreServiceError.remote(response.error ?? "封面保存失败。") }
+                    return rel
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func clearCover(project: ResearchProject, repository: ProjectRepository) async throws {
+        let root = try repository.rootURL(for: project).path
+        try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            try root.withCString { pointer in
+                let response: CoverResponse = try decode(rf_cover_clear_json(pointer))
+                if let error = response.error { throw CoreServiceError.remote(error) }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func generateCover(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        configuration: ImageGenConfiguration,
+        prompt: String
+    ) async throws -> String {
+        let root = try repository.rootURL(for: project).path
+        let configJSON = try encode(configuration)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try configJSON.withCString { configPointer in
+                    try prompt.withCString { promptPointer in
+                        let response: CoverResponse = try decode(
+                            rf_cover_generate_ai_json(rootPointer, configPointer, promptPointer)
+                        )
+                        guard let rel = response.rel else { throw CoreServiceError.remote(response.error ?? "封面生成失败。") }
+                        return rel
+                    }
+                }
             }
             #else
             throw CoreServiceError.unavailable

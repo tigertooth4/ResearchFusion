@@ -83,20 +83,40 @@ function renderOutline() {
   document.getElementById("outline-button")!.hidden = symbols.outline.length === 0;
 }
 
+async function hydrateImagesInBackground(
+  rootEls: HTMLElement[],
+  root: string,
+  baseRel: string,
+  ticket: number,
+) {
+  // 正文先上屏，图片逐页注入；避免一次性解码大量 base64 图片阻塞滚动和翻页。
+  for (const el of rootEls) {
+    if (ticket !== renderTicket) return;
+    try {
+      await hydrateImages(el, root, baseRel);
+    } catch {
+      // 单张图片失败不阻断其余页面。
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
 window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
   try {
     document.body.dataset.theme = payload.dark ? "dark" : "light";
     document.documentElement.style.setProperty("--reader-scale", String(Math.min(1.6, Math.max(0.8, payload.fontScale || 1))));
     closeCard();
+    // 先让加载提示完成一帧绘制，再做同步的 Markdown/KaTeX 排版。
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const doc = renderPaper(payload.source);
     const host = document.getElementById("paper-host")!;
-    host.replaceChildren();
+    const fragment = document.createDocumentFragment();
     if (doc.fmHtml.trim()) {
       const fm = document.createElement("section");
       fm.className = "mobile-fm";
       fm.innerHTML = doc.fmHtml;
-      host.appendChild(fm);
+      fragment.appendChild(fm);
     }
     const rootEls: HTMLElement[] = [];
     for (const page of doc.pages) {
@@ -111,15 +131,17 @@ window.renderMobileMarkdown = async (payload) => {
       footer.className = "paper-page-foot";
       footer.textContent = doc.hasPages ? `${page.no} / ${page.total}` : "";
       article.appendChild(footer);
-      host.appendChild(article);
+      fragment.appendChild(article);
       rootEls.push(body);
     }
     symbols = postProcessPaper(doc, rootEls);
     renderOutline();
-    await Promise.all(rootEls.map((el) => hydrateImages(el, payload.root, payload.baseRel)));
+    host.replaceChildren(fragment);
     if (ticket !== renderTicket) return { ok: true };
+    // 首屏可交互优先：图片在后台注水，不再阻塞正文显示。
     document.getElementById("reader-loading")!.hidden = true;
     document.getElementById("reader-content")!.hidden = false;
+    void hydrateImagesInBackground(rootEls, payload.root, payload.baseRel, ticket);
     return { ok: true };
   } catch (error) {
     if (ticket === renderTicket) {

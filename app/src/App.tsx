@@ -5,6 +5,7 @@ import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import StatusBar from "./components/StatusBar";
 import SyncDialog from "./components/SyncDialog";
+import ProjectAppearanceDialog from "./components/ProjectAppearanceDialog";
 
 import SettingsDialog from "./components/SettingsDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
@@ -49,6 +50,7 @@ import {
 } from "./lib/convertBus";
 import { applyAppearance, loadSettings, saveSettings } from "./lib/settings";
 import { getEditorTheme } from "./lib/editorThemes";
+import { PROJECT_ICON_FILE } from "./lib/projectAppearance";
 import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
 
 const PROJECTS_KEY = "researchhub.projects.v1";
@@ -85,6 +87,7 @@ export default function App() {
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [appearanceRequest, setAppearanceRequest] = useState<{ root: string; tab: "icon" | "cover" } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -190,6 +193,30 @@ export default function App() {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }, [sidebarWidth, chatWidth]);
+
+  const projectRootsKey = projects.map((project) => project.root).join("\n");
+  useEffect(() => {
+    if (!isTauri || !projectRootsKey) return;
+    let dead = false;
+    void (async () => {
+      const updates = await Promise.all(projects.map(async (project) => {
+        try {
+          const raw = await projRead(project.root, PROJECT_ICON_FILE);
+          const parsed = JSON.parse(raw) as { icon?: string | null };
+          if (parsed.icon === project.icon) return null;
+          return { root: project.root, icon: parsed.icon ?? undefined };
+        } catch {
+          return null;
+        }
+      }));
+      if (dead || updates.every((item) => item === null)) return;
+      setProjects((items) => items.map((item) => {
+        const hit = updates.find((update) => update?.root === item.root);
+        return hit ? { ...item, icon: hit.icon } : item;
+      }));
+    })();
+    return () => { dead = true; };
+  }, [projectRootsKey, refreshTree]);
 
   // 启动时校验：磁盘上已不存在的项目（目录被删/移动）从列表移除
   useEffect(() => {
@@ -672,6 +699,24 @@ export default function App() {
         />
       )}
 
+      {appearanceRequest && (() => {
+        const target = projects.find((project) => project.root === appearanceRequest.root);
+        if (!target) return null;
+        return (
+          <ProjectAppearanceDialog
+            project={target}
+            initialTab={appearanceRequest.tab}
+            onClose={() => setAppearanceRequest(null)}
+            onIconChange={(icon) => {
+              setProjects((items) => items.map((item) => item.root === target.root ? { ...item, icon: icon ?? undefined } : item));
+            }}
+            onCoverChanged={() => bumpTree()}
+            onError={setError}
+            onInfo={(message) => setInfo(message)}
+          />
+        );
+      })()}
+
       {syncOpen && (
         <SyncDialog
           project={active}
@@ -755,6 +800,7 @@ export default function App() {
             }
           }}
           onToggleFavorite={(root) => setProjects((items) => items.map((item) => (item.root === root ? { ...item, favorite: !item.favorite } : item)))}
+          onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
@@ -793,6 +839,7 @@ export default function App() {
                 onInfo={setInfo}
                 onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
                 onActiveTabChange={setActiveFile}
+                onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
               />
             ) : (
               <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />

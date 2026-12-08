@@ -72,7 +72,7 @@ pub(crate) fn git_stdout(root: &str, args: &[&str]) -> Result<String, String> {
 // 以下类型与 slug 规则逐字保持桌面 main.rs 的 Zotero Web 导入约定。
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ZoteroItem {
+pub struct ZoteroItem {
     key: String,
     title: String,
     year: String,
@@ -84,7 +84,7 @@ pub(crate) struct ZoteroItem {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImportResult {
+pub struct ImportResult {
     slug: String,
     rel_dir: String,
     rel_paper: String,
@@ -336,6 +336,17 @@ struct OxrRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ImageGenRequest {
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AgentRequest {
     base_url: String,
     api_key: String,
@@ -443,6 +454,15 @@ pub extern "C" fn rf_webdav_sync_json(root: *const c_char, config_json: *const c
 }
 
 #[no_mangle]
+pub extern "C" fn rf_webdav_remote_projects_json(config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: DavRequest = json_arg(config_json)?;
+        let projects = davsync::mobile_remote_projects_work(&request.config())?;
+        Ok(json!({ "projects": projects }))
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn rf_webdav_mirror_preview_json(
     root: *const c_char,
     config_json: *const c_char,
@@ -514,6 +534,46 @@ pub extern "C" fn rf_zotero_import_json(
         let key = string_arg(key)?;
         let result = zotweb::zotero_web_import_work(&request.config(), &root, &key)?;
         json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_cover_save_base64_json(root: *const c_char, data_url: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let data = string_arg(data_url)?;
+        let rel = imaging::cover_set_data_url(&root, &data)?;
+        Ok(json!({ "rel": rel }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_cover_clear_json(root: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        imaging::cover_clear(&root)?;
+        Ok(json!({ "ok": true }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_cover_generate_ai_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    prompt: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let config: ImageGenRequest = json_arg(config_json)?;
+        let prompt = string_arg(prompt)?;
+        let rel = imaging::cover_generate_ai(
+            &root,
+            &config.base_url,
+            &config.api_key,
+            &config.model,
+            &prompt,
+        )?;
+        Ok(json!({ "rel": rel }))
     })
 }
 

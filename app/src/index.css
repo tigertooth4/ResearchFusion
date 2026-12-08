@@ -1579,3 +1579,62 @@ body :where(button, input, select, textarea, .card, .floating-panel, [role="dial
   .sync-direction-card { min-height: 0; }
   .sync-file-columns { grid-template-columns: 1fr; }
 }
+
+@font-face {
+  font-family: "tabler-icons";
+  src: url("./assets/tabler-icons.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
+.tabler-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "tabler-icons", sans-serif;
+  font-style: normal;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 项目外观：图标与封面 */
+.appearance-dialog { display: flex; width: min(880px, calc(100vw - 40px)); max-height: calc(100vh - 48px); flex-direction: column; overflow: hidden; border: 1px solid var(--border); background: var(--bg-app); box-shadow: 0 18px 60px rgba(0,0,0,.22); }
+.appearance-header { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.appearance-header h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.appearance-header p { margin: 2px 0 0; color: var(--ink-secondary); font-size: 11px; }
+.appearance-tabs { display: flex; margin-left: auto; border: 1px solid var(--border); }
+.appearance-tabs button { padding: 6px 14px; color: var(--ink-secondary); font-size: 12px; border-right: 1px solid var(--border); }
+.appearance-tabs button:last-child { border-right: 0; }
+.appearance-tabs button.is-active { background: var(--accent); color: #fff; }
+.appearance-toolbar { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; }
+.appearance-toolbar .native-field { flex: 1; }
+.appearance-toolbar span { color: var(--ink-tertiary); font-size: 11px; white-space: nowrap; }
+.appearance-icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 2px; min-height: 0; overflow-y: auto; padding: 4px 12px 12px; }
+.appearance-icon-cell { display: flex; height: 54px; align-items: center; justify-content: center; color: var(--ink-secondary); }
+.appearance-icon-cell:hover { background: color-mix(in oklab, var(--accent) 10%, transparent); color: var(--ink); }
+.appearance-icon-cell.is-active { background: var(--accent); color: #fff; }
+.appearance-more { margin: 6px auto 14px; padding: 6px 18px; border: 1px solid var(--border); color: var(--ink-secondary); font-size: 12px; }
+.appearance-cover-body { min-height: 0; overflow-y: auto; padding: 14px 16px 18px; }
+.appearance-cover-preview { display: flex; height: 150px; align-items: center; justify-content: center; margin-bottom: 16px; background-size: cover; background-position: center; color: var(--ink-tertiary); font-size: 12px; border: 1px solid var(--border); }
+.appearance-section { padding: 14px 0; border-top: 1px solid var(--border); }
+.appearance-section h3 { margin: 0 0 9px; font-size: 12px; font-weight: 600; }
+.appearance-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 7px; max-height: 210px; overflow-y: auto; }
+.appearance-image-card { overflow: hidden; border: 1px solid var(--border); text-align: left; color: var(--ink-secondary); font-size: 10px; }
+.appearance-image-card:hover { border-color: var(--accent); }
+.appearance-image-card img, .appearance-image-empty { display: block; width: 100%; height: 62px; object-fit: cover; background: color-mix(in oklab, var(--ink) 5%, transparent); }
+.appearance-image-card span:last-child { display: block; overflow: hidden; padding: 5px 6px; text-overflow: ellipsis; white-space: nowrap; }
+.appearance-preset-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.appearance-preset { overflow: hidden; border: 1px solid var(--border); text-align: left; color: var(--ink-secondary); font-size: 10px; }
+.appearance-preset:hover { border-color: var(--accent); }
+.appearance-preset img { display: block; width: 100%; height: 52px; object-fit: cover; }
+.appearance-preset span { display: block; padding: 4px 6px; }
+.appearance-ai-prompt { width: 100%; height: 76px; resize: vertical; margin-bottom: 8px; font-size: 12px; }
+.appearance-busy { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--accent); font-size: 12px; }
+.appearance-close { align-self: flex-end; margin: 10px 16px 14px; padding: 6px 16px; border: 1px solid var(--border); color: var(--ink-secondary); font-size: 12px; }
+@media (max-width: 680px) { .appearance-preset-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+
+.notion-page-banner.has-cover { background-size: cover; background-position: center; }
+.notion-cover-edit { position: absolute; right: 14px; bottom: 12px; padding: 5px 10px; border: 1px solid rgba(255,255,255,.45); background: rgba(20,20,20,.48); color: #fff; font-size: 11px; opacity: 0; translate: 0 3px; transition: opacity 140ms ease, translate 140ms ease; }
+.notion-page-banner:hover .notion-cover-edit, .notion-cover-edit:focus-visible { opacity: 1; translate: 0; }
+button.notion-page-icon { cursor: pointer; }
+button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(--border); }

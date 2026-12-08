@@ -16,7 +16,9 @@ struct HomeView: View {
     @State private var showNewProject = false
     @State private var showImporter = false
     @State private var showSettings = false
+    @State private var showSync = false
     @State private var showChats = false
+    @State private var pendingMirror: WebDAVMirrorMode?
     @State private var activeDocument: DocumentRoute?
     @State private var activeChat: AgentChatRoute?
     @State private var quickTool: QuickTool?
@@ -49,9 +51,8 @@ struct HomeView: View {
                 .navigationDestination(item: $activeChat) { route in
                     AgentChatView(route: route)
                 }
-                .overlay(alignment: .bottomLeading) {
+                .overlay(alignment: .bottom) {
                     quickToolsBar
-                        .padding(.leading, 12)
                         .padding(.bottom, 10)
                 }
         }
@@ -60,6 +61,9 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
+        }
+        .sheet(isPresented: $showSync) {
+            LibrarySyncSheet()
         }
         .sheet(isPresented: $showChats) {
             ChatsView(activeDocument: $activeDocument, activeChat: $activeChat)
@@ -82,23 +86,53 @@ struct HomeView: View {
                 store.errorMessage = error.localizedDescription
             }
         }
+        .confirmationDialog("同步全部项目", isPresented: Binding(
+            get: { pendingMirror != nil },
+            set: { if !$0 { pendingMirror = nil } }
+        ), titleVisibility: .visible) {
+            Button(pendingMirror == .mirrorLocal ? "以本地覆盖全部远端" : "以远端覆盖全部本地", role: .destructive) {
+                guard let mirror = pendingMirror else { return }
+                pendingMirror = nil
+                runLibrarySync(mirror == .mirrorLocal ? .mirrorLocal : .mirrorRemote)
+            }
+            Button("取消", role: .cancel) { pendingMirror = nil }
+        } message: {
+            Text((pendingMirror == .mirrorLocal ? LibrarySyncMode.mirrorLocal : .mirrorRemote).detail)
+        }
         .alert("操作未完成", isPresented: errorPresented) {
             Button("知道了", role: .cancel) { store.errorMessage = nil }
         } message: {
             Text(store.errorMessage ?? "")
         }
         .overlay(alignment: .top) {
-            if let notice = store.notice {
-                NoticeBubble(text: notice) { store.notice = nil }
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: notice) {
-                        try? await Task.sleep(for: .seconds(3))
-                        if store.notice == notice { store.notice = nil }
+            VStack(spacing: 8) {
+                if store.syncInProgress {
+                    HStack(spacing: 9) {
+                        ProgressView().controlSize(.small)
+                        Text(store.syncProgress ?? "WebDAV 同步中…")
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(2)
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().stroke(Color.primary.opacity(0.07), lineWidth: 0.5) }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if let notice = store.notice {
+                    NoticeBubble(text: notice) { store.notice = nil }
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .task(id: notice) {
+                            try? await Task.sleep(for: .seconds(3))
+                            if store.notice == notice { store.notice = nil }
+                        }
+                }
             }
+            .padding(.top, 8)
         }
         .animation(.easeInOut(duration: 0.2), value: store.notice)
+        .animation(.easeInOut(duration: 0.2), value: store.syncInProgress)
+        .task { store.refreshProjectAppearances() }
     }
 
     private var errorPresented: Binding<Bool> {
@@ -106,6 +140,16 @@ struct HomeView: View {
             get: { store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )
+    }
+
+    /// 首页右上角菜单的整库同步：按所选模式同步全部项目，气泡通知汇总结果。
+    private func runLibrarySync(_ mode: LibrarySyncMode) {
+        guard store.beginBackgroundSync("正在同步全部项目…") else { return }
+        Task {
+            let lines = await store.performLibrarySync(mode: mode)
+            store.notice = lines.isEmpty ? "全部项目已与远端一致" : lines.map(\.text).joined(separator: "\n")
+            store.endBackgroundSync()
+        }
     }
 
     @ViewBuilder
@@ -182,14 +226,37 @@ struct HomeView: View {
             .menuOrder(.fixed)
             .accessibilityLabel("ResearchFusion 菜单")
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("ResearchFusion")
-                    .font(.title3.weight(.semibold))
-                Text("继续你的研究与阅读")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             Spacer(minLength: 0)
+
+            Menu {
+                Button { runLibrarySync(.merge) } label: {
+                    Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
+                }
+                Button { pendingMirror = .mirrorLocal } label: {
+                    Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
+                }
+                Button { pendingMirror = .mirrorRemote } label: {
+                    Label("以远程为准（同步全部）", systemImage: "arrow.down.to.line")
+                }
+                Divider()
+                Button { store.rebuildAllIndexes(showNotice: true) } label: {
+                    Label("重建全部搜索索引", systemImage: "text.magnifyingglass")
+                }
+                Button { showSync = true } label: {
+                    Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .bold))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay {
+                        Circle().stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                    }
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("更多功能")
+            .disabled(store.syncInProgress)
         }
         .padding(.horizontal, 0)
         .padding(.top, 6)
@@ -221,7 +288,8 @@ struct HomeView: View {
                     NotionRow(
                         symbol: project.type.symbol,
                         title: project.name,
-                        accessory: .chevron
+                        accessory: .chevron,
+                        tablerIcon: project.icon
                     )
                 }
                 .buttonStyle(.plain)
@@ -279,7 +347,8 @@ struct HomeView: View {
             NotionRow(
                 symbol: project.type.symbol,
                 title: project.name,
-                accessory: favorite ? .favorite : .chevron
+                accessory: favorite ? .favorite : .chevron,
+                tablerIcon: project.icon
             )
         }
         .buttonStyle(.plain)
@@ -345,19 +414,19 @@ private struct NotionSection<Content: View>: View {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 9) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 20, weight: .semibold))
                     Spacer()
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .rotationEffect(.degrees(isExpanded ? 0 : -90))
                 }
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -380,16 +449,21 @@ private struct NotionRow: View {
     let symbol: String
     let title: String
     let accessory: NotionRowAccessory
+    var tablerIcon: String? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 24)
+        HStack(spacing: 9) {
+            if TablerIcons.character(tablerIcon) != nil {
+                ProjectIconView(icon: tablerIcon, fallback: "", size: 16)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 21)
+            }
 
             Text(title)
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 

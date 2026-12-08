@@ -2,6 +2,23 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 
+/// 应用启动时预热 WebKit 内容进程，避免首次打开 Markdown 时等待进程冷启动。
+@MainActor
+enum ReaderWebRuntime {
+    private static var warmWebView: WKWebView?
+
+    static func warmUp() {
+        guard warmWebView == nil else { return }
+        guard let reader = Bundle.main.resourceURL?.appendingPathComponent("Reader", isDirectory: true) else { return }
+        let configuration = WKWebViewConfiguration()
+        configuration.suppressesIncrementalRendering = true
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+        webView.isHidden = true
+        webView.loadFileURL(reader.appendingPathComponent("reader.html"), allowingReadAccessTo: reader)
+        warmWebView = webView
+    }
+}
+
 struct MarkdownReaderView: UIViewRepresentable {
     let source: String
     let projectRoot: URL
@@ -87,27 +104,37 @@ struct MarkdownReaderView: UIViewRepresentable {
         }
 
         private func renderIfReady() {
-            guard isLoaded, needsRender, !isRendering, let webView else { return }
+            guard isLoaded, needsRender, !isRendering, webView != nil else { return }
             isRendering = true
             needsRender = false
-            let object: [String: Any] = [
-                "source": payload.source,
-                "root": projectRoot.path,
-                "baseRel": payload.baseRel,
-                "dark": payload.dark,
-                "fontScale": payload.fontScale,
-            ]
-            guard JSONSerialization.isValidJSONObject(object),
-                  let data = try? JSONSerialization.data(withJSONObject: object),
-                  let argument = String(data: data, encoding: .utf8) else {
-                isRendering = false
-                return
-            }
-            webView.evaluateJavaScript("window.renderMobileMarkdown && window.renderMobileMarkdown(\(argument))") { [weak self] _, _ in
-                guard let self else { return }
-                self.isRendering = false
-                // evaluateJavaScript 完成前若源码又变化，补跑一次最新版本。
-                self.renderIfReady()
+            // 大文档的 JSON 编码可能耗时数十毫秒，放到后台线程避免阻塞主线程动画与触摸。
+            let payload = self.payload
+            let rootPath = projectRoot.path
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let object: [String: Any] = [
+                    "source": payload.source,
+                    "root": rootPath,
+                    "baseRel": payload.baseRel,
+                    "dark": payload.dark,
+                    "fontScale": payload.fontScale,
+                ]
+                let argument = JSONSerialization.isValidJSONObject(object)
+                    ? (try? JSONSerialization.data(withJSONObject: object))
+                        .flatMap { String(data: $0, encoding: .utf8) }
+                    : nil
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard let argument, let webView = self.webView else {
+                        self.isRendering = false
+                        return
+                    }
+                    webView.evaluateJavaScript("window.renderMobileMarkdown && window.renderMobileMarkdown(\(argument))") { [weak self] _, _ in
+                        guard let self else { return }
+                        self.isRendering = false
+                        // evaluateJavaScript 完成前若源码又变化，补跑一次最新版本。
+                        self.renderIfReady()
+                    }
+                }
             }
         }
 
