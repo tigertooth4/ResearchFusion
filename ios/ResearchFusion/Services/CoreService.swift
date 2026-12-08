@@ -142,6 +142,97 @@ enum CoreService {
         }.value
     }
 
+    static func paddleOCR(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        pdfRel: String,
+        url: String,
+        token: String
+    ) async throws -> (md: String, json: String) {
+        let root = try repository.rootURL(for: project).path
+        let config = try encode(["url": url, "token": token])
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try pdfRel.withCString { pdfPointer in
+                    try config.withCString { configPointer in
+                        let response: PaddleOCRResponse = try decode(
+                            rf_paddle_ocr_doc_json(rootPointer, pdfPointer, configPointer)
+                        )
+                        guard let md = response.md else {
+                            throw CoreServiceError.remote(response.error ?? "PaddleOCR 识别失败。")
+                        }
+                        return (md, response.json ?? "")
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func proofreadNote(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        pdfRel: String,
+        ocrMd: String,
+        configuration: LlmConfiguration
+    ) async throws -> String {
+        let root = try repository.rootURL(for: project).path
+        let configJSON = try encode(configuration)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try pdfRel.withCString { pdfPointer in
+                    try ocrMd.withCString { mdPointer in
+                        try configJSON.withCString { configPointer in
+                            let response: ProofreadResponse = try decode(
+                                rf_note_proofread_json(rootPointer, pdfPointer, mdPointer, configPointer)
+                            )
+                            guard let markdown = response.markdown else {
+                                throw CoreServiceError.remote(response.error ?? "AI 校对失败。")
+                            }
+                            return markdown
+                        }
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func structureNote(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        mdRel: String,
+        configuration: LlmConfiguration
+    ) async throws -> String {
+        let root = try repository.rootURL(for: project).path
+        let configJSON = try encode(configuration)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try mdRel.withCString { mdPointer in
+                    try configJSON.withCString { configPointer in
+                        let response: StructureResponse = try decode(
+                            rf_note_structure_json(rootPointer, mdPointer, configPointer)
+                        )
+                        guard let summary = response.summary else {
+                            throw CoreServiceError.remote(response.error ?? "AI 结构化失败。")
+                        }
+                        return summary
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func saveCover(project: ResearchProject, repository: ProjectRepository, dataUrl: String) async throws -> String {
         let root = try repository.rootURL(for: project).path
         return try await Task.detached(priority: .utility) {

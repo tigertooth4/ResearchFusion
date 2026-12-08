@@ -9747,6 +9747,85 @@ Email address: f.l.schwenninger@utwente.nl"####;
 }
 
 // ---------- v0.10.54 refs 字段测试 ----------
+
+// ---------- iOS 手写速记后台管线 ----------
+
+#[cfg(target_os = "ios")]
+pub fn mobile_paddle_ocr_doc_work(
+    root: &str,
+    rel: &str,
+    url: &str,
+    token: &str,
+) -> Result<PaddleOcrResult, String> {
+    let pdf = crate::proj_abs(root, rel)?;
+    if pdf.extension().map(|e| e.to_string_lossy().to_ascii_lowercase() != "pdf").unwrap_or(true) {
+        return Err("整份识别只接受手写笔记 PDF（note.pdf）".into());
+    }
+    if !pdf.exists() {
+        return Err(format!("找不到文件：{}", pdf.display()));
+    }
+    let url = url.trim();
+    let token = token.trim();
+    if url.is_empty() || token.is_empty() {
+        return Err("请先配置 PaddleOCR API URL 与 Token。".into());
+    }
+    let file_name = pdf.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "note.pdf".into());
+    let bytes = fs::read(&pdf).map_err(|e| format!("读取笔记 PDF 失败：{e}"))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let mut no_progress = |_done: u32, _total: u32| {};
+    let mut no_notice = |_message: String| {};
+    let jsonl = paddle_submit_poll_with_retry(
+        &client,
+        url,
+        token,
+        bytes,
+        &file_name,
+        "application/pdf",
+        3,
+        &mut no_progress,
+        &mut no_notice,
+    )?;
+    let out_dir = pdf.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let pages = paddle_pages_localized(&jsonl, &out_dir)?;
+    Ok(PaddleOcrResult { md: md_with_page_anchors(&pages), json: jsonl })
+}
+
+#[cfg(target_os = "ios")]
+pub fn mobile_note_proofread_work(
+    app: &tauri::AppHandle,
+    root: &str,
+    pdf_rel: &str,
+    ocr_md: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<String, String> {
+    llm_proofread_work(
+        app,
+        root.to_string(),
+        pdf_rel.to_string(),
+        base_url.to_string(),
+        api_key.to_string(),
+        model.to_string(),
+        ocr_md.to_string(),
+        Vec::new(),
+    )
+}
+
+#[cfg(target_os = "ios")]
+pub fn mobile_note_structure_work(
+    root: &str,
+    md_rel: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<String, String> {
+    note_structure_work(root, md_rel, base_url, api_key, model, None)
+}
+
 #[cfg(test)]
 mod refs_tests {
     use super::*;

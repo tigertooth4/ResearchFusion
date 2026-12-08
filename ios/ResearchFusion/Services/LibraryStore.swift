@@ -11,6 +11,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var isSearching = false
     @Published private(set) var syncInProgress = false
     @Published private(set) var syncProgress: String?
+    @Published private(set) var quickNoteProgress: String?
     @Published var errorMessage: String?
     @Published var notice: String?
 
@@ -21,6 +22,8 @@ final class LibraryStore: ObservableObject {
     private static let recentPagesLimit = 12
     private var searchTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var quickNoteTaskCount = 0
+    private var quickNoteBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     @Published private(set) var recentPages: [RecentPage] = []
 
@@ -73,6 +76,106 @@ final class LibraryStore: ObservableObject {
             save()
             notice = "已导入项目「\(project.name)」"
         }
+    }
+
+    /// 手写速记后台管线：SoMark OXR OCR → LLM 校对 → LLM 结构化。
+    /// 笔记先落盘，识别在后台继续，完成后刷新索引并提示。
+    func processScannedNote(project: ResearchProject, noteRel: String, pdfRel: String) {
+        quickNoteTaskCount += 1
+        if quickNoteBackgroundTaskID == .invalid {
+            quickNoteBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "ResearchFusion Handwriting OCR") { [weak self] in
+                Task { @MainActor in self?.endQuickNoteAssertion() }
+            }
+        }
+        quickNoteProgress = "手写速记：准备 OCR…"
+        Task {
+            defer { finishQuickNoteTask() }
+            do {
+                let pdfNode = FileNode(relativePath: pdfRel, name: "note.pdf", isDirectory: false, children: nil)
+                let noteNode = FileNode(relativePath: noteRel, name: "note.md", isDirectory: false, children: nil)
+                let mdRel: String
+                var markdown: String
+                if !AppSettings.paddleURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !AppSettings.paddleAPIKey.isEmpty {
+                    quickNoteProgress = "手写速记：PaddleOCR 识别中…"
+                    let ocr = try await CoreService.paddleOCR(
+                        project: project,
+                        repository: repository,
+                        pdfRel: pdfRel,
+                        url: AppSettings.paddleURL,
+                        token: AppSettings.paddleAPIKey
+                    )
+                    let existing = (try? repository.readText(project: project, file: noteNode)) ?? ""
+                    markdown = mergeOCRMarkdown(existing: existing, ocr: ocr.md, engine: "paddleocr")
+                    try repository.writeText(project: project, file: noteNode, content: markdown)
+                    mdRel = noteRel
+                } else {
+                    quickNoteProgress = "手写速记：SoMark OXR 识别中（未配置 PaddleOCR）…"
+                    let converted = try await CoreService.convertPDF(
+                        project: project,
+                        file: pdfNode,
+                        repository: repository,
+                        configuration: AppSettings.oxrConfiguration
+                    )
+                    mdRel = converted.mdPath
+                    let ocrNode = FileNode(relativePath: mdRel, name: URL(fileURLWithPath: mdRel).lastPathComponent, isDirectory: false, children: nil)
+                    markdown = (try? repository.readText(project: project, file: ocrNode)) ?? ""
+                }
+                let mdNode = FileNode(relativePath: mdRel, name: URL(fileURLWithPath: mdRel).lastPathComponent, isDirectory: false, children: nil)
+                var extra = ""
+                let llm = AppSettings.llmConfiguration
+                if llm.isConfigured {
+                    quickNoteProgress = "手写速记：AI 校对中…"
+                    if let corrected = try? await CoreService.proofreadNote(
+                        project: project,
+                        repository: repository,
+                        pdfRel: pdfRel,
+                        ocrMd: markdown,
+                        configuration: llm
+                    ) {
+                        try? repository.writeText(project: project, file: mdNode, content: corrected)
+                        markdown = corrected
+                    }
+                    quickNoteProgress = "手写速记：AI 结构化中…"
+                    if let summary = try? await CoreService.structureNote(
+                        project: project,
+                        repository: repository,
+                        mdRel: mdRel,
+                        configuration: llm
+                    ) {
+                        extra = "；\(summary)"
+                    }
+                }
+                rebuildIndex(for: project)
+                notice = "手写速记已生成 Markdown：\(mdRel)\(extra)"
+            } catch {
+                notice = "手写速记识别失败：\(error.localizedDescription)（原始笔记已保存：\(noteRel)）"
+            }
+        }
+    }
+
+    private func mergeOCRMarkdown(existing: String, ocr: String, engine: String) -> String {
+        let pattern = "^---\\s*\\n[\\s\\S]*?\\n---\\s*\\n"
+        if let range = existing.range(of: pattern, options: .regularExpression) {
+            let frontmatter = String(existing[range])
+                .replacingOccurrences(of: "ocr: 待识别", with: "ocr: \(engine)")
+            return frontmatter + "\n" + ocr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        }
+        return ocr
+    }
+
+    private func finishQuickNoteTask() {
+        quickNoteTaskCount = max(0, quickNoteTaskCount - 1)
+        if quickNoteTaskCount == 0 {
+            quickNoteProgress = nil
+            endQuickNoteAssertion()
+        }
+    }
+
+    private func endQuickNoteAssertion() {
+        guard quickNoteBackgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(quickNoteBackgroundTaskID)
+        quickNoteBackgroundTaskID = .invalid
     }
 
     /// 从项目根同步图标选择；封面文件由项目页按 cover.jpg 直接读取。

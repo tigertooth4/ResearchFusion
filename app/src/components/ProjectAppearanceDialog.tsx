@@ -20,6 +20,7 @@ import {
   tablerValue,
 } from "../lib/projectAppearance";
 import type { FsItem, ProjectMeta } from "../lib/types";
+import TablerIcon from "./TablerIcon";
 
 interface Props {
   project: ProjectMeta;
@@ -252,7 +253,7 @@ export default function ProjectAppearanceDialog({
         <header className="appearance-header">
           <div>
             <h2>项目外观</h2>
-            <p>{project.name}</p>
+            <p className="inline-flex items-center gap-1"><TablerIcon icon={project.icon} size={12} />{project.name}</p>
           </div>
           <div className="appearance-tabs">
             <button className={tab === "icon" ? "is-active" : ""} onClick={() => setTab("icon")}>图标</button>

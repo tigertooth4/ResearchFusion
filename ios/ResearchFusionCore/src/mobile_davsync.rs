@@ -375,6 +375,10 @@ pub(crate) struct MobileSettings {
     #[serde(default)]
     cse_api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    paddle_api_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paddle_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     image_base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_api_key: Option<String>,
@@ -403,6 +407,8 @@ impl MobileSettings {
             self.image_base_url.as_deref().unwrap_or(""),
             self.image_api_key.as_deref().unwrap_or(""),
             self.image_model.as_deref().unwrap_or(""),
+            self.paddle_api_url.as_deref().unwrap_or(""),
+            self.paddle_api_key.as_deref().unwrap_or(""),
         ];
         if fields.iter().any(|value| value.len() > 16 * 1024) || extras.iter().any(|value| value.len() > 16 * 1024) {
             return Err("设置字段过长，已拒绝同步。".into());

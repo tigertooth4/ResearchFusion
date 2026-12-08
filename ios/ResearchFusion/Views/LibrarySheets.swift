@@ -64,6 +64,8 @@ struct SettingsView: View {
     @State private var imageBaseURL = AppSettings.imageBaseURL
     @State private var imageModel = AppSettings.imageModel
     @State private var imageKey = AppSettings.imageAPIKey
+    @State private var paddleURL = AppSettings.paddleURL
+    @State private var paddleKey = AppSettings.paddleAPIKey
     @State private var testingWebDAV = false
     @State private var webdavTestResult: String?
     @State private var settingsSyncOperation: String?
@@ -171,6 +173,15 @@ struct SettingsView: View {
                     Text("写文件逐条审批后才执行；iOS 不开放本地 Python。对话 JSON 保存在项目 ai-chats，可导出 Markdown。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("PaddleOCR 云端（手写速记默认）") {
+                    TextField("PaddleOCR API URL", text: $paddleURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("PaddleOCR Token", text: $paddleKey)
+                    Text("iOS 手写速记默认使用 PaddleOCR-VL 文档解析；未配置时回退 SoMark OXR。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("项目封面 AI 生成") {
                     TextField("图像生成 Base URL", text: $imageBaseURL)
                         .keyboardType(.URL)
@@ -227,6 +238,8 @@ struct SettingsView: View {
         AppSettings.imageBaseURL = imageBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         AppSettings.imageModel = imageModel.trimmingCharacters(in: .whitespacesAndNewlines)
         AppSettings.imageAPIKey = imageKey
+        AppSettings.paddleURL = paddleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppSettings.paddleAPIKey = paddleKey
     }
 
     private func refreshFromSettings() {
@@ -245,6 +258,8 @@ struct SettingsView: View {
         imageBaseURL = AppSettings.imageBaseURL
         imageModel = AppSettings.imageModel
         imageKey = AppSettings.imageAPIKey
+        paddleURL = AppSettings.paddleURL
+        paddleKey = AppSettings.paddleAPIKey
         appearance = UserDefaults.standard.string(forKey: "rf.appearance") ?? "system"
     }
 
@@ -328,8 +343,11 @@ struct ChatsView: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(route.title).font(.headline)
-                                            Label(route.project.name, systemImage: route.project.type.symbol)
-                                                .font(.caption).foregroundStyle(.secondary)
+                                            HStack(spacing: 4) {
+                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11)
+                                                Text(route.project.name)
+                                            }
+                                            .font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
                                 }
@@ -344,8 +362,11 @@ struct ChatsView: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(route.file.name.deletingPathExtension).font(.headline)
-                                            Label(route.project.name, systemImage: route.project.type.symbol)
-                                                .font(.caption).foregroundStyle(.secondary)
+                                            HStack(spacing: 4) {
+                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11)
+                                                Text(route.project.name)
+                                            }
+                                            .font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
                                 }

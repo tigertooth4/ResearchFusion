@@ -24,6 +24,13 @@ char *rf_settings_download_json(const char *config_json);
 char *rf_zotero_list_json(const char *config_json);
 char *rf_zotero_import_json(const char *root, const char *config_json, const char *key);
 
+/// 手写 PaddleOCR：config_json: {"url":"…","token":"…"}；返回 {md,json}。
+char *rf_paddle_ocr_doc_json(const char *root, const char *pdf_rel, const char *config_json);
+
+/// 手写速记后处理：AI 校对（page-*.jpg + OCR 文本）与 LLM 结构化。
+char *rf_note_proofread_json(const char *root, const char *pdf_rel, const char *ocr_md, const char *config_json);
+char *rf_note_structure_json(const char *root, const char *md_rel, const char *config_json);
+
 /// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 cover.jpg。
 char *rf_cover_save_base64_json(const char *root, const char *data_url);
 char *rf_cover_clear_json(const char *root);

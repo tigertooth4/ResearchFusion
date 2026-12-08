@@ -13,6 +13,10 @@ struct ProjectDetailView: View {
     @State private var name = ""
     @State private var newFileName = ""
     @State private var activeDocument: DocumentRoute?
+    @State private var activeChat: AgentChatRoute?
+    @State private var pendingDocument: DocumentRoute?
+    @State private var pendingChat: AgentChatRoute?
+    @State private var showQuickNote = false
     @State private var showZotero = false
     @State private var syncPreview: WebDAVSyncPreview?
     @State private var showIconPicker = false
@@ -30,9 +34,30 @@ struct ProjectDetailView: View {
             }
         }
         .navigationTitle(project?.name ?? "项目")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if let project {
+                    HStack(spacing: 6) {
+                        if project.icon == nil {
+                            Image(systemName: project.type.symbol)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 15)
+                        }
+                        Text(project.name).font(.headline)
+                    }
+                } else {
+                    Text("项目").font(.headline)
+                }
+            }
+        }
         .navigationDestination(item: $activeDocument) { route in
             DocumentView(project: route.project, file: route.file)
+        }
+        .navigationDestination(item: $activeChat) { route in
+            AgentChatView(route: route)
         }
         .task(id: project?.relativePath) {
             reload()
@@ -46,6 +71,17 @@ struct ProjectDetailView: View {
                 CoverPickerSheet(project: project) {
                     loadAppearance()
                 }
+            }
+        }
+        .sheet(isPresented: $showQuickNote, onDismiss: openPendingDestination) {
+            if let project {
+                QuickNoteSheet(initialProject: project) { route in
+                    pendingDocument = route
+                } onOpenChat: { route in
+                    pendingChat = route
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
         .sheet(isPresented: $showZotero) {
@@ -178,10 +214,23 @@ struct ProjectDetailView: View {
                 Button {
                     showIconPicker = true
                 } label: {
-                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 26)
-                        .frame(width: 38, height: 38)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    Group {
+                        if project.icon == nil {
+                            // v0.5.5：未选 Tabler 图标时回退到项目类型符号（与首页一致），
+                            // 保证名称前始终有图标；白字 + 彩色底 + 描边，杜绝白底白框「隐形」。
+                            Image(systemName: project.type.symbol)
+                                .font(.system(size: 18, weight: .regular))
+                        } else {
+                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 24, tint: .white)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.accentColor.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("更换项目图标")
@@ -233,6 +282,18 @@ struct ProjectDetailView: View {
         }
     }
 
+    /// 等速记抽屉完全关闭后再 push，避免抽屉与导航目的地同时切换。
+    private func openPendingDestination() {
+        if let pendingDocument {
+            activeDocument = pendingDocument
+            self.pendingDocument = nil
+        }
+        if let pendingChat {
+            activeChat = pendingChat
+            self.pendingChat = nil
+        }
+    }
+
     // MARK: - 底部居中工具栏（v0.5.2：取代原右上角铅笔与「…」菜单）
 
     private func barLabel(_ title: String, symbol: String) -> some View {
@@ -259,6 +320,14 @@ struct ProjectDetailView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("新建笔记")
 
+            Button {
+                showQuickNote = true
+            } label: {
+                barLabel("速记", symbol: "bolt.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("速记")
+
             Menu {
                 Button("双向合并（不传播删除）") { synchronize() }
                 Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
@@ -270,6 +339,8 @@ struct ProjectDetailView: View {
 
             Menu {
                 Button("从 Zotero 导入") { showZotero = true }
+                Button("更换图标") { showIconPicker = true }
+                Button("更换封面") { showCoverPicker = true }
                 Button("重建搜索索引") {
                     if let project { store.rebuildIndex(for: project, showNotice: true) }
                 }
@@ -463,7 +534,7 @@ struct SyncPreviewSheet: View {
 
 // MARK: - 项目图标选择
 
-private struct IconPickerSheet: View {
+struct IconPickerSheet: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     let project: ResearchProject

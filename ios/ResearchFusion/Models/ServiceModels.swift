@@ -19,6 +19,18 @@ struct OXRConfiguration: Codable, Sendable {
     var oxrKey: String
 }
 
+struct LlmConfiguration: Codable, Sendable {
+    var baseUrl: String
+    var apiKey: String
+    var model: String
+
+    var isConfigured: Bool {
+        !baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !apiKey.isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 struct ImageGenConfiguration: Codable, Sendable {
     var baseUrl: String
     var apiKey: String
@@ -137,6 +149,8 @@ struct SyncableSettings: Codable, Sendable {
     let imageBaseUrl: String?
     let imageApiKey: String?
     let imageModel: String?
+    let paddleApiUrl: String?
+    let paddleApiKey: String?
 }
 
 struct SettingsUploadReceipt: Decodable {
@@ -148,6 +162,22 @@ struct SettingsUploadReceipt: Decodable {
 struct SettingsDownloadResponse: Decodable {
     let path: String
     let settings: SyncableSettings
+    let error: String?
+}
+
+struct ProofreadResponse: Decodable {
+    let markdown: String?
+    let error: String?
+}
+
+struct StructureResponse: Decodable {
+    let summary: String?
+    let error: String?
+}
+
+struct PaddleOCRResponse: Decodable {
+    let md: String?
+    let json: String?
     let error: String?
 }
 

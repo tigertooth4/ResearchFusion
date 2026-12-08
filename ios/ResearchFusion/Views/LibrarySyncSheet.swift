@@ -243,7 +243,10 @@ struct LibrarySyncSheet: View {
     private func row(_ project: ResearchProject) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(project.name)
+                HStack(spacing: 7) {
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 15)
+                    Text(project.name)
+                }
                 if let result = results[project.id] {
                     Text(result)
                         .font(.caption)

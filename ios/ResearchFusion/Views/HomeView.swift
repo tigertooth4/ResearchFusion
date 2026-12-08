@@ -24,6 +24,9 @@ struct HomeView: View {
     @State private var quickTool: QuickTool?
     @State private var pendingDocument: DocumentRoute?
     @State private var pendingChat: AgentChatRoute?
+    @State private var projectToRename: ResearchProject?
+    @State private var renameText = ""
+    @State private var iconProject: ResearchProject?
 
     private struct RecentPageItem: Identifiable {
         let project: ResearchProject
@@ -68,6 +71,24 @@ struct HomeView: View {
         .sheet(isPresented: $showChats) {
             ChatsView(activeDocument: $activeDocument, activeChat: $activeChat)
         }
+        .sheet(item: $iconProject) { project in
+            IconPickerSheet(project: project)
+        }
+        .alert("重命名项目", isPresented: Binding(
+            get: { projectToRename != nil },
+            set: { if !$0 { projectToRename = nil } }
+        )) {
+            TextField("项目名称", text: $renameText)
+            Button("取消", role: .cancel) { projectToRename = nil }
+            Button("重命名") {
+                if let project = projectToRename {
+                    store.renameProject(project, to: renameText.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                projectToRename = nil
+            }
+        } message: {
+            Text("项目目录也将在本机文档库中同步改名。")
+        }
         .sheet(item: $quickTool, onDismiss: openPendingDestination) { tool in
             quickToolContent(tool)
                 .presentationDetents([.medium, .large])
@@ -106,6 +127,19 @@ struct HomeView: View {
         }
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
+                if let quickProgress = store.quickNoteProgress {
+                    HStack(spacing: 9) {
+                        ProgressView().controlSize(.small)
+                        Text(quickProgress)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().stroke(Color.primary.opacity(0.07), lineWidth: 0.5) }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 if store.syncInProgress {
                     HStack(spacing: 9) {
                         ProgressView().controlSize(.small)
@@ -132,6 +166,7 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: store.notice)
         .animation(.easeInOut(duration: 0.2), value: store.syncInProgress)
+        .animation(.easeInOut(duration: 0.2), value: store.quickNoteProgress)
         .task { store.refreshProjectAppearances() }
     }
 
@@ -362,6 +397,18 @@ struct HomeView: View {
                     systemImage: project.isFavorite ? "star.slash" : "star"
                 )
             }
+            Divider()
+            Button {
+                renameText = project.name
+                projectToRename = project
+            } label: {
+                Label("重命名项目", systemImage: "pencil")
+            }
+            Button {
+                iconProject = project
+            } label: {
+                Label("更换图标", systemImage: "square.grid.2x2")
+            }
         }
     }
 
@@ -453,14 +500,17 @@ private struct NotionRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            if TablerIcons.character(tablerIcon) != nil {
-                ProjectIconView(icon: tablerIcon, fallback: "", size: 16)
-            } else {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 21)
+            // 图标槽位统一：Tabler 字形与 SF 符号同字号、同占位框，标题起始位置才对齐。
+            Group {
+                if TablerIcons.character(tablerIcon) != nil {
+                    ProjectIconView(icon: tablerIcon, fallback: "", size: 16)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(.secondary)
+                }
             }
+            .frame(width: 20, height: 20)
 
             Text(title)
                 .font(.system(size: 15, weight: .medium))
@@ -482,7 +532,9 @@ private struct NotionRow: View {
                     .foregroundStyle(.yellow)
             }
         }
-        .padding(.horizontal, 6)
+        // v0.5.6：条目相对分组标题缩进一格，与标题文字对齐
+        .padding(.leading, 28)
+        .padding(.trailing, 6)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -497,7 +549,8 @@ private struct NotionHintRow: View {
             .font(.footnote)
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 6)
+            .padding(.leading, 28)
+            .padding(.trailing, 6)
             .padding(.vertical, 9)
     }
 }

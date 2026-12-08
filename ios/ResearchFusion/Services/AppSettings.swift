@@ -12,6 +12,7 @@ enum AppSettings {
         static let cseCX = "rf.cse.cx"
         static let imageBaseURL = "rf.image.baseURL"
         static let imageModel = "rf.image.model"
+        static let paddleURL = "rf.paddle.url"
     }
 
     private enum Secret {
@@ -21,6 +22,7 @@ enum AppSettings {
         static let llmAPIKey = "llm.apiKey"
         static let cseAPIKey = "cse.apiKey"
         static let imageAPIKey = "image.apiKey"
+        static let paddleAPIKey = "paddle.apiKey"
     }
 
     private static func value(_ key: String, default fallback: String = "") -> String {
@@ -97,6 +99,15 @@ enum AppSettings {
         set { KeychainStore.set(newValue, for: Secret.imageAPIKey) }
     }
 
+    static var paddleURL: String {
+        get { value(Key.paddleURL) }
+        set { set(Key.paddleURL, newValue) }
+    }
+    static var paddleAPIKey: String {
+        get { KeychainStore.string(for: Secret.paddleAPIKey) }
+        set { KeychainStore.set(newValue, for: Secret.paddleAPIKey) }
+    }
+
     static var webdavConfiguration: WebDAVConfiguration {
         WebDAVConfiguration(url: webdavURL, user: webdavUser, pass: webdavPassword)
     }
@@ -109,6 +120,10 @@ enum AppSettings {
             webdavUser: webdavUser,
             webdavPass: webdavPassword
         )
+    }
+
+    static var llmConfiguration: LlmConfiguration {
+        LlmConfiguration(baseUrl: llmBaseURL, apiKey: llmAPIKey, model: llmModel)
     }
 
     static var oxrConfiguration: OXRConfiguration {
@@ -130,7 +145,9 @@ enum AppSettings {
             cseApiKey: cseAPIKey,
             imageBaseUrl: imageBaseURL,
             imageApiKey: imageAPIKey,
-            imageModel: imageModel
+            imageModel: imageModel,
+            paddleApiUrl: paddleURL,
+            paddleApiKey: paddleAPIKey
         )
     }
 
@@ -148,6 +165,8 @@ enum AppSettings {
         imageBaseURL = settings.imageBaseUrl ?? imageBaseURL
         imageAPIKey = settings.imageApiKey ?? imageAPIKey
         imageModel = settings.imageModel ?? imageModel
+        paddleURL = settings.paddleApiUrl ?? paddleURL
+        paddleAPIKey = settings.paddleApiKey ?? paddleAPIKey
         UserDefaults.standard.set(settings.appearance, forKey: "rf.appearance")
     }
 

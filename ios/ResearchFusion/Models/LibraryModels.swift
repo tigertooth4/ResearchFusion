@@ -179,17 +179,19 @@ struct ProjectIconView: View {
     let icon: String?
     let fallback: String
     let size: CGFloat
+    /// 调用方决定颜色（项目页彩色底用 .white，列表行用 .secondary）。
+    var tint: Color = .secondary
 
     var body: some View {
         if let glyph = TablerIcons.character(icon) {
             Text(glyph)
                 .font(.custom("tabler-icons", size: size))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(tint)
                 .frame(width: size + 5, height: size + 5)
         } else {
             Text(fallback)
                 .font(.system(size: size * 0.82, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(tint)
                 .frame(width: size + 5, height: size + 5)
         }
     }

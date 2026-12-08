@@ -722,9 +722,10 @@ export default function App() {
           project={active}
           prefs={prefs}
           onClose={() => setSyncOpen(false)}
-          onProjectApplied={(pulled) => {
+          projects={projects}
+          onProjectApplied={(root, pulled) => {
             bumpTree();
-            if (activeFile && pulled.includes(activeFile)) {
+            if (root === activeRoot && activeFile && pulled.includes(activeFile)) {
               setOpenFileReq({ rel: activeFile, n: Date.now() });
             }
           }}

@@ -336,6 +336,26 @@ struct OxrRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PaddleRequest {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmRequest {
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ImageGenRequest {
     #[serde(default)]
     base_url: String,
@@ -534,6 +554,67 @@ pub extern "C" fn rf_zotero_import_json(
         let key = string_arg(key)?;
         let result = zotweb::zotero_web_import_work(&request.config(), &root, &key)?;
         json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_paddle_ocr_doc_json(
+    root: *const c_char,
+    pdf_rel: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let pdf_rel = string_arg(pdf_rel)?;
+        let config: PaddleRequest = json_arg(config_json)?;
+        let result = engine::mobile_paddle_ocr_doc_work(&root, &pdf_rel, &config.url, &config.token)?;
+        Ok(json!({ "md": result.md, "json": result.json }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_note_proofread_json(
+    root: *const c_char,
+    pdf_rel: *const c_char,
+    ocr_md: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let pdf_rel = string_arg(pdf_rel)?;
+        let ocr_md = string_arg(ocr_md)?;
+        let config: LlmRequest = json_arg(config_json)?;
+        let corrected = engine::mobile_note_proofread_work(
+            &AppHandle,
+            &root,
+            &pdf_rel,
+            &ocr_md,
+            &config.base_url,
+            &config.api_key,
+            &config.model,
+        )?;
+        Ok(json!({ "markdown": corrected }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_note_structure_json(
+    root: *const c_char,
+    md_rel: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let md_rel = string_arg(md_rel)?;
+        let config: LlmRequest = json_arg(config_json)?;
+        let summary = engine::mobile_note_structure_work(
+            &root,
+            &md_rel,
+            &config.base_url,
+            &config.api_key,
+            &config.model,
+        )?;
+        Ok(json!({ "summary": summary }))
     })
 }
 

@@ -184,6 +184,7 @@ struct ProjectRepository {
     func scan(project: ResearchProject) throws -> [FileNode] {
         let root = try rootURL(for: project)
         return try scanDirectory(root: root, directory: root, prefix: "", depth: 0)
+            .filter { $0.relativePath != Self.coverName }
     }
 
     func createMarkdown(project: ResearchProject, name: String, directory: String) throws -> FileNode {
@@ -223,6 +224,69 @@ struct ProjectRepository {
         }
         try data.write(to: url, options: .atomic)
         return FileNode(relativePath: relativePath(of: url, root: root), name: cleanName, isDirectory: false, children: nil)
+    }
+
+    /// 手写速记：页图写入 notes/<扫描时间>/page-XX.jpg，同时生成 note.pdf 与 note.md 占位。
+    func createScannedNote(project: ResearchProject, stamp: String, images: [UIImage]) throws -> (note: FileNode, pdf: FileNode, pages: [FileNode]) {
+        guard !images.isEmpty else { throw LibraryError.unsupportedFile }
+        let root = try rootURL(for: project)
+        let notes = root.appendingPathComponent("notes", isDirectory: true)
+        try fileManager.createDirectory(at: notes, withIntermediateDirectories: true)
+        var name = "扫描 \(stamp)"
+        var index = 2
+        while fileManager.fileExists(atPath: notes.appendingPathComponent(name).path) {
+            name = "扫描 \(stamp)-\(index)"
+            index += 1
+        }
+        let directory = notes.appendingPathComponent(name, isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
+
+        var pageNodes: [FileNode] = []
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 1240, height: 1754)).pdfData { renderer in
+            for (index, image) in images.enumerated() {
+                guard let jpeg = image.jpegData(compressionQuality: 0.9) else { continue }
+                let pageName = String(format: "page-%02d.jpg", index + 1)
+                let pageURL = directory.appendingPathComponent(pageName)
+                try? jpeg.write(to: pageURL, options: .atomic)
+                let rel = "\(name)/\(pageName)"
+                pageNodes.append(FileNode(
+                    relativePath: "notes/\(rel)",
+                    name: pageName,
+                    isDirectory: false,
+                    children: nil
+                ))
+                let bounds = CGRect(x: 0, y: 0, width: 1240, height: 1754)
+                renderer.beginPage()
+                let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+                let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                image.draw(in: CGRect(
+                    x: (bounds.width - drawSize.width) / 2,
+                    y: (bounds.height - drawSize.height) / 2,
+                    width: drawSize.width,
+                    height: drawSize.height
+                ))
+            }
+        }
+        let pdfURL = directory.appendingPathComponent("note.pdf")
+        try pdf.write(to: pdfURL, options: .atomic)
+        let created = ISO8601DateFormatter().string(from: .now).prefix(10)
+        let noteText = """
+        ---
+        title: "手写笔记 \(stamp)"
+        created: \(created)
+        source: 手写拍摄
+        ocr: 待识别
+        ---
+
+        # 手写笔记 \(stamp)
+
+        """
+        let noteURL = directory.appendingPathComponent("note.md")
+        try noteText.write(to: noteURL, atomically: true, encoding: .utf8)
+
+        let note = FileNode(relativePath: "notes/\(name)/note.md", name: "note.md", isDirectory: false, children: nil)
+        let pdfNode = FileNode(relativePath: "notes/\(name)/note.pdf", name: "note.pdf", isDirectory: false, children: nil)
+        return (note, pdfNode, pageNodes)
     }
 
     func readText(project: ResearchProject, file: FileNode) throws -> String {

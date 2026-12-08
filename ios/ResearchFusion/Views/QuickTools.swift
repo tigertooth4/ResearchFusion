@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import PDFKit
+import PhotosUI
 import VisionKit
 
 // 首页左下角快捷工具：搜索、问 AI、速记。均以底部抽屉（sheet + medium/large 停靠）呈现。
@@ -22,7 +23,7 @@ enum QuickTool: String, Identifiable {
         switch self {
         case .search: "magnifyingglass"
         case .askAI: "sparkles"
-        case .quickNote: "square.and.pencil"
+        case .quickNote: "bolt.fill"
         }
     }
 }
@@ -37,7 +38,11 @@ struct ProjectPicker: View {
         Picker("所属项目", selection: $selection) {
             Text("选择项目").tag(Optional<ResearchProject>.none)
             ForEach(store.sortedProjects) { project in
-                Label(project.name, systemImage: project.type.symbol).tag(Optional(project))
+                HStack(spacing: 7) {
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 14)
+                    Text(project.name)
+                }
+                .tag(Optional(project))
             }
         }
         .pickerStyle(.menu)
@@ -78,9 +83,12 @@ struct QuickSearchSheet: View {
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
-                                Label(result.project.name, systemImage: result.project.type.symbol)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                HStack(spacing: 5) {
+                                    ProjectIconView(icon: result.project.icon, fallback: String(result.project.name.prefix(1)), size: 12, tint: .accentColor)
+                                    Text(result.project.name)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
                                 Text(result.hit.rel).font(.subheadline.weight(.semibold)).lineLimit(2)
                                 Text(result.hit.snippet.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: ""))
                                     .font(.footnote)
@@ -259,12 +267,20 @@ struct QuickNoteSheet: View {
     let onOpenChat: (AgentChatRoute) -> Void
 
     @State private var project: ResearchProject?
+
+    /// 从项目页进入时预选所属项目；首页进入时不传，由用户选择。
+    init(initialProject: ResearchProject? = nil, onOpen: @escaping (DocumentRoute) -> Void, onOpenChat: @escaping (AgentChatRoute) -> Void) {
+        self.onOpen = onOpen
+        self.onOpenChat = onOpenChat
+        _project = State(initialValue: initialProject)
+    }
     @State private var mode: QuickNoteMode = .text
     @State private var text = ""
     @State private var isSaving = false
     @State private var errorMessage: String?
     @StateObject private var recorder = VoiceRecorder()
     @State private var showScanner = false
+    @State private var scanPhotoItem: PhotosPickerItem?
 
     var body: some View {
         NavigationStack {
@@ -334,13 +350,17 @@ struct QuickNoteSheet: View {
                             Image(systemName: "doc.viewfinder")
                                 .font(.system(size: 34))
                                 .foregroundStyle(.secondary)
-                            Text("拍摄纸质文档，自动合成 PDF 存入所选项目的 literature 目录。")
+                            Text("拍摄或选择手写图片，存入所选项目的 notes 目录；保存后后台执行 OCR、AI 校对与结构化，最终生成 Markdown。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                             Button("开始扫描") { showScanner = true }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(project == nil)
+                            PhotosPicker(selection: $scanPhotoItem, matching: .images) {
+                                Label("从相册选择手写图片", systemImage: "photo.on.rectangle")
+                            }
+                            .disabled(project == nil)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -368,10 +388,21 @@ struct QuickNoteSheet: View {
             Button("知道了", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .fullScreenCover(isPresented: $showScanner) {
-            DocumentScannerRepresentable { data in
-                saveScannedPDF(data)
+            DocumentScannerRepresentable { images in
+                saveScannedImages(images)
             }
             .ignoresSafeArea()
+        }
+        .onChange(of: scanPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await MainActor.run { saveScannedImages([image]) }
+                } else {
+                    await MainActor.run { errorMessage = "无法读取所选图片。" }
+                }
+            }
         }
     }
 
@@ -446,21 +477,17 @@ struct QuickNoteSheet: View {
         }
     }
 
-    private func saveScannedPDF(_ data: Data) {
-        guard let project else { return }
+    private func saveScannedImages(_ images: [UIImage]) {
+        guard let project, !images.isEmpty else { return }
         isSaving = true
         do {
-            let node = try store.repository.importData(
-                project: project,
-                data: data,
-                filename: "扫描 \(stamp).pdf",
-                directory: "literature"
-            )
+            let result = try store.repository.createScannedNote(project: project, stamp: stamp, images: images)
             store.recordOpen(project)
             store.rebuildIndex(for: project)
             isSaving = false
-            onOpen(DocumentRoute(project: project, file: node))
             dismiss()
+            store.processScannedNote(project: project, noteRel: result.note.relativePath, pdfRel: result.pdf.relativePath)
+            store.notice = "手写速记已保存到 notes，后台 OCR 与 AI 校对已开始…"
         } catch {
             isSaving = false
             errorMessage = error.localizedDescription
@@ -539,7 +566,7 @@ final class VoiceRecorder: ObservableObject {
 // MARK: - 文档扫描（VisionKit）
 
 struct DocumentScannerRepresentable: UIViewControllerRepresentable {
-    let onScan: (Data) -> Void
+    let onScan: ([UIImage]) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -557,16 +584,11 @@ struct DocumentScannerRepresentable: UIViewControllerRepresentable {
         init(_ parent: DocumentScannerRepresentable) { self.parent = parent }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
-            let pdf = PDFDocument()
+            var images: [UIImage] = []
             for index in 0..<scan.pageCount {
-                let image = scan.imageOfPage(at: index)
-                if let page = PDFPage(image: image) {
-                    pdf.insert(page, at: pdf.pageCount)
-                }
+                images.append(scan.imageOfPage(at: index))
             }
-            if let data = pdf.dataRepresentation() {
-                parent.onScan(data)
-            }
+            if !images.isEmpty { parent.onScan(images) }
             parent.dismiss()
         }
 

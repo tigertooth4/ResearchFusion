@@ -11,16 +11,33 @@ import {
 } from "../lib/bridge";
 import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/settingsSync";
 import type { Preferences, ProjectMeta } from "../lib/types";
+import TablerIcon from "./TablerIcon";
+import { tablerName } from "../lib/projectAppearance";
 
 interface Props {
   project: ProjectMeta | null;
+  projects: ProjectMeta[];
   prefs: Preferences;
   onClose: () => void;
-  onProjectApplied: (pulled: string[]) => void;
+  onProjectApplied: (root: string, pulled: string[]) => void;
   onSettingsPulled: (next: Preferences) => void;
 }
 
-type Busy = "merge" | "preview" | "execute" | "settings-push" | "settings-pull" | null;
+type Busy =
+  | "merge"
+  | "preview"
+  | "execute"
+  | "all-merge"
+  | "all-preview"
+  | "all-execute"
+  | "settings-push"
+  | "settings-pull"
+  | null;
+
+interface AllPreviewItem {
+  project: ProjectMeta;
+  preview: DavDirectionPreview;
+}
 
 const MODE_INFO: {
   mode: "merge" | DavDirectionMode;
@@ -100,12 +117,13 @@ function FileList({ title, files, tone }: { title: string; files: string[]; tone
   );
 }
 
-export default function SyncDialog({ project, prefs, onClose, onProjectApplied, onSettingsPulled }: Props) {
+export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onSettingsPulled }: Props) {
   const cfg = useMemo(loadDavConfig, [prefs]);
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DavDirectionPreview | null>(null);
+  const [allPreview, setAllPreview] = useState<{ mode: DavDirectionMode; items: AllPreviewItem[]; errors: string[] } | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -126,7 +144,7 @@ export default function SyncDialog({ project, prefs, onClose, onProjectApplied, 
     try {
       const report = await davSync(cfg, project.root);
       setNotice(mergeSummary(report));
-      onProjectApplied(report.pulled);
+      onProjectApplied(project.root, report.pulled);
     } catch (e) {
       setError(`双向合并失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -157,12 +175,89 @@ export default function SyncDialog({ project, prefs, onClose, onProjectApplied, 
       const report = await davSyncDirection(cfg, project.root, mode);
       setNotice(directionSummary(report));
       setPreview(null);
-      onProjectApplied(report.pulled);
+      onProjectApplied(project.root, report.pulled);
     } catch (e) {
       setError(`方向同步失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(null);
     }
+  };
+
+  const runAllMerge = async () => {
+    if (!cfg || busy || projects.length === 0) return;
+    setBusy("all-merge");
+    setError(null);
+    setNotice(null);
+    let pushed = 0;
+    let pulled = 0;
+    let conflicts = 0;
+    let unchanged = 0;
+    const errors: string[] = [];
+    for (const item of projects) {
+      try {
+        const report = await davSync(cfg, item.root);
+        pushed += report.pushed.length;
+        pulled += report.pulled.length;
+        conflicts += report.conflicts.length;
+        unchanged += report.unchanged;
+        onProjectApplied(item.root, report.pulled);
+      } catch (e) {
+        errors.push(`${item.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setNotice(`全部项目双向合并完成：上传 ${pushed} · 拉取 ${pulled} · 冲突 ${conflicts} · 未变 ${unchanged}${errors.length ? ` · ${errors.length} 个失败` : ""}`);
+    if (errors.length) setError(errors.join("\n"));
+    setBusy(null);
+  };
+
+  const previewAllDirections = async (mode: DavDirectionMode) => {
+    if (!cfg || busy || projects.length === 0) return;
+    setBusy("all-preview");
+    setError(null);
+    setNotice(null);
+    const items: AllPreviewItem[] = [];
+    const errors: string[] = [];
+    for (const item of projects) {
+      try {
+        items.push({ project: item, preview: await davSyncDirectionPreview(cfg, item.root, mode) });
+      } catch (e) {
+        errors.push(`${item.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setAllPreview({ mode, items, errors });
+    setBusy(null);
+  };
+
+  const executeAllDirections = async () => {
+    if (!cfg || busy || !allPreview) return;
+    setBusy("all-execute");
+    setError(null);
+    setNotice(null);
+    let pushed = 0;
+    let pulled = 0;
+    let deleted = 0;
+    let trashed = 0;
+    const errors = [...allPreview.errors];
+    for (const item of allPreview.items) {
+      const p = item.preview;
+      const changes = p.uploads.length + p.downloads.length + p.deleteRemote.length + p.moveToTrash.length;
+      if (p.blocked || changes === 0) continue;
+      try {
+        const report = await davSyncDirection(cfg, item.project.root, allPreview.mode);
+        pushed += report.pushed.length;
+        pulled += report.pulled.length;
+        deleted += report.deletedRemote.length;
+        trashed += report.movedToTrash.length;
+        onProjectApplied(item.project.root, report.pulled);
+      } catch (e) {
+        errors.push(`${item.project.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    const blocked = allPreview.items.filter((item) => item.preview.blocked).length;
+    setNotice(`全部项目${allPreview.mode === "local" ? "本地优先" : "远端优先"}同步完成：上传 ${pushed} · 拉取 ${pulled} · 删除远端 ${deleted} · 移入回收站 ${trashed}${blocked ? ` · 阻止 ${blocked}` : ""}`);
+    if (errors.length) setError(errors.join("\n"));
+    setAllPreview(null);
+    setBusy(null);
   };
 
   const pushSettings = async () => {
@@ -220,8 +315,39 @@ export default function SyncDialog({ project, prefs, onClose, onProjectApplied, 
 
           <section className="sync-section">
             <div className="sync-section-heading">
-              <h3>项目数据</h3>
-              <span>{project ? project.name : "未打开项目"}</span>
+              <h3>全部项目</h3>
+              <span>{projects.length} 个项目</span>
+            </div>
+            {projects.length === 0 ? (
+              <p className="sync-muted">还没有项目。打开或新建项目后可在此批量同步。</p>
+            ) : (
+              <div className="sync-direction-grid">
+                {MODE_INFO.map((item) => (
+                  <button
+                    key={`all-${item.mode}`}
+                    className="sync-direction-card"
+                    disabled={!cfg || !!busy || !!preview || !!allPreview}
+                    onClick={() => {
+                      if (item.mode === "merge") void runAllMerge();
+                      else void previewAllDirections(item.mode);
+                    }}
+                  >
+                    <strong>{item.title}</strong>
+                    <span>{item.desc}</span>
+                    {item.danger && <em>{item.danger}</em>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="sync-section">
+            <div className="sync-section-heading">
+              <h3>当前项目</h3>
+              <span className="inline-flex items-center gap-1">
+                {project && tablerName(project.icon) && <TablerIcon icon={project.icon} size={12} />}
+                {project ? project.name : "未打开项目"}
+              </span>
             </div>
             {project ? (
               <div className="sync-direction-grid">
@@ -229,7 +355,7 @@ export default function SyncDialog({ project, prefs, onClose, onProjectApplied, 
                   <button
                     key={item.mode}
                     className="sync-direction-card"
-                    disabled={!cfg || !!busy || !!preview}
+                    disabled={!cfg || !!busy || !!preview || !!allPreview}
                     onClick={() => {
                       if (item.mode === "merge") void runMerge();
                       else void previewDirection(item.mode);
@@ -275,6 +401,33 @@ export default function SyncDialog({ project, prefs, onClose, onProjectApplied, 
                   onClick={() => void executeDirection()}
                 >
                   {busy === "execute" ? "同步中…" : preview.mode === "local" ? "以本地为准执行" : "以远端为准执行"}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {allPreview && (
+            <section className="sync-section sync-preview">
+              <div className="sync-section-heading">
+                <h3>确认：全部项目{allPreview.mode === "local" ? "以本地为准" : "以远端为准"}</h3>
+                <span>{allPreview.items.length} 个已检查 · {allPreview.errors.length} 个失败</span>
+              </div>
+              <div className="sync-file-list" style={{ maxHeight: 180 }}>
+                {allPreview.items.map((item) => {
+                  const p = item.preview;
+                  const changes = p.uploads.length + p.downloads.length + p.deleteRemote.length + p.moveToTrash.length;
+                  return (
+                    <span key={item.project.root}>
+                      {item.project.name}：上传/覆盖 {p.uploads.length} · 拉取/覆盖 {p.downloads.length} · {allPreview.mode === "local" ? `删除远端 ${p.deleteRemote.length}` : `回收站 ${p.moveToTrash.length}`}{p.blocked ? " · 已阻止" : changes === 0 ? " · 已一致" : ""}
+                    </span>
+                  );
+                })}
+              </div>
+              {allPreview.errors.length > 0 && <div className="sync-danger">{allPreview.errors.join("\n")}</div>}
+              <div className="sync-preview-actions">
+                <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setAllPreview(null)} disabled={!!busy}>取消</button>
+                <button className="sync-danger-button px-4 py-1.5 text-[13px]" disabled={!!busy || allPreview.items.every((item) => item.preview.blocked || (item.preview.uploads.length + item.preview.downloads.length + item.preview.deleteRemote.length + item.preview.moveToTrash.length) === 0)} onClick={() => void executeAllDirections()}>
+                  {busy === "all-execute" ? "同步中…" : allPreview.mode === "local" ? "全部以本地为准执行" : "全部以远端为准执行"}
                 </button>
               </div>
             </section>

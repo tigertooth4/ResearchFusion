@@ -2741,6 +2741,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
       <div className="notion-pathbar">
         <div className="notion-breadcrumb">
+          {tablerName(project.icon) && <TablerIcon icon={project.icon} size={12} />}
           <span>{project.name}</span>
           <span className="notion-breadcrumb-slash">/</span>
           <span className="notion-breadcrumb-file">{active}</span>
