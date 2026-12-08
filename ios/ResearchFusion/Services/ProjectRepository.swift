@@ -139,11 +139,20 @@ struct ProjectRepository {
         try fileManager.removeItem(at: rootURL(for: project))
     }
 
-    static let coverName = "cover.jpg"
+    static let coverName = ".cover.jpg"
+    /// v0.11.64 之前的可见封面名：读到时迁移为 .cover.jpg（此后不再出现在文件列表）
+    static let legacyCoverName = "cover.jpg"
     static let iconFileName = ".project-icon.json"
 
     func coverURL(project: ResearchProject) throws -> URL {
-        try rootURL(for: project).appendingPathComponent(Self.coverName)
+        let root = try rootURL(for: project)
+        let current = root.appendingPathComponent(Self.coverName)
+        if fileManager.fileExists(atPath: current.path) { return current }
+        let legacy = root.appendingPathComponent(Self.legacyCoverName)
+        if fileManager.fileExists(atPath: legacy.path) {
+            try? fileManager.moveItem(at: legacy, to: current)
+        }
+        return current
     }
 
     func coverImage(project: ResearchProject) -> UIImage? {
@@ -153,9 +162,10 @@ struct ProjectRepository {
 
     func projectImages(project: ResearchProject) throws -> [FileNode] {
         let allowed: Set<String> = ["png", "jpg", "jpeg"]
+        let hidden: Set<String> = [Self.coverName, Self.legacyCoverName]
         return try scan(project: project)
             .flatMap { flatten($0) }
-            .filter { !$0.isDirectory && allowed.contains($0.name.pathExtension.lowercased()) && $0.relativePath != Self.coverName }
+            .filter { !$0.isDirectory && allowed.contains($0.name.pathExtension.lowercased()) && !hidden.contains($0.relativePath) }
             .sorted {
                 let left = $0.relativePath.hasPrefix("notes/") ? 0 : 1
                 let right = $1.relativePath.hasPrefix("notes/") ? 0 : 1
@@ -183,8 +193,9 @@ struct ProjectRepository {
 
     func scan(project: ResearchProject) throws -> [FileNode] {
         let root = try rootURL(for: project)
+        let hidden: Set<String> = [Self.coverName, Self.legacyCoverName]
         return try scanDirectory(root: root, directory: root, prefix: "", depth: 0)
-            .filter { $0.relativePath != Self.coverName }
+            .filter { !hidden.contains($0.relativePath) }
     }
 
     func createMarkdown(project: ResearchProject, name: String, directory: String) throws -> FileNode {

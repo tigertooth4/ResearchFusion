@@ -10,7 +10,7 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
@@ -30,7 +30,7 @@ import FusionView from "./FusionView";
 import FlipCompare from "./FlipCompare";
 import PaperReader from "./PaperReader";
 import TablerIcon from "./TablerIcon";
-import { COVER_FILE, tablerName } from "../lib/projectAppearance";
+import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
 import { EDITOR_THEME_CSS } from "../lib/themeCss";
 import type { ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
@@ -1647,7 +1647,7 @@ function NotionPage({
   const [cover, setCover] = useState<string | null>(null);
   useEffect(() => {
     let dead = false;
-    imageDataUrl(root, COVER_FILE).then((url) => { if (!dead) setCover(url); }).catch(() => { if (!dead) setCover(null); });
+    coverDataUrl(root).then((url) => { if (!dead) setCover(url); }).catch(() => { if (!dead) setCover(null); });
     return () => { dead = true; };
   }, [root, refreshTree]);
   const page = useMemo(() => {

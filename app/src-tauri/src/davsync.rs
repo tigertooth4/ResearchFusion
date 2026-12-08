@@ -735,6 +735,134 @@ pub(crate) fn direction_execute_work(
 const SETTINGS_REMOTE_DIR: &str = "ResearchFusion/.settings";
 const SETTINGS_REMOTE_FILE: &str = "ResearchFusion/.settings/app-settings.json";
 
+// ---------- 云端有而本地没有的项目 ----------
+
+/// WebDAV `ResearchFusion/` 下的项目目录名：只取一级目录，排除隐藏目录（含 .settings）。
+fn remote_project_names(entries: &[crate::dav::DavEntry]) -> Vec<String> {
+    let mut names = entries
+        .iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| entry.href.trim_matches('/').to_string())
+        .filter(|name| !name.is_empty() && !name.starts_with('.') && !name.contains('/') && name != "ResearchFusion")
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub(crate) fn remote_projects_work(cfg: &DavConfig) -> Result<Vec<String>, String> {
+    cfg.ok()?;
+    let dav = DavClient::new(cfg)?;
+    match dav.propfind("ResearchFusion") {
+        Ok(entries) => Ok(remote_project_names(&entries)),
+        // 远端还没有 ResearchFusion 目录 = 远端没有任何项目
+        Err(error) if error.contains("HTTP 404") => Ok(Vec::new()),
+        Err(error) => Err(format!("读取远端项目列表失败：{error}")),
+    }
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    root: String,
+    name: String,
+    pulled: Vec<String>,
+    dirs: Vec<String>,
+}
+
+/// 远端相对路径必须落在项目目录内（服务器返回的 href 不可信）。
+fn safe_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && rel.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// 远端目录树：文件 rel → (mtime_ms, size) 与目录 rel 列表（含空目录）。
+fn collect_remote_tree(
+    dav: &DavClient,
+    remote_dir: &str,
+) -> Result<(BTreeMap<String, (i64, u64)>, Vec<String>), String> {
+    let mut files = BTreeMap::new();
+    let mut dirs = Vec::new();
+    fn walk(
+        dav: &DavClient,
+        dir: &str,
+        prefix: &str,
+        files: &mut BTreeMap<String, (i64, u64)>,
+        dirs: &mut Vec<String>,
+    ) -> Result<(), String> {
+        for ent in dav.propfind(dir)? {
+            let rel = format!("{prefix}{}", ent.href);
+            if !safe_rel(&rel) || excluded(&rel) {
+                continue;
+            }
+            if ent.is_dir {
+                dirs.push(rel.clone());
+                walk(dav, &format!("{}/{}", dir.trim_matches('/'), ent.href), &format!("{rel}/"), files, dirs)?;
+            } else {
+                files.insert(rel, (ent.mtime_ms, ent.size));
+            }
+        }
+        Ok(())
+    }
+    walk(dav, remote_dir, "", &mut files, &mut dirs)?;
+    dirs.sort();
+    Ok((files, dirs))
+}
+
+/// 把远端项目整包下载到 <parent>/<name>，并写好同步状态（之后与普通项目一样可双向同步）。
+pub(crate) fn import_remote_project_work(cfg: &DavConfig, name: &str, parent: &str) -> Result<ImportReport, String> {
+    cfg.ok()?;
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\\') {
+        return Err("远端项目名无效。".into());
+    }
+    let parent_path = PathBuf::from(parent);
+    if !parent_path.is_dir() {
+        return Err(format!("保存位置不存在：{parent}"));
+    }
+    let root_path = parent_path.join(name);
+    if root_path.exists() {
+        return Err(format!("本地已存在同名目录：{}", root_path.display()));
+    }
+    let remote_dir = remote_dir_for(name);
+    let dav = DavClient::new(cfg)?;
+    let (files, dirs) = collect_remote_tree(&dav, &remote_dir)
+        .map_err(|e| format!("读取远端项目 {name} 失败：{e}"))?;
+
+    std::fs::create_dir_all(&root_path).map_err(|e| format!("创建本地项目目录失败：{e}"))?;
+    let mut report = ImportReport {
+        root: root_path.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        ..ImportReport::default()
+    };
+    let downloaded = (|| -> Result<(), String> {
+        for dir in &dirs {
+            std::fs::create_dir_all(root_path.join(dir))
+                .map_err(|e| format!("创建本地目录失败 {dir}：{e}"))?;
+            report.dirs.push(dir.clone());
+        }
+        for rel in files.keys() {
+            let bytes = dav
+                .get(&format!("{remote_dir}/{rel}"))
+                .map_err(|e| format!("拉取失败 {rel}: {e}"))?;
+            let local = root_path.join(rel);
+            if let Some(dir) = local.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("创建本地目录失败 {rel}：{e}"))?;
+            }
+            std::fs::write(&local, bytes).map_err(|e| format!("写本地文件失败 {rel}: {e}"))?;
+            report.pulled.push(rel.clone());
+        }
+        save_direction_state(&root_path, &dav, &remote_dir)
+    })();
+    if let Err(error) = downloaded {
+        // 半成品目录是本次新建的，失败就整体清掉，避免留下一个残缺项目
+        let _ = std::fs::remove_dir_all(&root_path);
+        return Err(error);
+    }
+    Ok(report)
+}
+
 fn settings_schema_version() -> u32 { 1 }
 fn settings_default_appearance() -> String { "system".into() }
 
@@ -907,6 +1035,32 @@ pub async fn dav_settings_download(
     tauri::async_runtime::spawn_blocking(move || settings_download_work(&cfg))
         .await
         .map_err(|e| format!("设置拉取任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn dav_remote_projects(
+    webdav_url: String,
+    webdav_user: String,
+    webdav_pass: String,
+) -> Result<Vec<String>, String> {
+    let cfg = DavConfig { url: webdav_url, user: webdav_user, pass: webdav_pass };
+    tauri::async_runtime::spawn_blocking(move || remote_projects_work(&cfg))
+        .await
+        .map_err(|e| format!("读取远端项目任务异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn dav_import_remote_project(
+    name: String,
+    parent: String,
+    webdav_url: String,
+    webdav_user: String,
+    webdav_pass: String,
+) -> Result<ImportReport, String> {
+    let cfg = DavConfig { url: webdav_url, user: webdav_user, pass: webdav_pass };
+    tauri::async_runtime::spawn_blocking(move || import_remote_project_work(&cfg, &name, &parent))
+        .await
+        .map_err(|e| format!("下载远端项目任务异常：{e}"))?
 }
 
 // ---------- Tauri 命令 ----------
@@ -1088,6 +1242,29 @@ mod tests {
         assert!(encoded.contains("oxr-secret"));
         assert!(encoded.contains("llm-secret"));
         assert!(encoded.contains("paddle-secret"));
+    }
+
+    #[test]
+    fn remote_project_names_only_lists_top_level_dirs() {
+        let entries = vec![
+            crate::dav::DavEntry { href: "ProjA".into(), is_dir: true, size: 0, mtime_ms: 0 },
+            crate::dav::DavEntry { href: "ProjB/".into(), is_dir: true, size: 0, mtime_ms: 0 },
+            crate::dav::DavEntry { href: ".settings".into(), is_dir: true, size: 0, mtime_ms: 0 },
+            crate::dav::DavEntry { href: "ResearchFusion".into(), is_dir: true, size: 0, mtime_ms: 0 },
+            crate::dav::DavEntry { href: "ProjA/notes".into(), is_dir: true, size: 0, mtime_ms: 0 },
+            crate::dav::DavEntry { href: "loose.md".into(), is_dir: false, size: 1, mtime_ms: 0 },
+            crate::dav::DavEntry { href: "ProjA".into(), is_dir: true, size: 0, mtime_ms: 0 },
+        ];
+        assert_eq!(remote_project_names(&entries), ["ProjA", "ProjB"]);
+    }
+
+    #[test]
+    fn safe_rel_rejects_escapes() {
+        assert!(safe_rel("notes/a.md"));
+        assert!(!safe_rel("../evil"));
+        assert!(!safe_rel("/abs"));
+        assert!(!safe_rel("a//b"));
+        assert!(!safe_rel(""));
     }
 
     #[test]

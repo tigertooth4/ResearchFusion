@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  davImportRemoteProject,
+  davRemoteProjects,
   davSettingsDownload,
   davSettingsUpload,
   davSync,
   davSyncDirection,
   davSyncDirectionPreview,
   loadDavConfig,
+  pickFolder,
+  projRead,
   type DavDirectionMode,
   type DavDirectionPreview,
 } from "../lib/bridge";
 import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/settingsSync";
-import type { Preferences, ProjectMeta } from "../lib/types";
+import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 
@@ -20,6 +24,7 @@ interface Props {
   prefs: Preferences;
   onClose: () => void;
   onProjectApplied: (root: string, pulled: string[]) => void;
+  onProjectImported: (meta: ProjectMeta) => void;
   onSettingsPulled: (next: Preferences) => void;
 }
 
@@ -30,6 +35,8 @@ type Busy =
   | "all-merge"
   | "all-preview"
   | "all-execute"
+  | "remote-list"
+  | "remote-import"
   | "settings-push"
   | "settings-pull"
   | null;
@@ -117,13 +124,46 @@ function FileList({ title, files, tone }: { title: string; files: string[]; tone
   );
 }
 
-export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onSettingsPulled }: Props) {
+function basename(root: string): string {
+  return root.split("/").filter(Boolean).pop() ?? root;
+}
+
+function parentOf(root: string): string {
+  const parts = root.split("/").filter(Boolean);
+  parts.pop();
+  return parts.length ? `/${parts.join("/")}` : "/";
+}
+
+async function projectTypeOf(root: string): Promise<ProjectType> {
+  try {
+    const text = await projRead(root, "project.md");
+    const raw = text.match(/^type:\s*"?([^"\n]+)"?/m)?.[1]?.trim();
+    if (raw === "教学备课" || raw === "自学专题" || raw === "科研课题") return raw;
+  } catch {
+    /* 读不到就用默认类型 */
+  }
+  return "科研课题";
+}
+
+export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onProjectImported, onSettingsPulled }: Props) {
   const cfg = useMemo(loadDavConfig, [prefs]);
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DavDirectionPreview | null>(null);
   const [allPreview, setAllPreview] = useState<{ mode: DavDirectionMode; items: AllPreviewItem[]; errors: string[] } | null>(null);
+  const [remote, setRemote] = useState<string[] | null>(null);
+  const [imported, setImported] = useState<string[]>([]);
+  /** 云端项目下载位置；null = 跟随已有项目所在目录 */
+  const [parentChoice, setParentChoice] = useState<string | null>(null);
+
+  const localNames = useMemo(() => new Set(projects.map((item) => basename(item.root))), [projects]);
+  const defaultParent = useMemo(() => {
+    const base = project?.root ?? projects[0]?.root;
+    return base ? parentOf(base) : null;
+  }, [project, projects]);
+  const destParent = parentChoice ?? defaultParent;
+  const missing = (remote ?? []).filter((name) => !localNames.has(name) && !imported.includes(name));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -260,6 +300,53 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     setBusy(null);
   };
 
+  const loadRemote = async () => {
+    if (!cfg || busy) return;
+    setBusy("remote-list");
+    setError(null);
+    setNotice(null);
+    try {
+      setRemote(await davRemoteProjects(cfg));
+    } catch (e) {
+      setError(`读取云端项目失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const importNames = async (names: string[]) => {
+    if (!cfg || !destParent || busy || names.length === 0) return;
+    setBusy("remote-import");
+    setError(null);
+    setNotice(null);
+    const done: string[] = [];
+    const errors: string[] = [];
+    for (const name of names) {
+      try {
+        const report = await davImportRemoteProject(cfg, name, destParent);
+        onProjectImported({
+          root: report.root,
+          name: report.name,
+          type: await projectTypeOf(report.root),
+          lastOpenedAt: Date.now(),
+        });
+        done.push(`${name}（${report.pulled.length} 个文件）`);
+      } catch (e) {
+        errors.push(`${name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setImported((prev) => [...prev, ...names.filter((name) => !errors.some((item) => item.startsWith(`${name}：`)))]);
+    if (done.length) setNotice(`已下载到 ${destParent}：${done.join("、")}。项目已加入列表，可在「全部项目」中继续同步。`);
+    if (errors.length) setError(errors.join("\n"));
+    setBusy(null);
+  };
+
+  const chooseParent = async () => {
+    if (busy) return;
+    const picked = await pickFolder();
+    if (picked) setParentChoice(picked);
+  };
+
   const pushSettings = async () => {
     if (!cfg || busy) return;
     setBusy("settings-push");
@@ -337,6 +424,55 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                     {item.danger && <em>{item.danger}</em>}
                   </button>
                 ))}
+              </div>
+            )}
+          </section>
+
+          <section className="sync-section">
+            <div className="sync-section-heading">
+              <h3>云端项目</h3>
+              <span>{remote ? `${remote.length} 个云端项目 · 本地缺失 ${missing.length} 个` : "读取 WebDAV 上的项目列表"}</span>
+            </div>
+            <p className="sync-muted">云端有而本地没有的项目可整包下载到本地并加入项目列表，之后与普通项目一样双向同步。</p>
+            <div className="sync-remote-dest">
+              <span>下载位置</span>
+              <code>{destParent ?? "先打开一个本地项目以确定下载位置"}</code>
+              <button className="btn-ghost px-2 py-1 text-[12px]" disabled={!cfg || !!busy} onClick={() => void chooseParent()}>更改…</button>
+            </div>
+            <div className="sync-settings-actions">
+              <button className="btn-ghost border px-3 py-1.5 text-[13px]" disabled={!cfg || !!busy} onClick={() => void loadRemote()}>
+                {busy === "remote-list" ? "正在读取…" : remote ? "刷新云端列表" : "读取云端项目"}
+              </button>
+              <button
+                className="btn-primary px-3 py-1.5 text-[13px]"
+                disabled={!cfg || !!busy || !destParent || missing.length === 0}
+                onClick={() => void importNames(missing)}
+              >
+                {busy === "remote-import" ? "正在下载…" : `下载缺失项目（${missing.length}）`}
+              </button>
+            </div>
+            {remote && remote.length === 0 && <p className="sync-muted" style={{ marginTop: 10 }}>远端 ResearchFusion 目录下还没有项目。</p>}
+            {remote && remote.length > 0 && (
+              <div className="sync-remote-list">
+                {remote.map((name) => {
+                  const local = localNames.has(name) || imported.includes(name);
+                  return (
+                    <div className="sync-remote-row" key={name}>
+                      <span className="sync-remote-name">{name}</span>
+                      {local ? (
+                        <span className="sync-remote-tag">本地已有</span>
+                      ) : (
+                        <button
+                          className="btn-ghost border px-2 py-1 text-[12px]"
+                          disabled={!cfg || !!busy || !destParent}
+                          onClick={() => void importNames([name])}
+                        >
+                          下载到本地
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

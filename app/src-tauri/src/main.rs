@@ -151,6 +151,10 @@ fn scan_dir(base: &Path, dir: &Path, rel_prefix: &str, depth: usize, show_hidden
         if name.starts_with('.') && !show_hidden {
             continue; // 跳过隐藏文件与 .git（「显示隐藏文件」开启后可见，淡显由前端处理）
         }
+        // 封面只由外观 UI 改写：.cover.jpg 永不入树；旧版 cover.jpg（根目录）同样隐藏
+        if name == imaging::COVER_REL || (depth == 0 && name == imaging::LEGACY_COVER_REL) {
+            continue;
+        }
         let path = e.path();
         let rel = if rel_prefix.is_empty() {
             name.clone()
@@ -2882,6 +2886,16 @@ fn cover_save_data_url(root: String, data_url: String) -> Result<String, String>
     imaging::cover_set_data_url(&root, &data_url)
 }
 
+/// 读取项目封面 data URL；旧版 cover.jpg 会在此迁移为 .cover.jpg。无封面返回 null。
+#[tauri::command]
+fn cover_data_url(root: String) -> Result<Option<String>, String> {
+    let Some(path) = imaging::cover_resolve(&root)? else {
+        return Ok(None);
+    };
+    let data = fs::read(&path).map_err(|e| format!("读取封面失败：{e}"))?;
+    Ok(Some(format!("data:image/jpeg;base64,{}", b64_encode(&data))))
+}
+
 #[tauri::command]
 fn cover_clear(root: String) -> Result<(), String> {
     imaging::cover_clear(&root)
@@ -3414,6 +3428,8 @@ fn main() {
             davsync::dav_sync,
             davsync::dav_sync_direction_preview,
             davsync::dav_sync_direction,
+            davsync::dav_remote_projects,
+            davsync::dav_import_remote_project,
             davsync::dav_settings_upload,
             davsync::dav_settings_download,
             davsync::dav_test,
@@ -3440,6 +3456,7 @@ fn main() {
             read_abs_file_b64,
             image_enhance,
             cover_save_data_url,
+            cover_data_url,
             cover_clear,
             cover_generate_ai,
             note_finish_pdf,

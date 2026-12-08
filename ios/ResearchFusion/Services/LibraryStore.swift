@@ -178,7 +178,7 @@ final class LibraryStore: ObservableObject {
         quickNoteBackgroundTaskID = .invalid
     }
 
-    /// 从项目根同步图标选择；封面文件由项目页按 cover.jpg 直接读取。
+    /// 从项目根同步图标选择；封面文件由项目页按 .cover.jpg 直接读取（旧版 cover.jpg 读取时自动迁移）。
     func refreshProjectAppearances() {
         var changed = false
         for index in projects.indices {

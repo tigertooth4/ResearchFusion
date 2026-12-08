@@ -1811,7 +1811,23 @@ pub fn ink_extract_file(src: &Path, dst: &Path) -> Result<EnhanceOutcome, String
 
 // ---------- 项目封面 ----------
 
-pub const COVER_REL: &str = "cover.jpg";
+pub const COVER_REL: &str = ".cover.jpg";
+/// v0.11.64 之前的可见封面名：只读兼容，读取时迁移为 .cover.jpg（此后不再出现在文件列表）。
+pub const LEGACY_COVER_REL: &str = "cover.jpg";
+
+/// 解析项目封面路径：优先 .cover.jpg；只剩旧版 cover.jpg 时改名迁移；都没有返回 None。
+pub fn cover_resolve(root: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let current = crate::proj_abs(root, COVER_REL)?;
+    if current.is_file() {
+        return Ok(Some(current));
+    }
+    let legacy = crate::proj_abs(root, LEGACY_COVER_REL)?;
+    if !legacy.is_file() {
+        return Ok(None);
+    }
+    std::fs::rename(&legacy, &current).map_err(|e| format!("迁移旧封面失败：{e}"))?;
+    Ok(Some(current))
+}
 
 fn cover_image(bytes: &[u8]) -> Result<DynamicImage, String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("封面图片无法解码：{e}"))?;
@@ -1836,7 +1852,7 @@ fn encode_cover(img: &DynamicImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// 把任意可解码图片转为项目根 cover.jpg（3:1 居中裁切，1800×600）。
+/// 把任意可解码图片转为项目根 .cover.jpg（3:1 居中裁切，1800×600）。
 pub fn cover_set_bytes(root: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > 40 * 1024 * 1024 {
         return Err("封面图片超过 40 MB，已拒绝。".into());
@@ -1845,6 +1861,9 @@ pub fn cover_set_bytes(root: &str, bytes: &[u8]) -> Result<String, String> {
     let encoded = encode_cover(&img)?;
     let path = crate::proj_abs(root, COVER_REL)?;
     std::fs::write(path, encoded).map_err(|e| format!("写入封面失败：{e}"))?;
+    if let Ok(legacy) = crate::proj_abs(root, LEGACY_COVER_REL) {
+        let _ = std::fs::remove_file(legacy);
+    }
     Ok(COVER_REL.into())
 }
 
@@ -1857,12 +1876,15 @@ pub fn cover_set_data_url(root: &str, data_url: &str) -> Result<String, String> 
 }
 
 pub fn cover_clear(root: &str) -> Result<(), String> {
-    let path = crate::proj_abs(root, COVER_REL)?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("删除封面失败：{e}")),
+    for rel in [COVER_REL, LEGACY_COVER_REL] {
+        let path = crate::proj_abs(root, rel)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("删除封面失败：{e}")),
+        }
     }
+    Ok(())
 }
 
 fn image_api_endpoint(base: &str) -> String {
@@ -3010,9 +3032,27 @@ mod cover_tests {
             .unwrap();
         let rel = cover_set_bytes(root.to_str().unwrap(), &src).unwrap();
         assert_eq!(rel, COVER_REL);
+        assert!(root.join(COVER_REL).is_file());
         let saved = std::fs::read(root.join(COVER_REL)).unwrap();
         assert_eq!(&saved[..2], &[0xFF, 0xD8]);
         let decoded = image::load_from_memory(&saved).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1800, 600));
+    }
+
+    /// 旧版可见封面 cover.jpg 在读取时迁移为 .cover.jpg（此后不再出现在文件列表）
+    #[test]
+    fn legacy_cover_is_migrated_on_resolve() {
+        let root = std::env::temp_dir().join(format!("rf-cover-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(LEGACY_COVER_REL), b"old").unwrap();
+        let resolved = cover_resolve(root.to_str().unwrap()).unwrap().unwrap();
+        assert_eq!(resolved.file_name().unwrap(), COVER_REL);
+        assert!(resolved.is_file());
+        assert!(!root.join(LEGACY_COVER_REL).exists());
+        // 再次解析不再迁移，直接命中
+        assert_eq!(cover_resolve(root.to_str().unwrap()).unwrap().unwrap(), resolved);
+        cover_clear(root.to_str().unwrap()).unwrap();
+        assert!(cover_resolve(root.to_str().unwrap()).unwrap().is_none());
     }
 }

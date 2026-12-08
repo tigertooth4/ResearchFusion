@@ -133,6 +133,12 @@ export async function coverClear(root: string): Promise<void> {
   return invoke<void>("cover_clear", { root });
 }
 
+/** 读取项目封面（旧版 cover.jpg 会在读取时迁移为 .cover.jpg）；无封面返回 null */
+export async function coverDataUrl(root: string): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("cover_data_url", { root });
+}
+
 export async function coverGenerateAi(
   root: string,
   cfg: ImageGenConfig,
@@ -935,6 +941,29 @@ export async function davSyncDirection(
 ): Promise<DavDirectionReport> {
   if (!isTauri) throw new Error("浏览器演示模式不支持同步");
   return invoke<DavDirectionReport>("dav_sync_direction", { root, mode, ...davArgs(cfg) });
+}
+
+export interface DavImportReport {
+  root: string;
+  name: string;
+  pulled: string[];
+  dirs: string[];
+}
+
+/** 列出 WebDAV `ResearchFusion/` 下的项目目录名（含本地没有的） */
+export async function davRemoteProjects(cfg: DavConfig): Promise<string[]> {
+  if (!isTauri) return [];
+  return invoke<string[]>("dav_remote_projects", davArgs(cfg));
+}
+
+/** 把云端有而本地没有的项目整包下载到 <parent>/<name>，返回本地项目根 */
+export async function davImportRemoteProject(
+  cfg: DavConfig,
+  name: string,
+  parent: string,
+): Promise<DavImportReport> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持下载云端项目");
+  return invoke<DavImportReport>("dav_import_remote_project", { name, parent, ...davArgs(cfg) });
 }
 
 export interface DavSettingsReceipt {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   coverClear,
+  coverDataUrl,
   coverGenerateAi,
   coverSaveDataUrl,
   imageDataUrl,
@@ -13,6 +14,7 @@ import {
 import {
   COVER_FILE,
   COVER_PRESETS,
+  LEGACY_COVER_FILE,
   PROJECT_ICON_FILE,
   TABLER_ICONS,
   renderPresetCover,
@@ -39,7 +41,7 @@ function flattenImages(items: FsItem[]): FsItem[] {
   const walk = (list: FsItem[]) => {
     for (const item of list) {
       if (item.kind === "dir") walk(item.children ?? []);
-      else if (IMAGE_RE.test(item.name) && item.rel !== COVER_FILE) out.push(item);
+      else if (IMAGE_RE.test(item.name) && item.rel !== COVER_FILE && item.rel !== LEGACY_COVER_FILE) out.push(item);
     }
   };
   walk(items);
@@ -107,7 +109,7 @@ export default function ProjectAppearanceDialog({
     if (tab !== "cover") return;
     let dead = false;
     setImageLoading(true);
-    imageDataUrl(project.root, COVER_FILE).then((url) => { if (!dead) setCurrentCover(url); }).catch(() => { if (!dead) setCurrentCover(null); });
+    coverDataUrl(project.root).then((url) => { if (!dead) setCurrentCover(url); }).catch(() => { if (!dead) setCurrentCover(null); });
     projList(project.root, false).then((items) => { if (!dead) setImages(flattenImages(items).slice(0, 80)); }).catch(() => {});
     projRead(project.root, "project.md").then((text) => {
       if (dead) return;

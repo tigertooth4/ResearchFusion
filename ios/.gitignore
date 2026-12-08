@@ -1,5 +1,7 @@
 .DS_Store
 xcuserdata/
 *.xcuserstate
+*.xcworkspace/
 ResearchFusionCore/target/
 ResearchFusionCore/build/
+ResearchFusion.xcodeproj/xcshareddata/xcodecloud/

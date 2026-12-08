@@ -424,32 +424,9 @@ pub(crate) struct MobileSettingsReceipt {
     bytes: usize,
 }
 
-fn remote_project_names(entries: &[crate::dav::DavEntry]) -> Vec<String> {
-    let mut names = entries
-        .iter()
-        .filter(|entry| entry.is_dir)
-        .map(|entry| entry.href.trim_matches('/').to_string())
-        .filter(|name| {
-            !name.is_empty()
-                && !name.starts_with('.')
-                && !name.contains('/')
-                && name != "ResearchFusion"
-        })
-        .collect::<Vec<_>>();
-    names.sort();
-    names.dedup();
-    names
-}
-
-/// 列出 WebDAV `ResearchFusion/` 下的远端项目目录；.settings 与隐藏目录被排除。
+/// 列出 WebDAV `ResearchFusion/` 下的远端项目目录（与桌面共用实现；.settings 与隐藏目录被排除）。
 pub(crate) fn mobile_remote_projects_work(cfg: &DavConfig) -> Result<Vec<String>, String> {
-    cfg.ok()?;
-    let dav = DavClient::new(cfg)?;
-    match dav.propfind("ResearchFusion") {
-        Ok(entries) => Ok(remote_project_names(&entries)),
-        Err(error) if error.contains("HTTP 404") => Ok(Vec::new()),
-        Err(error) => Err(format!("读取远端项目列表失败：{error}")),
-    }
+    remote_projects_work(cfg)
 }
 
 pub(crate) fn mobile_settings_upload_work(

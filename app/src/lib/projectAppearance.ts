@@ -7,7 +7,9 @@ export interface TablerIconEntry {
 
 export const TABLER_ICON_PREFIX = "tabler:";
 export const PROJECT_ICON_FILE = ".project-icon.json";
-export const COVER_FILE = "cover.jpg";
+export const COVER_FILE = ".cover.jpg";
+/** v0.11.64 之前的可见封面名：读取时由后端迁移为 .cover.jpg */
+export const LEGACY_COVER_FILE = "cover.jpg";
 
 export const TABLER_ICONS = (catalog as { icons: TablerIconEntry[] }).icons;
 const codepoints = new Map(TABLER_ICONS.map((icon) => [icon.n, icon.c]));

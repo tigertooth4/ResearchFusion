@@ -31,7 +31,7 @@ char *rf_paddle_ocr_doc_json(const char *root, const char *pdf_rel, const char *
 char *rf_note_proofread_json(const char *root, const char *pdf_rel, const char *ocr_md, const char *config_json);
 char *rf_note_structure_json(const char *root, const char *md_rel, const char *config_json);
 
-/// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 cover.jpg。
+/// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 .cover.jpg（旧版 cover.jpg 自动迁移）。
 char *rf_cover_save_base64_json(const char *root, const char *data_url);
 char *rf_cover_clear_json(const char *root);
 /// config_json: {"baseUrl":"…","apiKey":"…","model":"gpt-image-1"}；prompt 为项目主题描述。

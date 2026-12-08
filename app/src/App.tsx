@@ -729,6 +729,10 @@ export default function App() {
               setOpenFileReq({ rel: activeFile, n: Date.now() });
             }
           }}
+          onProjectImported={(meta) => {
+            setProjects((items) => items.some((item) => item.root === meta.root) ? items : [...items, meta]);
+            bumpTree();
+          }}
           onSettingsPulled={savePrefs}
         />
       )}

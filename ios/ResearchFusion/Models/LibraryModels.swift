@@ -183,16 +183,18 @@ struct ProjectIconView: View {
     var tint: Color = .secondary
 
     var body: some View {
-        if let glyph = TablerIcons.character(icon) {
-            Text(glyph)
-                .font(.custom("tabler-icons", size: size))
-                .foregroundStyle(tint)
-                .frame(width: size + 5, height: size + 5)
-        } else {
-            Text(fallback)
-                .font(.system(size: size * 0.82, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: size + 5, height: size + 5)
+        Group {
+            if let glyph = TablerIcons.character(icon) {
+                Text(glyph)
+                    .font(.custom("tabler-icons", size: size))
+            } else {
+                Text(fallback)
+                    .font(.system(size: size * 0.82, weight: .semibold))
+            }
         }
+        .foregroundStyle(tint)
+        // fixedSize：字形按理想尺寸绘制，避免被外层固定框裁掉边角。
+        .fixedSize()
+        .frame(width: size + 5, height: size + 5)
     }
 }
