@@ -4,6 +4,7 @@ import {
   isTauri,
   pdfEngineInstall,
   pdfEngineStatus,
+  pickFolder,
   subscribeInstall,
 } from "../lib/bridge";
 import { EDITOR_THEMES, FONT_SIZES, FONT_STACKS, getEditorTheme, getFontStack, noteFontCss, NOTE_FONTS, resolveThemeColors } from "../lib/editorThemes";
@@ -314,6 +315,40 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                   />
                   显示「源码」模式切换（关闭后普通笔记默认进入渲染模式，文献仍默认阅读模式）
                 </label>
+              </section>
+
+              <section>
+                <h3 className="mb-2 text-[13px] font-medium">项目库</h3>
+                <p className="mb-2 text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                  所有项目都存放在项目库文件夹的子文件夹中；新建项目直接创建在这里，打开项目时也从这里开始浏览。
+                </p>
+                <div className="flex items-center gap-2">
+                  <code
+                    className="min-w-0 flex-1 truncate rounded-md border px-2 py-1 text-[11px]"
+                    style={{ borderColor: "var(--hairline)", color: draft.projectLibrary ? "var(--ink)" : "var(--ink-tertiary)" }}
+                    title={draft.projectLibrary || undefined}
+                  >
+                    {draft.projectLibrary || "尚未设置"}
+                  </code>
+                  <button
+                    className="btn-ghost border px-2 py-1 text-xs"
+                    style={{ borderColor: "var(--hairline)" }}
+                    onClick={async () => {
+                      const picked = await pickFolder(draft.projectLibrary || undefined);
+                      if (picked) setDraft({ ...draft, projectLibrary: picked });
+                    }}
+                  >
+                    {draft.projectLibrary ? "更改…" : "选择…"}
+                  </button>
+                  {draft.projectLibrary && (
+                    <button
+                      className="btn-ghost px-2 py-1 text-xs"
+                      onClick={() => setDraft({ ...draft, projectLibrary: "" })}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
               </section>
 
               <section>

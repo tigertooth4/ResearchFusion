@@ -25,9 +25,11 @@ struct MarkdownReaderView: UIViewRepresentable {
     let baseRel: String
     let dark: Bool
     let fontScale: Double
+    /// v0.6.0：点 @引文（正文里的 @slug）→ 交给宿主打开对应文献
+    var onCite: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(source: source, projectRoot: projectRoot, baseRel: baseRel, dark: dark, fontScale: fontScale)
+        Coordinator(source: source, projectRoot: projectRoot, baseRel: baseRel, dark: dark, fontScale: fontScale, onCite: onCite)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -36,6 +38,11 @@ struct MarkdownReaderView: UIViewRepresentable {
             context.coordinator,
             contentWorld: .page,
             name: "rfImage"
+        )
+        configuration.userContentController.addScriptMessageHandler(
+            context.coordinator,
+            contentWorld: .page,
+            name: "rfCite"
         )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -51,6 +58,7 @@ struct MarkdownReaderView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onCite = onCite
         context.coordinator.update(
             source: source,
             projectRoot: projectRoot,
@@ -63,6 +71,10 @@ struct MarkdownReaderView: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: "rfImage",
+            contentWorld: .page
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: "rfCite",
             contentWorld: .page
         )
         webView.navigationDelegate = nil
@@ -82,10 +94,13 @@ struct MarkdownReaderView: UIViewRepresentable {
         private var isLoaded = false
         private var isRendering = false
         private var needsRender = true
+        /// v0.6.0：@引文点击回调（宿主层处理本地打开 / Zotero 拉取）
+        var onCite: ((String) -> Void)?
 
-        init(source: String, projectRoot: URL, baseRel: String, dark: Bool, fontScale: Double) {
+        init(source: String, projectRoot: URL, baseRel: String, dark: Bool, fontScale: Double, onCite: ((String) -> Void)? = nil) {
             self.payload = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale)
             self.projectRoot = projectRoot.standardizedFileURL
+            self.onCite = onCite
         }
 
         func update(source: String, projectRoot: URL, baseRel: String, dark: Bool, fontScale: Double) {
@@ -189,5 +204,13 @@ struct MarkdownReaderView: UIViewRepresentable {
             }
             decisionHandler(.allow)
         }
+    }
+}
+
+// v0.6.0：@引文点击（rfCite，无需回复的消息通道）
+extension MarkdownReaderView.Coordinator: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "rfCite", let slug = message.body as? String, !slug.isEmpty else { return }
+        onCite?(slug)
     }
 }

@@ -936,6 +936,61 @@ fn decode_entities(s: &str) -> String {
         .replace("&mdash;", "—")
 }
 
+// ---------- v0.11.65：AI 对话导出纯 Markdown（桌面/iOS 同构） ----------
+
+/// 把一轮对话导出为纯 Markdown 存档：front matter（title/created/session）+
+/// 「## 用户 / ## ResearchFusion AI」分节，写 ai-chats/<标题>-<hash8>.md。
+/// 内容原样落盘（模型输出本就是 Markdown），不夹带任何 JSON 结构符号。
+/// messages_json：[{"role":"user","content":"…"},{"role":"assistant","content":"…"}]
+pub fn chat_export_markdown_work(root: &str, title: &str, messages_json: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Msg {
+        role: String,
+        content: String,
+    }
+    let messages: Vec<Msg> =
+        serde_json::from_str(messages_json).map_err(|e| format!("对话消息 JSON 无效：{e}"))?;
+    if messages.is_empty() {
+        return Err("对话为空，无需导出。".into());
+    }
+    let dir = crate::proj_abs(root, "ai-chats")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 ai-chats 目录失败：{e}"))?;
+    // 文件名：标题清洗 + 内容散列（同一会话反复自动导出覆盖同一文件，不堆积）
+    let base = crate::engine::sanitize_short_title(title);
+    let base = if base.is_empty() { "ai-chat".to_string() } else { base };
+    let mut hash: u32 = 5381;
+    for b in messages_json.bytes() {
+        hash = hash.wrapping_mul(33).wrapping_add(b as u32);
+    }
+    let rel = format!("ai-chats/{base}-{:08x}.md", hash);
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!(
+        "title: \"{}\"\ncreated: {}\nagent_session: \"chat-{:08x}\"\n---\n\n",
+        title.replace('"', "\\\""),
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z"),
+        hash
+    ));
+    md.push_str(&format!("# {}\n", title.trim()));
+    for m in &messages {
+        if m.content.trim().is_empty() {
+            continue;
+        }
+        let who = if m.role == "assistant" { "ResearchFusion AI" } else { "用户" };
+        md.push_str(&format!("\n\n## {}\n\n{}\n", who, m.content.trim()));
+    }
+    let abs = crate::proj_abs(root, &rel)?;
+    fs::write(&abs, md).map_err(|e| format!("写入对话存档失败：{e}"))?;
+    Ok(rel)
+}
+
+#[tauri::command]
+pub async fn chat_export_markdown(root: String, title: String, messages_json: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || chat_export_markdown_work(&root, &title, &messages_json))
+        .await
+        .map_err(|e| format!("对话导出任务异常：{e}"))?
+}
+
 // ---------- 测试 ----------
 
 #[cfg(test)]

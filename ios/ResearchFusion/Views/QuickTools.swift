@@ -35,17 +35,62 @@ struct ProjectPicker: View {
     @Binding var selection: ResearchProject?
 
     var body: some View {
-        Picker("所属项目", selection: $selection) {
-            Text("选择项目").tag(Optional<ResearchProject>.none)
-            ForEach(store.sortedProjects) { project in
+        // v0.5.9：系统 Picker(.menu) 会把行标签压平成纯文本，tabler 图标
+        // 字形（私有区码位）丢失变成乱码；改用 Menu 自绘，按钮与标签内
+        // 完整渲染 SwiftUI 视图，图标与名称都正常显示，并带选中对勾。
+        Menu {
+            Button { selection = nil } label: {
                 HStack(spacing: 7) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 13))
+                        .frame(width: 19, height: 19)
+                    Text("选择项目")
+                    Spacer()
+                    if selection == nil {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+            }
+            if !store.sortedProjects.isEmpty { Divider() }
+            ForEach(store.sortedProjects) { project in
+                Button { selection = project } label: {
+                    HStack(spacing: 7) {
+                        ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 14)
+                        Text(project.name)
+                        Spacer()
+                        if selection?.id == project.id {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text("所属项目")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let project = selection {
                     ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 14)
                     Text(project.name)
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: "folder")
+                        .font(.system(size: 13))
+                        .frame(width: 19, height: 19)
+                        .foregroundStyle(.secondary)
+                    Text("选择项目")
+                        .foregroundStyle(.secondary)
                 }
-                .tag(Optional(project))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
         }
-        .pickerStyle(.menu)
+        .menuOrder(.fixed)
         .disabled(store.projects.isEmpty)
     }
 }
@@ -214,6 +259,10 @@ struct AskAIContent: View {
                 }
                 session.updatedAt = .now
                 try repository.saveAgentSession(session, project: project)
+                // v0.6.0：问答自动存纯 Markdown 存档（ai-chats/，同一会话覆盖同一文件）
+                if session.pending.isEmpty {
+                    _ = try? repository.exportAgentSession(session, project: project)
+                }
                 store.rebuildIndex(for: project)
                 await MainActor.run {
                     isSending = false
@@ -280,7 +329,7 @@ struct QuickNoteSheet: View {
     @State private var errorMessage: String?
     @StateObject private var recorder = VoiceRecorder()
     @State private var showScanner = false
-    @State private var scanPhotoItem: PhotosPickerItem?
+    @State private var scanPhotoItems: [PhotosPickerItem] = []
 
     var body: some View {
         NavigationStack {
@@ -357,8 +406,9 @@ struct QuickNoteSheet: View {
                             Button("开始扫描") { showScanner = true }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(project == nil)
-                            PhotosPicker(selection: $scanPhotoItem, matching: .images) {
-                                Label("从相册选择手写图片", systemImage: "photo.on.rectangle")
+                            // v0.6.0：一次可多选（最多 20 张），所选照片合成同一份扫描笔记
+                            PhotosPicker(selection: $scanPhotoItems, maxSelectionCount: 20, matching: .images) {
+                                Label("从相册选择手写图片（可多选）", systemImage: "photo.on.rectangle")
                             }
                             .disabled(project == nil)
                         }
@@ -393,14 +443,23 @@ struct QuickNoteSheet: View {
             }
             .ignoresSafeArea()
         }
-        .onChange(of: scanPhotoItem) { _, item in
-            guard let item else { return }
+        // v0.6.0：相册多选——全部加载后合成一份扫描笔记（保持所选顺序）
+        .onChange(of: scanPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            scanPhotoItems = []
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    await MainActor.run { saveScannedImages([image]) }
-                } else {
+                var images: [UIImage] = []
+                for item in picked {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        images.append(image)
+                    }
+                }
+                if images.isEmpty {
                     await MainActor.run { errorMessage = "无法读取所选图片。" }
+                } else {
+                    await MainActor.run { saveScannedImages(images) }
                 }
             }
         }

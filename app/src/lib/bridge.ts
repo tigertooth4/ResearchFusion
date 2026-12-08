@@ -12,8 +12,8 @@ export interface ProjRef {
 
 // —— 项目文件操作（Rust 侧白名单：只允许项目目录内） ——
 
-export async function pickFolder(): Promise<string | null> {
-  if (isTauri) return invoke<string | null>("pick_folder");
+export async function pickFolder(defaultDir?: string): Promise<string | null> {
+  if (isTauri) return invoke<string | null>("pick_folder", { dir: defaultDir ?? null });
   return "/demo/我的课题";
 }
 
@@ -1128,6 +1128,28 @@ export interface AgentChatReq {
 export async function agentChat(req: AgentChatReq): Promise<AgentResponse> {
   if (!isTauri) throw new Error("浏览器演示模式不支持 AI 助理");
   return invoke<AgentResponse>("agent_chat", { ...req });
+}
+
+/** v0.11.65：AI 对话导出纯 Markdown 存档（ai-chats/，同一会话覆盖同一文件） */
+export async function chatExportMarkdown(
+  root: string,
+  title: string,
+  messages: { role: string; content: string }[],
+): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持对话导出");
+  return invoke<string>("chat_export_markdown", { root, title, messagesJson: JSON.stringify(messages) });
+}
+
+/** v0.11.65：手写笔记结构化完成后，目录按「YY-MM-DD-短标题」改名（LLM 短标题，失败回退 # 标题） */
+export async function noteDatedRename(root: string, mdRel: string, cfg: LlmConfig | null): Promise<string | null> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持笔记改名");
+  return invoke<string | null>("note_dated_rename", {
+    root,
+    mdRel,
+    baseUrl: cfg?.baseUrl ?? "",
+    apiKey: cfg?.apiKey ?? "",
+    model: cfg?.model ?? "",
+  });
 }
 
 // —— git ——

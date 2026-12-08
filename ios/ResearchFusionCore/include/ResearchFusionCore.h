@@ -31,6 +31,13 @@ char *rf_paddle_ocr_doc_json(const char *root, const char *pdf_rel, const char *
 char *rf_note_proofread_json(const char *root, const char *pdf_rel, const char *ocr_md, const char *config_json);
 char *rf_note_structure_json(const char *root, const char *md_rel, const char *config_json);
 
+/// LLM 短标题：返回 {"title": string|null}。
+char *rf_note_title_json(const char *root, const char *md_rel, const char *config_json);
+/// 笔记目录按「YY-MM-DD-短标题」改名；title_json 为 JSON 字符串或 "null"；返回 {"rel": string|null}。
+char *rf_note_rename_dated_json(const char *root, const char *md_rel, const char *title_json);
+/// @引文查 Zotero Web API；返回 {"item": ZoteroItem|null}。
+char *rf_zotero_lookup_json(const char *config_json, const char *slug);
+
 /// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 .cover.jpg（旧版 cover.jpg 自动迁移）。
 char *rf_cover_save_base64_json(const char *root, const char *data_url);
 char *rf_cover_clear_json(const char *root);

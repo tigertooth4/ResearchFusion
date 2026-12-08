@@ -202,7 +202,12 @@ struct AgentChatView: View {
                 try store.repository.saveAgentSession(current, project: route.project)
                 session = current
                 decisions = Dictionary(uniqueKeysWithValues: current.pending.map { ($0.id, false) })
-                if current.pending.isEmpty { decisions = [:] }
+                if current.pending.isEmpty {
+                    decisions = [:]
+                    // v0.6.0：无待审批操作 → 自动存纯 Markdown 存档（同一会话覆盖同一文件）
+                    _ = try? store.repository.exportAgentSession(current, project: route.project)
+                    store.rebuildIndex(for: route.project)
+                }
                 if approvals != nil { store.rebuildIndex(for: route.project) }
             } catch {
                 loadError = error.localizedDescription

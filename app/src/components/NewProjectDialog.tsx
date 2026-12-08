@@ -1,27 +1,24 @@
 import { useState } from "react";
-import { isTauri, pickFolder } from "../lib/bridge";
+import { isTauri } from "../lib/bridge";
 import type { ProjectType } from "../lib/types";
 
 interface Props {
+  /** 项目库父文件夹（设置中配置）；项目创建为其子文件夹 */
+  library: string;
+  onChooseLibrary: () => Promise<void>;
   onCancel: () => void;
   onCreate: (parent: string, name: string, type: ProjectType, desc: string) => Promise<void>;
 }
 
 const TYPES: ProjectType[] = ["科研课题", "教学备课", "自学专题"];
 
-export default function NewProjectDialog({ onCancel, onCreate }: Props) {
-  const [parent, setParent] = useState("");
+export default function NewProjectDialog({ library, onChooseLibrary, onCancel, onCreate }: Props) {
   const [name, setName] = useState("");
   const [type, setType] = useState<ProjectType>("科研课题");
   const [desc, setDesc] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const chooseParent = async () => {
-    const p = await pickFolder();
-    if (p) setParent(p);
-  };
-
-  const valid = (isTauri ? !!parent : true) && name.trim().length > 0;
+  const valid = (isTauri ? !!library : true) && name.trim().length > 0;
 
   return (
     <div
@@ -41,14 +38,32 @@ export default function NewProjectDialog({ onCancel, onCreate }: Props) {
 
         <div className="space-y-3 p-4">
           {isTauri && (
-            <label className="flex items-center gap-2">
-              <span className="w-20 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>
-                存放位置
+            <div className="flex items-start gap-2">
+              <span className="w-20 shrink-0 pt-1 text-xs" style={{ color: "var(--ink-secondary)" }}>
+                项目库
               </span>
-              <button className="btn-ghost border px-2 py-1 text-xs" style={{ borderColor: "var(--hairline)" }} onClick={() => void chooseParent()}>
-                {parent || "选择父目录…"}
-              </button>
-            </label>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2">
+                  <code
+                    className="min-w-0 flex-1 truncate rounded-md border px-2 py-1 text-[11px]"
+                    style={{ borderColor: "var(--hairline)", color: library ? "var(--ink)" : "var(--ink-tertiary)" }}
+                    title={library || undefined}
+                  >
+                    {library || "尚未设置项目库文件夹"}
+                  </code>
+                  <button
+                    className="btn-ghost border px-2 py-1 text-xs"
+                    style={{ borderColor: "var(--hairline)" }}
+                    onClick={() => void onChooseLibrary()}
+                  >
+                    {library ? "更改…" : "选择…"}
+                  </button>
+                </div>
+                <p className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                  项目将创建为项目库下的「{name.trim() || "项目名"}」子文件夹；可在 设置 → 常规 中修改项目库。
+                </p>
+              </div>
+            </div>
           )}
           <label className="flex items-center gap-2">
             <span className="w-20 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>名称</span>
@@ -107,7 +122,7 @@ export default function NewProjectDialog({ onCancel, onCreate }: Props) {
             onClick={async () => {
               setBusy(true);
               try {
-                await onCreate(parent, name.trim(), type, desc.trim());
+                await onCreate(library, name.trim(), type, desc.trim());
               } finally {
                 setBusy(false);
               }

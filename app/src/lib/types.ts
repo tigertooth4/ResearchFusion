@@ -65,6 +65,8 @@ export interface Preferences {
   autoSnapshotMinutes: number;
   /** Zotero 数据目录（含 zotero.sqlite 与 storage/），留空则用 ~/Zotero */
   zoteroDir: string;
+  /** 项目库父文件夹：新建项目一律创建为其子文件夹，打开项目时默认从这里浏览；空 = 未设置 */
+  projectLibrary?: string;
   /** 编辑器主题（Typora 风格，见 lib/editorThemes.ts） */
   editorTheme: string;
   /** 每个主题选用的配色变体：themeId → paletteId（缺省用主题默认配色） */

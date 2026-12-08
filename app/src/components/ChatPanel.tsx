@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { agentChat, isTauri, loadLlmConfig, type AgentPendingAction } from "../lib/bridge";
+import { agentChat, chatExportMarkdown, isTauri, loadLlmConfig, type AgentPendingAction } from "../lib/bridge";
 import { loadSettings } from "../lib/settings";
 import { renderMdHtml, hydrateImages } from "../lib/markdownRender";
 
@@ -61,6 +61,9 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   const busyRef = useRef(false);
   const agentStateRef = useRef<string | null>(null);
   const decideRef = useRef<((d: Decision) => void) | null>(null);
+  // v0.11.65：对话 Markdown 存档用的消息快照与标题（标题 = 首条用户消息前 20 字）
+  const messagesRef = useRef<ChatMsg[]>([]);
+  const chatTitleRef = useRef("AI 对话");
 
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
@@ -102,8 +105,26 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   }, [messages, stream, status, pending]);
 
   const append = useCallback((role: ChatMsg["role"], text: string) => {
-    setMessages((m) => [...m, { role, text }]);
+    setMessages((m) => {
+      const next = [...m, { role, text }];
+      messagesRef.current = next;
+      return next;
+    });
   }, []);
+
+  /** v0.11.65：导出当前对话为纯 Markdown 存档（ai-chats/，同一会话覆盖同一文件） */
+  const exportChat = useCallback(() => {
+    if (!isTauri || !root || messagesRef.current.length === 0) return;
+    const msgs = messagesRef.current.filter((m) => m.role !== "sys");
+    if (msgs.length === 0) return;
+    void chatExportMarkdown(
+      root,
+      chatTitleRef.current,
+      msgs.map((m) => ({ role: m.role, content: m.text })),
+    )
+      .then((rel) => setStatus(`已存为 Markdown：${rel}`))
+      .catch((e) => setStatus(`导出失败：${e instanceof Error ? e.message : String(e)}`));
+  }, [root]);
 
   const waitDecision = useCallback((actions: AgentPendingAction[]) => {
     setPending(actions);
@@ -159,6 +180,15 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
           setStatus(null);
           if (resp.kind === "final") {
             append("assistant", resp.answer ?? "（空回答）");
+            // v0.11.65：一轮完整回答落定（无待审批）→ 自动存纯 Markdown 存档
+            const snapshot = messagesRef.current.filter((m) => m.role !== "sys");
+            if (snapshot.length > 0) {
+              void chatExportMarkdown(
+                root,
+                chatTitleRef.current,
+                snapshot.map((m) => ({ role: m.role, content: m.text })),
+              ).catch(() => {});
+            }
             return;
           }
           if (resp.kind === "approval" && resp.pending && resp.pending.length > 0) {
@@ -187,6 +217,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     const text = input.trim();
     if (!text || busy || !projectOpen) return;
     setInput("");
+    if (messagesRef.current.length === 0) chatTitleRef.current = text.slice(0, 20);
     append("user", text);
     void runAgent({ message: text });
   };
@@ -208,6 +239,8 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   const clearChat = () => {
     if (busy) return;
     setMessages([]);
+    messagesRef.current = [];
+    chatTitleRef.current = "AI 对话";
     setStream("");
     setStatus(null);
     setPending(null);
@@ -247,6 +280,14 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                 </option>
               ))}
             </select>
+            <button className="icon-button" onClick={exportChat} disabled={busy || messages.length === 0} title="存为 Markdown（ai-chats/，每轮回答后自动保存）" aria-label="存为 Markdown">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                <path d="M14 2v6h6" />
+                <path d="M12 18v-6" />
+                <path d="m9 15 3 3 3-3" />
+              </svg>
+            </button>
             <button className="icon-button" onClick={clearChat} disabled={busy} title="清空对话" aria-label="清空对话">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="M3 6h18" />

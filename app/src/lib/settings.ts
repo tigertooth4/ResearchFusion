@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS: Preferences = {
   theme: "system",
   autoSnapshotMinutes: 60,
   zoteroDir: "",
+  projectLibrary: "",
   editorTheme: "claude-like",
   editorFont: "system",
   noteFont: "follow",

@@ -20,6 +20,8 @@ struct DocumentView: View {
     @State private var isConverting = false
     @State private var conversionResult: PDFConvertResult?
     @State private var convertedDocument: DocumentRoute?
+    @State private var citeDocument: DocumentRoute?
+    @State private var isPullingCite = false
 
     private var kind: DocumentKind { DocumentKind(filename: file.name) }
     private var hasChanges: Bool { content != savedContent }
@@ -77,6 +79,9 @@ struct DocumentView: View {
             }
         }
         .navigationDestination(item: $convertedDocument) { route in
+            DocumentView(project: route.project, file: route.file)
+        }
+        .navigationDestination(item: $citeDocument) { route in
             DocumentView(project: route.project, file: route.file)
         }
         .task { await load() }
@@ -157,7 +162,8 @@ struct DocumentView: View {
                 projectRoot: root,
                 baseRel: file.relativePath,
                 dark: colorScheme == .dark,
-                fontScale: fontScale
+                fontScale: fontScale,
+                onCite: openCite
             )
             .ignoresSafeArea(edges: .bottom)
         } else {
@@ -169,6 +175,48 @@ struct DocumentView: View {
                     .padding(20)
             }
             .background(Color(uiColor: .systemBackground))
+        }
+    }
+
+    /// v0.6.0：点 @引文 → 本地 literature/<slug>/ 直接打开；没有则查 Zotero 并自动拉取（PDF→Markdown）后打开
+    private func openCite(_ slug: String) {
+        if let node = try? store.repository.citePaper(project: project, slug: slug) {
+            store.recordPageOpen(project: project, file: node)
+            citeDocument = DocumentRoute(project: project, file: node)
+            return
+        }
+        guard !isPullingCite else { return }
+        isPullingCite = true
+        store.notice = "正在从 Zotero 拉取 @\(slug)…"
+        Task {
+            defer { isPullingCite = false }
+            do {
+                guard let item = try await CoreService.zoteroLookup(
+                    configuration: AppSettings.zoteroConfiguration,
+                    slug: slug
+                ) else {
+                    store.notice = "Zotero 中未找到 @\(slug) 对应条目"
+                    return
+                }
+                let result = try await CoreService.importZotero(
+                    project: project,
+                    repository: store.repository,
+                    configuration: AppSettings.zoteroConfiguration,
+                    key: item.key
+                )
+                store.rebuildIndex(for: project)
+                let file = FileNode(
+                    relativePath: result.relPaper,
+                    name: URL(fileURLWithPath: result.relPaper).lastPathComponent,
+                    isDirectory: false,
+                    children: nil
+                )
+                store.recordPageOpen(project: project, file: file)
+                citeDocument = DocumentRoute(project: project, file: file)
+                store.notice = "已从 Zotero 拉取：\(result.relDir)"
+            } catch {
+                store.notice = "拉取 @\(slug) 失败：\(error.localizedDescription)"
+            }
         }
     }
 

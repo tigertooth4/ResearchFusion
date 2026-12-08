@@ -5,6 +5,8 @@ declare global {
     webkit?: {
       messageHandlers?: {
         rfImage?: { postMessage(message: { root: string; rel: string }): Promise<unknown> };
+        /** v0.6.0：点 @引文 → 原生层打开对应文献（缺失时从 Zotero 拉取） */
+        rfCite?: { postMessage(slug: string): void };
       };
     };
   }

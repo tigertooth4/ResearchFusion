@@ -159,9 +159,10 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
 
   const localNames = useMemo(() => new Set(projects.map((item) => basename(item.root))), [projects]);
   const defaultParent = useMemo(() => {
+    if (prefs.projectLibrary) return prefs.projectLibrary;
     const base = project?.root ?? projects[0]?.root;
     return base ? parentOf(base) : null;
-  }, [project, projects]);
+  }, [prefs.projectLibrary, project, projects]);
   const destParent = parentChoice ?? defaultParent;
   const missing = (remote ?? []).filter((name) => !localNames.has(name) && !imported.includes(name));
 

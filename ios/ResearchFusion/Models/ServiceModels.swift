@@ -175,6 +175,19 @@ struct StructureResponse: Decodable {
     let error: String?
 }
 
+/// v0.6.0：@引文查 Zotero / LLM 短标题 / 日期化改名 的响应封装
+struct ZoteroLookupResponse: Decodable {
+    let item: ZoteroItem?
+}
+
+struct NoteTitleResponse: Decodable {
+    let title: String?
+}
+
+struct RenameDatedResponse: Decodable {
+    let rel: String?
+}
+
 struct PaddleOCRResponse: Decodable {
     let md: String?
     let json: String?

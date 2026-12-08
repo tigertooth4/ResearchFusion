@@ -9748,6 +9748,126 @@ Email address: f.l.schwenninger@utwente.nl"####;
 
 // ---------- v0.10.54 refs 字段测试 ----------
 
+// ---------- v0.11.65：笔记目录按「YY-MM-DD-短标题」改名（桌面/iOS 共用） ----------
+
+/// 短标题清洗：只保留中英文/数字/连字符（空白、下划线等一律转连字符），压缩重复连字符，限长 48。
+pub(crate) fn sanitize_short_title(raw: &str) -> String {
+    let mut s = String::new();
+    let mut last_dash = false;
+    for c in raw.trim().chars() {
+        if c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            s.push(c.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !s.is_empty() {
+            s.push('-');
+            last_dash = true;
+        }
+        if s.chars().count() >= 48 {
+            break;
+        }
+    }
+    s.trim_matches('-').to_string()
+}
+
+/// LLM 短标题：从笔记正文概括短标题（中文短语或英文 kebab-case）；LLM 失败/未配置返回 Ok(None)，
+/// 由调用方回退正文首个 # 标题或直接跳过重命名——标题只是目录名的一部分，绝不阻断主流程。
+pub fn note_short_title_work(
+    root: &str,
+    rel: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<Option<String>, String> {
+    let path = crate::proj_abs(root, rel)?;
+    if !path.is_file() {
+        return Err(format!("找不到笔记文件：{}", path.display()));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取笔记失败：{e}"))?;
+    let (_, body) = split_note_fm(&text);
+    let sample: String = body.trim().chars().take(3000).collect();
+    if sample.is_empty() {
+        return Ok(None);
+    }
+    let system = "你是笔记标题提炼专家。根据给出的笔记正文，概括一个短标题。\n\
+规则：只输出短标题本身——不要标点、不要解释、不要引号、不要书名号；中文笔记用中文短语（2-8 个汉字），英文笔记用 2-6 个英文小写单词、用连字符连接；不要用空格。";
+    let messages = serde_json::json!([
+        { "role": "system", "content": system },
+        { "role": "user", "content": sample },
+    ]);
+    // 短标题请求很小，失败静默（返回 None），不向前端报错
+    let (out, _) = match openai_chat(base_url, api_key, model, messages, 64) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let title = sanitize_short_title(&out);
+    Ok(if title.is_empty() { None } else { Some(title) })
+}
+
+/// 笔记目录按「YY-MM-DD-短标题」改名：notes/<旧目录>/<stem>.md → notes/YY-MM-DD-<短标题>/<stem>.md。
+/// 目录内相对引用（page-*.jpg、.scan.pdf 等）不受影响；note.md front matter 的 image: 根相对路径回写新目录。
+/// short_title 为 None/空时回退用正文首个 # 标题；都拿不到或已是目标形态则不改名（Ok(None)）。
+/// 返回新 md 相对路径。同名冲突自动加 -2、-3…。
+pub fn note_dir_dated_rename_work(
+    root: &str,
+    md_rel: &str,
+    short_title: Option<&str>,
+) -> Result<Option<String>, String> {
+    let rel = md_rel.trim();
+    let Some(dir_end) = rel.rfind('/') else { return Ok(None) };
+    let dir_rel = &rel[..dir_end]; // notes/<dir>
+    let file = &rel[dir_end + 1..]; // <stem>.md
+    if !dir_rel.starts_with("notes/") || dir_rel.len() <= "notes/".len() {
+        return Ok(None);
+    }
+    let abs = crate::proj_abs(root, rel)?;
+    let text = match fs::read_to_string(&abs) {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let base = short_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_short_title)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let (_, body) = split_note_fm(&text);
+            body.lines()
+                .find(|l| l.starts_with("# "))
+                .map(|l| sanitize_short_title(&l[2..]))
+                .filter(|s| !s.is_empty())
+        });
+    let Some(base) = base else { return Ok(None) };
+    let date = chrono::Local::now().format("%y-%m-%d").to_string();
+    let new_dir_name = format!("{date}-{base}");
+    // 已是目标形态则不动（同一天重复触发/LLM 给的标题与现名一致）
+    if dir_rel["notes/".len()..] == new_dir_name {
+        return Ok(None);
+    }
+    let parent = dir_rel.rfind('/').map(|i| &dir_rel[..i]).unwrap_or(""); // notes
+    let mut candidate = format!("{parent}/{new_dir_name}");
+    let mut n = 2;
+    while crate::proj_abs(root, &candidate)?.exists() {
+        candidate = format!("{parent}/{new_dir_name}-{n}");
+        n += 1;
+        if n > 100 {
+            return Ok(None);
+        }
+    }
+    let old_abs = crate::proj_abs(root, dir_rel)?;
+    let new_abs = crate::proj_abs(root, &candidate)?;
+    fs::rename(&old_abs, &new_abs).map_err(|e| format!("笔记目录改名失败：{e}"))?;
+    // 回写 note.md front matter 里根相对的 image: 路径（如 image: notes/<旧目录>/note.pdf）
+    let new_md_abs = new_abs.join(file);
+    if let Ok(t) = fs::read_to_string(&new_md_abs) {
+        let old_image = format!("image: {dir_rel}/");
+        let new_image = format!("image: {candidate}/");
+        if t.contains(&old_image) {
+            let _ = fs::write(&new_md_abs, t.replacen(&old_image, &new_image, 1));
+        }
+    }
+    Ok(Some(format!("{candidate}/{file}")))
+}
+
 // ---------- iOS 手写速记后台管线 ----------
 
 #[cfg(target_os = "ios")]

@@ -314,6 +314,19 @@ struct ProjectRepository {
         try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// v0.6.0：@引文本地解析——literature/<slug>/ 下的 paper.md（没有则第一个 .md）；不存在返回 nil
+    func citePaper(project: ResearchProject, slug: String) throws -> FileNode? {
+        let root = try rootURL(for: project)
+        let relDir = "literature/\(slug)"
+        let dir = root.appendingPathComponent(relDir)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        guard let names = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return nil }
+        let mds = names.filter { $0.hasSuffix(".md") && !$0.hasPrefix(".") }
+        guard let name = mds.first(where: { $0 == "paper.md" }) ?? mds.sorted().first else { return nil }
+        return FileNode(relativePath: "\(relDir)/\(name)", name: name, isDirectory: false, children: nil)
+    }
+
     func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
         let root = try rootURL(for: project)
         return try safeURL(root: root, relativePath: file.relativePath)

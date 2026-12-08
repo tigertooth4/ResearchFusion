@@ -3209,6 +3209,29 @@ async fn note_scan_finish(root: String, pdf_rel: String) -> Result<Option<String
         .map_err(|e| format!("扫描版收尾任务异常：{e}"))?
 }
 
+/// v0.11.65：手写笔记结构化完成后，目录按「YY-MM-DD-短标题」改名。
+/// 短标题由 LLM 从正文概括（未配置/失败回退正文首个 # 标题）；改名后 note.md 的
+/// image: 根相对路径自动回写。返回新 md 相对路径；无需改名（已是目标形态/无标题）返回 Ok(None)。
+#[tauri::command]
+async fn note_dated_rename(
+    root: String,
+    md_rel: String,
+    base_url: String,
+    api_key: String,
+    model: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let title = if base_url.trim().is_empty() || api_key.trim().is_empty() || model.trim().is_empty() {
+            None
+        } else {
+            engine::note_short_title_work(&root, &md_rel, &base_url, &api_key, &model)?
+        };
+        engine::note_dir_dated_rename_work(&root, &md_rel, title.as_deref())
+    })
+    .await
+    .map_err(|e| format!("笔记改名任务异常：{e}"))?
+}
+
 /// v0.11.22：按现有 page 照片原地重组合成 note.pdf（无增强、无裁切，与导入时同口径）。
 /// 供「相邻重复页剔除」后刷新 PDF 用——删了重复照片后 PDF 页数必须与合并稿页注释一致。
 fn note_rebuild_pdf_work(app: Option<&tauri::AppHandle>, root: &str, pdf_rel: &str, pages: &[String]) -> Result<(), String> {
@@ -3280,13 +3303,16 @@ fn pdf_data_url(root: String, rel: String) -> Result<String, String> {
 // ---------- 目录选择 ----------
 
 #[tauri::command]
-async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+async fn pick_folder(app: tauri::AppHandle, dir: Option<String>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("选择目录")
-        .blocking_pick_folder();
+    let mut dialog = app.dialog().file().set_title("选择目录");
+    if let Some(dir) = dir.filter(|value| !value.trim().is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.is_dir() {
+            dialog = dialog.set_directory(path);
+        }
+    }
+    let picked = dialog.blocking_pick_folder();
     Ok(picked.map(|p| p.to_string()))
 }
 
@@ -3468,6 +3494,8 @@ fn main() {
             image_data_url,
             pdf_data_url,
             agent::agent_chat,
+            agent::chat_export_markdown,
+            note_dated_rename,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FusionNotes")

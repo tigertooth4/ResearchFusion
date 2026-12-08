@@ -1,8 +1,25 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.5.7**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.0**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.0（2026-12-08）
+
+### @ 引文点击跳转、扫描多选与日期-短标题命名、AI 对话自动存档
+
+- **@ 引文点击**：阅读模式点正文里的 `@slug`——本地已有 `literature/<slug>/` 直接打开对应 Markdown；没有则自动按引用名查 Zotero（Web API，与桌面悬停查询同口径）并拉取 PDF→Markdown 后打开；未命中/失败给气泡提示（新 FFI：`rf_zotero_lookup_json`；阅读器经 `rfCite` 消息通道回传点击）
+- **扫描多选**：速记扫描的「从相册选择手写图片」一次最多可选 20 张，合成同一份扫描笔记
+- **日期-短标题命名**：手写速记 OCR/校对/结构化完成后，目录自动按「YY-MM-DD-短标题」改名——短标题由 LLM 从正文概括（未配置/失败回退正文 # 标题）；`note.md` 的 `image:` 路径自动回写（新 FFI：`rf_note_title_json`、`rf_note_rename_dated_json`）
+- **AI 对话自动存档**：问 AI 抽屉与对话页每轮回答落定（无待审批操作）自动导出纯 Markdown（`ai-chats/<标题>-<散列8位>.md`，front matter + 分节，无 JSON 结构符号，同一会话覆盖同一文件）；对话页保留手动导出按钮
+
+## 当前版本：v0.5.9（2026-12-08）
+
+### 速记抽屉项目下拉列表图标乱码修复
+
+- 速记／问 AI／搜索抽屉里的「所属项目」下拉由系统 Picker(.menu) 改为自绘 Menu：系统菜单会把行标签压平成纯文本，Tabler 图标字形（私有区码位）丢失显示为乱码；现在列表项与所选行都完整渲染项目图标＋名称，并带选中对勾
+- 其余顺带：项目封面统一为隐藏 `.cover.jpg`（旧 `cover.jpg` 读取时自动迁移，文件列表不再出现封面）
 
 ## 当前版本：v0.5.7（2026-12-08）
+
 
 ### 项目菜单、图标一致性与速记 OCR
 

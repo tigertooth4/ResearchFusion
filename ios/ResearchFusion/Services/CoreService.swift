@@ -305,6 +305,86 @@ enum CoreService {
         }.value
     }
 
+    /// v0.6.0：@引文查 Zotero（Web API，与桌面悬停查询同口径）；未命中返回 nil
+    static func zoteroLookup(configuration: ZoteroConfiguration, slug: String) async throws -> ZoteroItem? {
+        let json = try encode(configuration)
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try json.withCString { configPointer in
+                try slug.withCString { slugPointer in
+                    let response: ZoteroLookupResponse = try decode(
+                        rf_zotero_lookup_json(configPointer, slugPointer)
+                    )
+                    return response.item
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// v0.6.0：LLM 短标题（失败返回 nil，调用方回退 # 标题或跳过重命名）
+    static func noteShortTitle(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        mdRel: String,
+        configuration: LlmConfiguration
+    ) async -> String? {
+        guard let root = try? repository.rootURL(for: project).path else { return nil }
+        let configJSON = (try? encode(configuration)) ?? ""
+        return await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return root.withCString { rootPointer in
+                mdRel.withCString { mdPointer in
+                    configJSON.withCString { configPointer in
+                        guard let pointer = rf_note_title_json(rootPointer, mdPointer, configPointer) else { return nil }
+                        defer { rf_free_string(pointer) }
+                        guard let text = String(validatingUTF8: pointer) else { return nil }
+                        guard let data = text.data(using: .utf8),
+                              let response = try? JSONDecoder().decode(NoteTitleResponse.self, from: data) else { return nil }
+                        return response.title
+                    }
+                }
+            }
+            #else
+            return nil
+            #endif
+        }.value
+    }
+
+    /// v0.6.0：笔记目录按「YY-MM-DD-短标题」改名；返回新 md 相对路径，无需改名返回 nil
+    static func renameNoteDated(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        mdRel: String,
+        shortTitle: String?
+    ) async throws -> String? {
+        let root = try repository.rootURL(for: project).path
+        let titleJSON: String
+        if let shortTitle, let encoded = try? encode(shortTitle) {
+            titleJSON = encoded
+        } else {
+            titleJSON = "null"
+        }
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            try root.withCString { rootPointer in
+                try mdRel.withCString { mdPointer in
+                    try titleJSON.withCString { titlePointer in
+                        let response: RenameDatedResponse = try decode(
+                            rf_note_rename_dated_json(rootPointer, mdPointer, titlePointer)
+                        )
+                        return response.rel
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func importZotero(
         project: ResearchProject,
         repository: ProjectRepository,

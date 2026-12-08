@@ -146,8 +146,23 @@ final class LibraryStore: ObservableObject {
                         extra = "；\(summary)"
                     }
                 }
+                // v0.6.0：目录按「YY-MM-DD-短标题」改名（短标题 LLM 概括，失败回退正文 # 标题）
+                var finalRel = mdRel
+                quickNoteProgress = "手写速记：生成短标题…"
+                let shortTitle = llm.isConfigured
+                    ? await CoreService.noteShortTitle(project: project, repository: repository, mdRel: mdRel, configuration: llm)
+                    : nil
+                if let renamed = try? await CoreService.renameNoteDated(
+                    project: project,
+                    repository: repository,
+                    mdRel: mdRel,
+                    shortTitle: shortTitle
+                ) {
+                    finalRel = renamed
+                    extra += "；已按日期-短标题改名"
+                }
                 rebuildIndex(for: project)
-                notice = "手写速记已生成 Markdown：\(mdRel)\(extra)"
+                notice = "手写速记已生成 Markdown：\(finalRel)\(extra)"
             } catch {
                 notice = "手写速记识别失败：\(error.localizedDescription)（原始笔记已保存：\(noteRel)）"
             }

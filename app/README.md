@@ -9,6 +9,15 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
+## 当前版本：v0.11.65（2026-12-08）
+
+### @ 引文点击跳转、AI 对话 Markdown 存档、手写笔记日期-短标题命名
+
+- **@ 引文点击**：阅读模式点 `@slug`——本地已有 `literature/<slug>/` 直接打开对应 Markdown；没有则自动按引用名查 Zotero（本地库优先、回退 Web API）并拉取 PDF→Markdown 后打开；未命中/拉取失败给浮窗提示（原悬停浮窗与「拉取到项目」按钮保留）
+- **AI 对话存档**：每轮回答落定（无待审批操作）自动把对话存为纯 Markdown（`ai-chats/<标题>-<散列>.md`，front matter + 「## 用户 / ## ResearchFusion AI」分节，不夹带任何 JSON 结构符号，同一会话覆盖同一文件）；头部新增「存为 Markdown」手动导出按钮
+- **手写笔记命名**：结构化完成后笔记目录按「YY-MM-DD-短标题」改名——短标题由 LLM 从正文概括（未配置/失败回退正文首个 # 标题）；`note.md` front matter 的 `image:` 根相对路径自动回写，目录内页图/扫描版相对引用不受影响
+- Rust 侧三个新命令：`chat_export_markdown`（对话导出，与 iOS 同构）、`note_dated_rename`（短标题+目录改名）；共享函数 `note_short_title_work`/`note_dir_dated_rename_work`/`chat_export_markdown_work` 同时供 iOS 核心复用
+
 ## 当前版本：v0.11.64（云端项目下载与隐藏封面）
 
 ### v0.11.64

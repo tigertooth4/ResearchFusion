@@ -1845,8 +1845,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     return p;
   }, [zoteroDir]);
 
-  /** 浮窗「拉取到项目」：按查询时的数据源导入（本地/Web 同 key），成功后刷新目录树 */
-  const pullCiteItem = useCallback(async (slug: string, item: ZoteroItem): Promise<void> => {
+  /** 浮窗「拉取到项目」/点 @ 引文：按查询时的数据源导入（本地/Web 同 key），成功后刷新目录树；返回入库文献 md 路径 */
+  const pullCiteItem = useCallback(async (slug: string, item: ZoteroItem): Promise<string | null> => {
     let r: ImportResult;
     const src = zotLookupSrc.get(slug) ?? zotSource ?? "local";
     if (src === "web") {
@@ -1858,6 +1858,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     }
     onInfo?.(r.already ? `文献已在项目中：${r.relDir}` : `已从 Zotero 拉取：${r.relDir}`);
     onChanged(); // 刷新目录树，literature/<slug>/ 出现
+    return r.relPaper;
   }, [project.root, zoteroDir, onChanged, onInfo]);
 
   // 融合视图：收集锚定到本文的笔记（[[p.N]] 锚点）

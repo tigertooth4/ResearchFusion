@@ -65,6 +65,13 @@ document.addEventListener("click", (event) => {
   const mention = target.closest<HTMLElement>(".md-mention");
   if (mention) {
     event.preventDefault();
+    // v0.6.0：点 @引文 → 交给原生层（本地 literature/<slug>/ 直接打开；
+    // 没有则自动从 Zotero 拉取 PDF→Markdown 后打开）。无原生桥时维持原提示卡。
+    const citeHandler = window.webkit?.messageHandlers?.rfCite;
+    if (citeHandler) {
+      citeHandler.postMessage(mention.dataset.mention ?? "");
+      return;
+    }
     showCard("项目引用", `<p>@${mention.dataset.mention ?? ""}</p><p class="muted">可从项目的「从 Zotero 导入」入口补齐文献。</p>`);
   }
 });

@@ -1,6 +1,6 @@
 [package]
 name = "researchfusion"
-version = "0.11.64"
+version = "0.11.65"
 description = "ResearchFusion: 数学科研/教学/自学工作台"
 authors = ["XJ"]
 edition = "2021"

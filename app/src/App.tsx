@@ -24,6 +24,7 @@ import {
   noteScanFinish,
   noteStructure,
   renameNoteByHeading,
+  noteDatedRename,
   pdfAudit,
   pdfAuditFix,
   pdfCheckPagination,
@@ -249,9 +250,9 @@ export default function App() {
 
   const bumpTree = useCallback(() => setRefreshTree((n) => n + 1), []);
 
-  // 打开现有项目目录
+  // 打开现有项目目录：项目库已设置时从库文件夹开始浏览
   const openProject = useCallback(async () => {
-    const root = await pickFolder();
+    const root = await pickFolder(prefs.projectLibrary || undefined);
     if (!root) return;
     const name = root.split("/").filter(Boolean).pop() ?? root;
     setProjects((ps) =>
@@ -260,7 +261,7 @@ export default function App() {
         : [...ps, { root, name, type: "科研课题", lastOpenedAt: Date.now() }],
     );
     setActiveRoot(root);
-  }, []);
+  }, [prefs.projectLibrary]);
 
   // 新建项目：先登记到界面并选中，git 初始化在后台做、失败只提示不阻塞
   const createProject = useCallback(
@@ -349,6 +350,17 @@ export default function App() {
             msg = `笔记已结构化并按标题改名：${ren.mdPath}（${summary}）`;
             bumpTree();
             if (activeFileRef.current === noteRel) setOpenFileReq({ rel: ren.mdPath, n: Date.now() });
+          }
+          // v0.11.65：笔记目录再按「YY-MM-DD-短标题」改名（短标题由 LLM 概括，失败回退 # 标题/静默）
+          try {
+            const dated = await noteDatedRename(root, ren?.mdPath ?? noteRel, cfg);
+            if (dated) {
+              msg = `笔记已结构化并按日期-短标题改名：${dated}（${summary}）`;
+              bumpTree();
+              if (activeFileRef.current === (ren?.mdPath ?? noteRel)) setOpenFileReq({ rel: dated, n: Date.now() });
+            }
+          } catch {
+            /* 目录改名失败不阻断结构化结果 */
           }
         } catch {
           /* 改名失败不阻断结构化结果 */
@@ -660,6 +672,11 @@ export default function App() {
       />
       {newProjectOpen && (
         <NewProjectDialog
+          library={prefs.projectLibrary ?? ""}
+          onChooseLibrary={async () => {
+            const picked = await pickFolder(prefs.projectLibrary || undefined);
+            if (picked) savePrefs({ ...prefs, projectLibrary: picked });
+          }}
           onCancel={() => setNewProjectOpen(false)}
           onCreate={async (parent, name, type, desc) => {
             setNewProjectOpen(false);

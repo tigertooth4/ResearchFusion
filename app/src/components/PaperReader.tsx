@@ -78,8 +78,8 @@ interface Props {
   onOpenNote?: (rel: string) => void;
   /** v0.11.57：悬停未解析 @slug → 按引用名查 Zotero（本地优先、回退 Web API），命中给「拉取到项目」按钮 */
   lookupCite?: (slug: string) => Promise<ZoteroItem | null>;
-  /** v0.11.57：浮窗「拉取到项目」→ 按数据源导入（EditorPane 注入，负责刷目录树与提示） */
-  pullCiteItem?: (slug: string, item: ZoteroItem) => Promise<void>;
+  /** v0.11.57：浮窗「拉取到项目」→ 按数据源导入（EditorPane 注入，负责刷目录树与提示）；返回入库文献 md 路径 */
+  pullCiteItem?: (slug: string, item: ZoteroItem) => Promise<string | null>;
 }
 
 // —— v0.10.55 被引卡片栏：把笔记锚点标注到 DOM 并计算右側卡片位置 ——
@@ -502,11 +502,13 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     setCard((c) => c && { ...c, html: `<div class="pc-cite">⏳ 正在拉取 <b>${esc(cur.item.title)}</b>…</div>` });
     void (async () => {
       try {
-        await pullCiteItem(cur.slug, cur.item);
+        const rel = await pullCiteItem(cur.slug, cur.item);
         invalidateMentionCache();
         ensureMentionMap(root, setMentionMap);
         pullRef.current = null;
         hideCard();
+        // v0.11.65：拉取成功 → 直接打开新入库的文献（点 @ 引文的完整闭环）
+        if (rel) onOpenNote?.(rel);
       } catch (e) {
         setCard((c) =>
           c && {
@@ -596,6 +598,57 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
       scroller.removeEventListener("mouseout", onOut);
     };
   }, [symbols, hideCard, mentionMap, lookupCite]);
+
+  // v0.11.65：点 @引文 → 本地已解析直接打开对应 Markdown；未解析查 Zotero 并自动拉取后打开
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const onClick = (e: MouseEvent) => {
+      const m = (e.target as HTMLElement).closest(".md-mention") as HTMLElement | null;
+      if (!m) return;
+      const slug = m.dataset.mention ?? "";
+      if (!slug) return;
+      e.preventDefault();
+      const info = mentionMap.get(slug);
+      if (info?.rel) {
+        onOpenNote?.(info.rel);
+        return;
+      }
+      if (pullingRef.current || !lookupCite || !pullCiteItem) return;
+      pullingRef.current = true;
+      void (async () => {
+        try {
+          const hit = await lookupCite(slug);
+          if (!hit) {
+            const rect = m.getBoundingClientRect();
+            setCard({
+              x: Math.min(Math.max(8, rect.left), window.innerWidth - 388),
+              y: rect.bottom + 8,
+              html: `<div class="pc-cite">Zotero 中未找到 <b>@${esc(slug)}</b> 对应条目。</div>`,
+              title: "项目引用",
+            });
+            return;
+          }
+          const rel = await pullCiteItem(slug, hit);
+          invalidateMentionCache();
+          ensureMentionMap(root, setMentionMap);
+          if (rel) onOpenNote?.(rel);
+        } catch (err) {
+          const rect = m.getBoundingClientRect();
+          setCard({
+            x: Math.min(Math.max(8, rect.left), window.innerWidth - 388),
+            y: rect.bottom + 8,
+            html: `<div class="pc-cite" style="color:#c0392b">拉取失败：${esc(err instanceof Error ? err.message : String(err))}</div>`,
+            title: `Zotero 命中 @${slug}`,
+          });
+        } finally {
+          pullingRef.current = false;
+        }
+      })();
+    };
+    scroller.addEventListener("click", onClick);
+    return () => scroller.removeEventListener("click", onClick);
+  }, [mentionMap, lookupCite, pullCiteItem, onOpenNote, root]);
 
   // 悬浮卡边界修正（超出底部时翻到上方）
   useEffect(() => {

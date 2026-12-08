@@ -557,6 +557,7 @@ pub extern "C" fn rf_zotero_import_json(
     })
 }
 
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn rf_paddle_ocr_doc_json(
     root: *const c_char,
@@ -572,6 +573,7 @@ pub extern "C" fn rf_paddle_ocr_doc_json(
     })
 }
 
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn rf_note_proofread_json(
     root: *const c_char,
@@ -597,6 +599,7 @@ pub extern "C" fn rf_note_proofread_json(
     })
 }
 
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn rf_note_structure_json(
     root: *const c_char,
@@ -615,6 +618,63 @@ pub extern "C" fn rf_note_structure_json(
             &config.model,
         )?;
         Ok(json!({ "summary": summary }))
+    })
+}
+
+// ---------- v0.6.0：短标题改名 / @引文查 Zotero / 对话导出 ----------
+
+/// LLM 短标题：失败返回 {"title": null}（调用方回退 # 标题或跳过重命名）
+#[no_mangle]
+pub extern "C" fn rf_note_title_json(
+    root: *const c_char,
+    md_rel: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let md_rel = string_arg(md_rel)?;
+        let config: LlmRequest = json_arg(config_json)?;
+        let title = engine::note_short_title_work(
+            &root,
+            &md_rel,
+            &config.base_url,
+            &config.api_key,
+            &config.model,
+        )?;
+        Ok(json!({ "title": title }))
+    })
+}
+
+/// 笔记目录按「YY-MM-DD-短标题」改名；title_json 为 JSON 字符串或 "null"。
+/// 返回 {"rel": 新 md 相对路径} 或 {"rel": null}（无需改名）。
+#[no_mangle]
+pub extern "C" fn rf_note_rename_dated_json(
+    root: *const c_char,
+    md_rel: *const c_char,
+    title_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let md_rel = string_arg(md_rel)?;
+        let raw = string_arg(title_json)?;
+        let title: Option<String> = serde_json::from_str(&raw).unwrap_or(None);
+        let rel = engine::note_dir_dated_rename_work(&root, &md_rel, title.as_deref())?;
+        Ok(json!({ "rel": rel }))
+    })
+}
+
+/// @引文查 Zotero（Web API，与桌面 v0.11.57 悬停查询同口径）：
+/// 返回 {"item": ZoteroItem} 或 {"item": null}（未命中）。
+#[no_mangle]
+pub extern "C" fn rf_zotero_lookup_json(
+    config_json: *const c_char,
+    slug: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let request: ZoteroRequest = json_arg(config_json)?;
+        let slug = string_arg(slug)?;
+        let item = zotweb::zotero_web_lookup_work(&request.config(), &slug)?;
+        Ok(json!({ "item": item }))
     })
 }
 
@@ -750,5 +810,44 @@ mod mobile_tests {
             lit_slug("smithyoung", "2026", "Nonlocal Hamiltonians: A Survey", None),
             "smithyoung2026-nonlocal-hamiltonians"
         );
+    }
+
+    /// v0.6.0：笔记目录「YY-MM-DD-短标题」改名——目录迁移 + front matter image: 路径回写
+    #[test]
+    fn note_dated_rename_moves_dir_and_rewrites_image() {
+        let root = std::env::temp_dir().join(format!("rf-dated-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("notes/扫描 12-08 10-00-00");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("note.md"),
+            "---\ntitle: 测试\nimage: notes/扫描 12-08 10-00-00/note.pdf\nocr: paddleocr\n---\n\n# 谱理论笔记\n\n正文\n",
+        )
+        .unwrap();
+        let new_rel = engine::note_dir_dated_rename_work(
+            root.to_str().unwrap(),
+            "notes/扫描 12-08 10-00-00/note.md",
+            Some("Spectral Theory Notes"),
+        )
+        .unwrap()
+        .expect("应返回新路径");
+        let new_dir = new_rel.rsplit_once('/').unwrap().0;
+        assert!(new_dir.starts_with("notes/"), "unexpected: {new_rel}");
+        let name = &new_dir["notes/".len()..];
+        assert!(
+            name.len() > "00-00-00-".len()
+                && name[..8].chars().enumerate().all(|(i, c)| {
+                    c.is_ascii_digit() || (i == 2 || i == 5) && c == '-'
+                })
+                && name[8..] == *"-spectral-theory-notes",
+            "unexpected dir name: {name}"
+        );
+        let text = std::fs::read_to_string(root.join(&new_rel)).unwrap();
+        assert!(
+            text.contains(&format!("image: {new_dir}/note.pdf")),
+            "{text}"
+        );
+        assert!(!root.join("notes/扫描 12-08 10-00-00").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
