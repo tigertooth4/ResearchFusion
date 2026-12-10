@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import CmdPalette from "./components/CmdPalette";
+import { blockRefInsertCtx, buildBlockRefPickerItems, bumpBlockIndex, getBlockLabels } from "./lib/blockRefs";
+import { blocksLabelBackfill } from "./lib/bridge";
 import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import StatusBar from "./components/StatusBar";
@@ -40,6 +42,7 @@ import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proof
 import ProofreadDialog from "./components/ProofreadDialog";
 import ConvertBanner from "./components/ConvertBanner";
 import { convertFinish, convertStart, toastDismissKey, toastPush } from "./lib/convertBus";
+import { loadRecentFiles, pushRecentFile, saveRecentFiles, type RecentFile } from "./lib/recentFiles";
 import {
   auditClear,
   auditPatch,
@@ -83,6 +86,10 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectMeta[]>(loadProjects);
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
+  // v0.11.66：顶部「新建页面」按钮信号（Sidebar 监听递增，在活动项目根目录发起新建文件）
+  const [newPageSignal, setNewPageSignal] = useState(0);
+  /** v0.11.68：项目工具悬浮停靠坞的挂载点（.notion-main 内的容器，Sidebar 将工具条 portal 进来） */
+  const [toolsDockEl, setToolsDockEl] = useState<HTMLElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => loadPanelWidth(SIDEBAR_WIDTH_KEY, 248, 180, 420));
   const [chatCollapsed, setChatCollapsed] = useState(() => localStorage.getItem(CHAT_COLLAPSE_KEY) !== "0");
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
@@ -93,6 +100,8 @@ export default function App() {
   const [zoteroOpen, setZoteroOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** v0.11.72：⌘K 选择器模式（插入块引用等），非 null 时面板只显示这些条目 */
+  const [palettePicker, setPalettePicker] = useState<{ title: string; items: { id: string; label: string; hint?: string; run: () => void }[] } | null>(null);
   /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
   const [previewTheme, setPreviewTheme] = useState<{ theme: string; palette: string | null } | null>(null);
   const [refreshTree, setRefreshTree] = useState(0);
@@ -113,12 +122,31 @@ export default function App() {
     toastPush("error", msg, "app-error");
   }, []);
   /** 目录树 → 编辑器的文件打开请求 */
-  const [openFileReq, setOpenFileReq] = useState<{ rel: string; n: number } | null>(null);
+  const [openFileReq, setOpenFileReq] = useState<{ rel: string; n: number; anchor?: string } | null>(null);
   /** 编辑器当前活动标签（顶部工具条面包屑） */
   const [activeFile, setActiveFile] = useState<string | null>(null);
+  /** v0.11.71：Recent 区数据源——最近访问的项目内文件（最多 5 个，跨项目） */
+  const [recentFiles, setRecentFiles] = useState<RecentFile[]>(loadRecentFiles);
+  /** 项目切换后的首个标签上报是 EditorPane 挂载恢复（默认 project.md），不算访问 */
+  const recentRootRef = useRef(activeRoot);
   /** activeFile 的 ref 镜像：供异步回调（结构化改名等）读取而不引入 effect 重订阅 */
   const activeFileRef = useRef<string | null>(null);
   activeFileRef.current = activeFile;
+  /** v0.11.71：活动标签上报——记入 Recent（跳过项目切换后的挂载恢复上报） */
+  const handleActiveFile = useCallback(
+    (rel: string | null) => {
+      setActiveFile(rel);
+      const mountReport = recentRootRef.current !== activeRoot;
+      recentRootRef.current = activeRoot;
+      if (!rel || !activeRoot || mountReport) return;
+      setRecentFiles((cur) => {
+        const next = pushRecentFile(cur, activeRoot, rel);
+        saveRecentFiles(next);
+        return next;
+      });
+    },
+    [activeRoot],
+  );
   /** ⌘W → 关闭当前标签页的请求（n 递增） */
   const [closeTabReq, setCloseTabReq] = useState<{ n: number }>({ n: 0 });
   // v0.10.33：AI 质检状态已挪入 convertBus（右下角气泡，非模态），此处不再持有
@@ -248,7 +276,10 @@ export default function App() {
 
   const active = projects.find((p) => p.root === activeRoot) ?? null;
 
-  const bumpTree = useCallback(() => setRefreshTree((n) => n + 1), []);
+  const bumpTree = useCallback(() => {
+    setRefreshTree((n) => n + 1);
+    bumpBlockIndex(); // v0.11.72：块引用标签索引随树变化失效
+  }, []);
 
   // 打开现有项目目录：项目库已设置时从库文件夹开始浏览
   const openProject = useCallback(async () => {
@@ -539,6 +570,12 @@ export default function App() {
   };
   useEffect(() => {
     return onPdfConverted(async (e) => {
+      // v0.11.73：转换完成的稿子自动补定理块标签（机械、幂等；原文编号优先，无编号 auto-N）
+      void blocksLabelBackfill(e.root, e.mdPath)
+        .then((st) => {
+          if (st.labeled > 0) bumpTree(); // 标签写盘，树与块索引失效重扫
+        })
+        .catch(() => {});
       const cfg = loadLlmConfig();
       if (!cfg) {
         setInfo("PDF 转换完成（未配置 LLM，跳过 AI 质检；在 设置 → 通用 填入后可自动质检）");
@@ -657,18 +694,73 @@ export default function App() {
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
         { id: "webdav", label: "WebDAV 同步…", run: () => setSyncOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
+        activeRoot
+          ? {
+              // v0.11.73：全库补定理块标签——旧转换稿（::: {.theorem} 无标签）一键可引
+              id: "label-backfill",
+              label: "补全定理块标签（全库）",
+              hint: "[@thm:…]",
+              run: () => {
+                const root = activeRoot;
+                void blocksLabelBackfill(root)
+                  .then((st) => {
+                    if (st.labeled === 0 && st.collision === 0 && st.relabeled === 0) {
+                      setInfo("所有定理块都已有标签，无需补全");
+                      return;
+                    }
+                    bumpTree();
+                    setInfo(
+                      `块标签补全完成：新标注 ${st.labeled} 块` +
+                        (st.relabeled ? `；${st.relabeled} 块旧 auto-N 键已改为顺序号/原文编号（引用同步改写）` : "") +
+                        (st.auto_labeled ? `（其中 ${st.auto_labeled} 块编号被占，用 auto-N 兜底）` : "") +
+                        (st.collision ? `；${st.collision} 块因编号撞车保守跳过（需人工定名）` : "") +
+                        "，现在可以在笔记里 [@thm:编号] 引用",
+                    );
+                  })
+                  .catch((err) => setInfo(`块标签补全失败：${errText(err)}`));
+              },
+            }
+          : null,
+        activeRoot
+          ? {
+              // v0.11.72：⌘K 插入块引用——列出项目内所有带标签的块（本文件在前），回车插入 [@thm:main] / [@slug#thm:main]
+              id: "blockref",
+              label: "插入块引用…",
+              hint: "定理块标签",
+              run: () => {
+                const root = activeRoot;
+                void getBlockLabels(root)
+                  .then((labels) => {
+                    const items = buildBlockRefPickerItems(labels, activeFile, (text) => {
+                      blockRefInsertCtx.insert?.(text);
+                    });
+                    if (!items.length) {
+                      setInfo("项目里还没有带标签的块——在围栏行写 ::: {.theorem #thm:main}");
+                      return;
+                    }
+                    setPalettePicker({ title: "插入块引用（↑↓ 选择，回车在光标处插入）", items });
+                    setPaletteOpen(true);
+                  })
+                  .catch(() => {});
+              },
+            }
+          : null,
       ].filter((c): c is NonNullable<typeof c> => c !== null),
-    [activeRoot, openProject],
+    [activeRoot, openProject, activeFile],
   );
 
   return (
     <div className="relative h-full w-full overflow-hidden">
       <CmdPalette
         open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
+        onClose={() => {
+          setPaletteOpen(false);
+          setPalettePicker(null);
+        }}
         root={activeRoot}
         onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
         commands={paletteCommands}
+        picker={palettePicker}
       />
       {newProjectOpen && (
         <NewProjectDialog
@@ -783,23 +875,43 @@ export default function App() {
       )}
 
       <div
-        className="notion-app"
+        className={`notion-app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
         style={{
           "--sidebar-width": sidebarCollapsed ? "0px" : `${sidebarWidth}px`,
           "--chat-width": chatCollapsed ? "0px" : `${chatWidth}px`,
         } as React.CSSProperties}
       >
-        <button
-          className="notion-sidebar-toggle icon-button"
-          onClick={() => setSidebarCollapsed((value) => !value)}
-          title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-          aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-        >
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <rect x="3" y="4.5" width="18" height="15" rx="1" />
-            <path d="M9 4.5v15" />
-          </svg>
-        </button>
+        {/* v0.11.66：左上角按钮簇（手绘稿）——收起/展开侧边栏 + 新建页面。
+            展开时落在侧边栏红绿灯占位区；收起时由 .notion-tabs 左内边距让位，不与标签重叠。 */}
+        <div className="notion-topbar-cluster">
+          <button
+            className="notion-sidebar-toggle icon-button"
+            onClick={() => setSidebarCollapsed((value) => !value)}
+            title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          >
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="3" y="4.5" width="18" height="15" rx="1" />
+              <path d="M9 4.5v15" />
+            </svg>
+          </button>
+          <button
+            className="notion-sidebar-toggle notion-newpage-button icon-button"
+            onClick={() => {
+              if (active) setNewPageSignal((n) => n + 1);
+              else setNewProjectOpen(true);
+            }}
+            title={active ? "在项目根目录新建页面" : "新建项目"}
+            aria-label={active ? "新建页面" : "新建项目"}
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+              <path d="M14 2v6h6" />
+              <path d="M12 12v6" />
+              <path d="M9 15h6" />
+            </svg>
+          </button>
+        </div>
 
         <Sidebar
           projects={projects}
@@ -835,9 +947,14 @@ export default function App() {
           pdfEngine={pdfEngine}
           zoteroDir={prefs.zoteroDir}
           onInfo={setInfo}
+          newPageSignal={newPageSignal}
+          toolsDockEl={toolsDockEl}
+          recentFiles={recentFiles}
         />
 
         <div className="notion-main">
+          {/* v0.11.68：项目工具悬浮停靠坞的挂载点（工具按钮由 Sidebar 通过 portal 渲染到这里） */}
+          <div className="notion-tools-dock" ref={setToolsDockEl} />
           <main className="notion-editor-host">
             {active ? (
               <EditorPane
@@ -860,7 +977,7 @@ export default function App() {
                 onError={setError}
                 onInfo={setInfo}
                 onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
-                onActiveTabChange={setActiveFile}
+                onActiveTabChange={handleActiveFile}
                 onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
               />
             ) : (

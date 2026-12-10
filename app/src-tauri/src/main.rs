@@ -2064,8 +2064,22 @@ fn parse_fm_refs(text: &str) -> Vec<String> {
 fn target_anchor_lines(text: &str) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     let mut in_math = false;
+    // v0.11.76：围栏态跟踪——段落尾显式标签只在围栏外登记（围栏内行尾 {#thm:x} 属于围栏属性）
+    let mut in_fence = false;
     for (i, l) in text.lines().enumerate() {
         let t = l.trim();
+        if t.starts_with(":::") {
+            let colon_n = t.chars().take_while(|c| *c == ':').count();
+            let rest = &t[colon_n..];
+            if rest.trim().is_empty() {
+                in_fence = false;
+                continue;
+            }
+            // 同行闭环（::: {.x} body :::）不改变围栏态
+            if !rest.contains(":::") {
+                in_fence = true;
+            }
+        }
         if let Some(rest) = t.strip_prefix("<!-- page") {
             let n: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
             if !n.is_empty() {
@@ -2074,6 +2088,33 @@ fn target_anchor_lines(text: &str) -> Vec<(String, usize)> {
             continue;
         }
         if t.starts_with("::: {.") {
+            // v0.11.72：围栏标签锚点——`::: {.theorem #thm:main}` 的 #标签 本身就是
+            // 可引用坐标（笔记写 @slug#thm:main 时被引卡片直接挂到这个块上）。
+            // 栅栏内所有 #kind:value 词元都登记（fenceKind 取第一个，这里宽松全取）。
+            {
+                let mut rest = t;
+                while let Some(h) = rest.find('#') {
+                    let after = &rest[h + 1..];
+                    let coord: String = after
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.'))
+                        .collect();
+                    let mut pit = coord.split(':');
+                    let kind = pit.next().unwrap_or("");
+                    let val = pit.next().unwrap_or("");
+                    // v0.11.75：裸标签 #cor（≡ cor:cor）同样登记为可引用坐标
+                    let bare = val.is_empty()
+                        && matches!(kind, "thm" | "lem" | "cor" | "prop" | "def" | "ass" | "rem" | "eg" | "exa");
+                    if pit.next().is_none() && (!val.is_empty() || bare)
+                        && !kind.is_empty()
+                        && kind.chars().all(|c| c.is_ascii_lowercase())
+                        && val.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    {
+                        out.push((if bare { format!("{kind}:{kind}") } else { coord.to_string() }, i));
+                    }
+                    rest = after;
+                }
+            }
             // 定理环境围栏头（下一非空行）
             for j in i + 1..text.lines().count().min(i + 8) {
                 let h = text.lines().nth(j).map(str::trim).unwrap_or("");
@@ -2099,6 +2140,14 @@ fn target_anchor_lines(text: &str) -> Vec<(String, usize)> {
                 out.push((format!("sec:{num}"), i));
             }
             continue;
+        }
+        // v0.11.76：启发式环境段落的行尾显式标签（回填写入的 {#def:1} / {#cor} 等）→ 锚点，
+        // 被引卡片/跳转与围栏标签同一坐标系（裸标签已归一为 cor:cor）
+        if !in_fence && !in_math {
+            if let Some(full) = engine::trailing_env_label(l) {
+                out.push((full, i));
+                continue;
+            }
         }
         let dollar_count = t.matches("$$").count();
         if dollar_count > 0 {
@@ -2166,7 +2215,9 @@ fn excerpt_for_ref(text: &str, slug: &str) -> String {
     // 向上扩到块首（空行/标题/页锚/围栏界停）
     let boundary = |l: &str| {
         let t = l.trim_start();
-        t.is_empty() || t.starts_with('#') || t.starts_with("<!--") || t.starts_with(":::")
+        // v0.11.72：`[/]` 是引用区域的显式收尾标记（用户手写可选）——
+        // 与空行/标题/页锚/围栏同级截断摘录区
+        t.is_empty() || t == "[/]" || t.starts_with('#') || t.starts_with("<!--") || t.starts_with(":::")
     };
     let mut start = i;
     while start > fm_end && !boundary(lines[start - 1]) {
@@ -2197,6 +2248,45 @@ fn target_slugs(rel: &str) -> Vec<String> {
         .and_then(|n| n.strip_suffix(".md").or_else(|| n.strip_suffix(".MD")))
         .map(|s| vec![s.to_string()])
         .unwrap_or_default()
+}
+
+/// v0.11.73：给项目里无标签的定理类环境围栏注入 {#kind:no} 标签（原文编号优先，无编号 auto-N）。
+/// rel = Some 只处理单个文件（转换完成后的自动补标用）；None = 全库扫描。
+/// 机械确定性、幂等；返回累计统计供信息横幅展示。
+#[tauri::command]
+fn blocks_label_backfill(root: String, rel: Option<String>) -> Result<engine::LabelBackfillStats, String> {
+    let base = proj_abs(&root, "")?;
+    let mut files = Vec::new();
+    if let Some(rel) = rel.as_deref().filter(|r| !r.is_empty()) {
+        let p = proj_abs(&root, rel)?;
+        if !p.is_file() {
+            return Err(format!("文件不存在：{rel}"));
+        }
+        files.push(p);
+    } else {
+        collect_md_files(&base, &mut files);
+    }
+    let mut stats = engine::LabelBackfillStats::default();
+    for p in files {
+        // 转换原始稿（<stem>.raw.md）跳过：它是排查用快照，不进渲染链
+        if p.file_name().map(|n| n.to_string_lossy().ends_with(".raw.md")).unwrap_or(false) {
+            continue;
+        }
+        let text = match fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let (new_text, st) = engine::backfill_block_labels(&text);
+        stats.labeled += st.labeled;
+        stats.auto_labeled += st.auto_labeled;
+        stats.already_labeled += st.already_labeled;
+        stats.collision += st.collision;
+        stats.relabeled += st.relabeled;
+        if new_text != text {
+            fs::write(&p, new_text).map_err(|e| format!("写回失败（{}）：{e}", p.display()))?;
+        }
+    }
+    Ok(stats)
 }
 
 /// 哪些手写笔记引用了本文档、引用位置解析为何（卡片栏数据源）。
@@ -3462,6 +3552,7 @@ fn main() {
             engine::pdf_audit_fix,
             engine::pdf_ref_reconcile,
             engine::rebuild_page_marks,
+            blocks_label_backfill,
             engine::pdf_check_pagination,
             engine::debug_log_append,
             search::index_rebuild,
@@ -3958,6 +4049,36 @@ $$
         assert!(anchors.iter().any(|(k, _)| k == "page:2"));
         assert!(anchors.iter().any(|(k, _)| k == "sec:3.2"));
         assert!(anchors.iter().any(|(k, _)| k == "thm:2.1"));
+    }
+
+    #[test]
+    fn target_anchor_lines_includes_fence_label_anchors() {
+        // v0.11.72：围栏标签 `{#thm:main}` 本身是可引用坐标
+        let text = "前言。\n\n::: {.theorem #thm:main}\nTheorem 2.1. 陈述。\n:::\n\n::: {.remark}\n注记无标签。\n:::\n";
+        let anchors = target_anchor_lines(text);
+        assert!(anchors.iter().any(|(k, _)| k == "thm:main"), "{anchors:?}");
+        assert!(anchors.iter().any(|(k, _)| k == "thm:2.1"), "{anchors:?}");
+    }
+
+    #[test]
+    fn target_anchor_lines_includes_paragraph_trailing_labels() {
+        // v0.11.76：启发式环境段落的行尾显式标签（回填写入）也是可引用坐标；
+        // 裸标签 #cor 归一为 cor:cor；围栏内的行尾标签不重复登记
+        let text = "Definition 1. 陈述。 {#def:1}\n\nbody\n\nCorollary. 无编号 {#cor}\n\nbody\n\n::: {.theorem}\n定理头 {#thm:9}\n:::\n";
+        let anchors = target_anchor_lines(text);
+        assert!(anchors.iter().any(|(k, _)| k == "def:1"), "{anchors:?}");
+        assert!(anchors.iter().any(|(k, _)| k == "cor:cor"), "{anchors:?}");
+        // 围栏正文行（围栏态内）不登记为段落锚点——围栏标签锚点由 ::: {. 分支负责
+        assert!(!anchors.iter().any(|(k, _)| k == "thm:9"), "{anchors:?}");
+    }
+
+    #[test]
+    fn excerpt_stops_at_explicit_end_marker() {
+        // v0.11.72：`[/]` 显式收尾：其后同块行不进摘录
+        let note = "---\nrefs: [\"@bkp#thm:main\"]\n---\n\n这里 @BKP 的 [@thm:main] 开始，\n同属区域。\n[/]\n后面是别的内容但不空行。\n";
+        let ex = excerpt_for_ref(note, "bkp");
+        assert!(ex.contains("同属区域"), "{ex}");
+        assert!(!ex.contains("别的内容"), "{ex}");
     }
 
     #[test]

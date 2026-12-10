@@ -60,6 +60,21 @@ export function editableHtmlToBody(container: HTMLElement): string {
   clone.querySelectorAll(".md-eqref, .md-eqtag").forEach((el) => {
     el.replaceWith(document.createTextNode(el.getAttribute("data-eq-src") ?? el.textContent ?? ""));
   });
+  // v0.11.72：块引用 chip → 还原为 [@…] 原文（data-thm-src 存的就是原文）
+  clone.querySelectorAll(".md-thmref").forEach((el) => {
+    el.replaceWith(document.createTextNode(el.getAttribute("data-thm-src") ?? el.textContent ?? ""));
+  });
+  // v0.11.72：高亮标签 strong → **文字** {#hl:key}（turndown 转 strong 前先拼回标签文本，
+  // 否则 data-hl-label 属性被丢弃，标签就丢了）
+  clone.querySelectorAll("strong[data-hl-label]").forEach((el) => {
+    const k = el.getAttribute("data-hl-label") ?? "";
+    const frag = document.createDocumentFragment();
+    const s = document.createElement("strong");
+    s.textContent = el.textContent ?? "";
+    frag.appendChild(s);
+    frag.appendChild(document.createTextNode(` {#hl:${k}}`));
+    el.replaceWith(frag);
+  });
   // 零宽页锚点 span → 注释文本节点
   clone.querySelectorAll(".md-page-anchor").forEach((el) => {
     el.replaceWith(document.createTextNode(`<!-- page ${el.getAttribute("data-rh-page")} of ${el.getAttribute("data-rh-total")} -->`));

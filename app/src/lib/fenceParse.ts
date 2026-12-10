@@ -31,11 +31,119 @@ for (const [k, v] of Object.entries(BLOCK_KINDS)) KIND_BY_ZH[v.zh] = k;
 export interface FenceLabel { type: string; key: string }
 export interface FenceInfo { kind: string; label?: FenceLabel; cont?: boolean; cols: number }
 
+/** 可引用块前缀（xref 族；裸词 #cor 这类简写只认这些） */
+export const XREF_TYPES = ["thm", "lem", "cor", "prop", "def", "ass", "rem", "eg", "exa"]; // exa = eg 旧前缀（v0.11.79）
+
+/** v0.11.75：围栏标签的展示文本——#cor 简写（key===type）显示 #cor，其余 #type:key */
+export function fenceLabelText(label: FenceLabel): string {
+  return label.key === label.type ? `#${label.type}` : `#${label.type}:${label.key}`;
+}
+
+// ---------- 环境头（启发式段落块）解析：v0.11.76 从 paper.ts 迁入，与围栏解析同源 ----------
+
+/** 环境 kind（英文 kind 名）→ 可引用前缀（xref 族）。不在表内的 kind（proof/question 等）不给标签。 */
+export const ENV_PREFIX: Record<string, string> = {
+  theorem: "thm", lemma: "lem", corollary: "cor", proposition: "prop",
+  definition: "def", assumption: "ass", remark: "rem", example: "eg", // v0.11.79：例前缀 eg（旧稿 exa 由通用解析兼容）
+};
+
+// v0.10.93：环境头补全大写形态（Ferapontov 1991 通篇大写排版，转换期 wrap_theorem_envs
+// 漏裹的 LEMMA/DEFINITION/REMARK/THEOREM 靠渲染期启发式建块）+ 引用括注 "([5])" 与
+// 罗马数字编号（Definition I.）。编号仍是一个捕获组（m[3]），括注用非捕获组不进索引。
+
+
+export interface BlockMatch { kind: string; no: string; rest: string }
+
+/** 环境头引导词前缀的剥离正则（paper.ts renderBlock 去引导词用）——v0.11.76 随 matchBlockStart 一并迁出 */
+export const BLOCK_START_RE = /^(\*{0,2})(Theorems?|Lemmas?|Corollaries|Corollary|Propositions?|Definitions?|Assumptions?|Remarks?|Examples?|Proofs?|Questions?|Exercises?|Properties|Property|Claims?|Notations?|定理|引理|推论|命题|定义|假设|注记?|例|证明|问题|习题|性质|断言|记号|THEOREMS?|LEMMAS?|COROLLARIES|COROLLARY|PROPOSITIONS?|DEFINITIONS?|ASSUMPTIONS?|REMARKS?|EXAMPLES?|PROOFS?|QUESTIONS?|EXERCISES?|PROPERTIES|PROPERTY|CLAIMS?|NOTATIONS?)\s*[.。．]?\s*(\d+(?:\.\d+)*|[IVXL]+)?(?:\s*\(\s*(?:cf\.\s*)?\[\d+\]\s*\))?[.。．]?\s*\*{0,2}\s*/;
+
+/** 英文环境引导词归一为单数 kind；兼容数学文献常见的 Definitions. 1. / Examples. 等复数头。 */
+const KIND_BY_EN_WORD: Record<string, string> = {
+  theorem: "theorem", theorems: "theorem", lemma: "lemma", lemmas: "lemma",
+  corollary: "corollary", corollaries: "corollary", proposition: "proposition", propositions: "proposition",
+  definition: "definition", definitions: "definition", assumption: "assumption", assumptions: "assumption",
+  remark: "remark", remarks: "remark", example: "example", examples: "example",
+  proof: "proof", proofs: "proof", question: "question", questions: "question",
+  exercise: "exercise", exercises: "exercise", property: "property", properties: "property",
+  claim: "claim", claims: "claim", notation: "notation", notations: "notation",
+};
+
+/** v0.11.76：从 paper.ts 原样迁入。判定一行是否是环境开头（"Definition 1. …" / "注记 3. …"）。
+ *  守卫：# | > ``` 行首不算；中文引导词后直接跟汉字不算（「例如，我们考虑…」）；
+ *  指针句（"Proof of this theorem is…" 小写正文）不算，"Proof of Theorem 2.1." 放行。 */
+export function matchBlockStart(line: string): BlockMatch | null {
+  const t = line.trim();
+  const m = t.match(BLOCK_START_RE);
+  if (!m || t.startsWith("#") || t.startsWith("|") || t.startsWith(">") || t.startsWith("```")) return null;
+  const word = m[2].toLowerCase();
+  const kind = KIND_BY_ZH[m[2]] ?? KIND_BY_EN_WORD[word] ?? word;
+  if (!BLOCK_KINDS[kind]) return null;
+  const rest = t.slice(m[0].length);
+  {
+    const rawAfter = t.slice((m[1]?.length ?? 0) + m[2].length);
+    if (rawAfter && !m[3] && /^\p{Script=Han}/u.test(rawAfter)) return null;
+  }
+  if (rest && /^[a-z]/.test(rest)) {
+    if (!/^(?:of|to)\s+(?:Theorem|Lemma|Corollary|Proposition|Definition|Assumption|Remark|Example)\s*\d/i.test(rest)) {
+      return null;
+    }
+  }
+  return { kind, no: m[3] ?? "", rest };
+}
+
+/** v0.11.76：环境头段落块的终点（不含）——paper.ts renderSegment 吞并规则的共享实现。
+ *  从 startIdx（环境头行）起，返回块后第一行的下标。规则与渲染端逐一对应：
+ *  分页标记/围栏/标题/参考文献区/新环境头/证明段/回指评论段/小节号段/罗马节标题/
+ *  空行后新句子（实质 ≥60 字符且不满足续行形态）为止。 */
+export function envBlockEnd(lines: string[], startIdx: number, bm: BlockMatch): number {
+  let j = startIdx + 1;
+  while (j < lines.length) {
+    const t = lines[j].trim();
+    if (t.startsWith("<!--") || t.startsWith(":::")) break;
+    if (/^#{1,6}\s/.test(t)) break;
+    if (/^#{1,6}\s*(参考文献|References?|Bibliography|Literature\s+Cited)\s*$/i.test(t)) break;
+    if (matchBlockStart(lines[j])) break;
+    if (bm.kind !== "proof" && /^\*{0,2}Proof\b/i.test(t)) break;
+    if (/^(?:The|This|These)\s+(?:proof|theorem|lemma|proposition|corollary|remark|example|construction|argument|formula|equation|notation|definition|claim|result|conclusion)\b/i.test(t)) break;
+    if (/^\d+(?:\.\d+)+\.?\s+\S/.test(t)) break;
+    if (/^[IVX]{1,5}\.\s+\S/.test(t) && t.length >= 60) break;
+    if (!t) {
+      let k2 = j + 1;
+      while (k2 < lines.length && !lines[k2].trim()) k2++;
+      const nxt = k2 < lines.length ? lines[k2].trim() : "";
+      const substance = lines.slice(startIdx + 1, j).join(" ").trim().length >= 60
+        || lines[startIdx].trim().length >= 60;
+      const capsSection =
+        /^\d{1,2}\.\s+\S/.test(nxt) &&
+        (nxt.replace(/[^A-Z]/g, "").length / Math.max(1, nxt.replace(/[^A-Za-z]/g, "").length)) >= 0.7;
+      const continues =
+        !nxt ||
+        /^[a-z(]/.test(nxt) ||
+        nxt.startsWith("$$") ||
+        nxt.startsWith("\\(") ||
+        nxt.startsWith("\\[") ||
+        nxt.startsWith("\\begin") ||
+        /^\d{1,2}[.)]\s/.test(nxt) ||
+        /^[a-z]\)\s/.test(nxt) ||
+        /^\([a-z0-9]+\)\s/.test(nxt) ||
+        capsSection === false && /^[IVX]{1,5}\.\s+\S/.test(nxt) ||
+        nxt.startsWith("<!--") ||
+        nxt.startsWith(":::") ||
+        /^#{1,6}\s/.test(nxt) ||
+        (k2 < lines.length && matchBlockStart(lines[k2]) !== null);
+      if (substance && !continues) break;
+    }
+    j++;
+  }
+  return j;
+}
+
 /** 围栏开启行解析：支持 `::: {.theorem}` / `::: theorem` / `::: {.theorem #thm:main}`
  *  / `::: {.theorem .cont}`（跨页续块）/ 中文裸词 `::: 定理`。
  * v0.10.65：冒号数 ≥3 即合法围栏（Pandoc 规则），返回 cols 供嵌套层级判断——外层须比内层长。 */
 export function fenceKind(line: string): FenceInfo | null {
-  const m = line.trim().match(/^(:{3,})\s*(?:\{\s*\.?\s*([A-Za-z]+)((?:\s*[.#][A-Za-z0-9_:-]+)*)\s*\}?\s*|\s*([A-Za-z一-龥]+)\s*$)/);
+  // v0.11.73：标签 token 允许点号（回填的原文编号 thm:2.1 这类）
+  const m = line.trim().match(/^(:{3,})\s*(?:\{\s*\.?\s*([A-Za-z]+)((?:\s*[.#][A-Za-z0-9_.:-]+)*)\s*\}?\s*|\s*([A-Za-z一-龥]+)\s*$)/);
   if (!m) return null;
   // 组 1 = 冒号串（长度 ≥3），组 2 = {.kind} 种类，组 3 = 属性串，组 4 = 裸词形式
   const raw = (m[2] ?? m[4] ?? "").trim();
@@ -49,7 +157,9 @@ export function fenceKind(line: string): FenceInfo | null {
       if (tok === ".cont") cont = true;
       else if (tok.startsWith("#")) {
         const lm = tok.slice(1).match(/^([a-z]+)[-_:](.+)$/);
+        // v0.11.75：裸词简写 #cor ≡ #cor:cor（无编号环境的标签，引用写 [@cor]）
         if (lm) label = { type: lm[1], key: lm[2] };
+        else if (XREF_TYPES.includes(tok.slice(1))) label = { type: tok.slice(1), key: tok.slice(1) };
       }
     }
   }

@@ -13,8 +13,11 @@
 //  - 嵌套区块：外层围栏加长（:::: {.theorem} 包 ::: {.remark}），闭合行只关长度 ≤ 它的层
 //    （Pandoc 同规则，冒号 ≥3 个即可）
 import { renderMdHtml, convertLatexDelims } from "./markdownRender";
+// v0.11.67：mdast 归一化层（改进方案 P0）——parse 一次成树、规则改写，替代行级状态机
+import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.17：围栏解析（fenceKind / 开闭判定 / kind 表）唯一事实来源
-import { BLOCK_KINDS, KIND_BY_ZH, fenceKind, colonRunAtStart, fenceOpenerString } from "./fenceParse";
+import { BLOCK_KINDS, BLOCK_START_RE, ENV_PREFIX, fenceKind, colonRunAtStart, fenceOpenerString, fenceLabelText, matchBlockStart, envBlockEnd } from "./fenceParse";
+import type { BlockMatch } from "./fenceParse";
 export { BLOCK_KINDS } from "./fenceParse";
 export type { FenceInfo, FenceLabel } from "./fenceParse";
 
@@ -61,38 +64,8 @@ export interface PaperDoc {
 
 // ---------- 区块类型（中英对照）与围栏解析：v0.11.17 起在 fenceParse.ts（上方 import） ----------
 
-// v0.10.93：环境头补全大写形态（Ferapontov 1991 通篇大写排版，转换期 wrap_theorem_envs
-// 漏裹的 LEMMA/DEFINITION/REMARK/THEOREM 靠渲染期启发式建块）+ 引用括注 "([5])" 与
-// 罗马数字编号（Definition I.）。编号仍是一个捕获组（m[3]），括注用非捕获组不进索引。
-const BLOCK_START_RE =
-  /^(\*{0,2})(Theorem|Lemma|Corollary|Proposition|Definition|Assumption|Remark|Example|Proof|Question|Exercise|Property|Claim|Notation|定理|引理|推论|命题|定义|假设|注记?|例|证明|问题|习题|性质|断言|记号|THEOREM|LEMMA|COROLLARY|PROPOSITION|DEFINITION|ASSUMPTION|REMARK|EXAMPLE|PROOF|QUESTION|EXERCISE|PROPERTY|CLAIM|NOTATION)\s*(\d+(?:\.\d+)*|[IVXL]+)?(?:\s*\(\s*(?:cf\.\s*)?\[\d+\]\s*\))?[.。．]?\s*\*{0,2}\s*/;
-
-export interface BlockMatch { kind: string; no: string; rest: string }
-
-export function matchBlockStart(line: string): BlockMatch | null {
-  const t = line.trim();
-  const m = t.match(BLOCK_START_RE);
-  if (!m || t.startsWith("#") || t.startsWith("|") || t.startsWith(">") || t.startsWith("```")) return null;
-  const kind = KIND_BY_ZH[m[2]] ?? m[2].toLowerCase();
-  if (!BLOCK_KINDS[kind]) return null;
-  const rest = t.slice(m[0].length);
-  // v0.10.88：中文引导词后无边界直接跟汉字的不是环境头——「例如，我们考虑…」
-  // 「注记若条件成立…」这类正文句首会被 例/注记 误吞（编号/标点/空白后才算头）。
-  // 对 fenced 块首行剥离尤其要紧：整段陈述首行被误判会把正文切进块头编号逻辑。
-  {
-    const rawAfter = t.slice((m[1]?.length ?? 0) + m[2].length);
-    if (rawAfter && !m[3] && /^\p{Script=Han}/u.test(rawAfter)) return null;
-  }
-  // v0.10.34：指针句不是环境开头——"Proof of this theorem is given in Section 5.1."
-  // 这类句子以引导词开头但后面是小写正文，老正则会把整段后续正文吞进「证明」块。
-  // 规则：引导词后必须直接跟 编号/标点/行尾；"Proof of Theorem 2.1." 是真证明头，放行。
-  if (rest && /^[a-z]/.test(rest)) {
-    if (!/^(?:of|to)\s+(?:Theorem|Lemma|Corollary|Proposition|Definition|Assumption|Remark|Example)\s*\d/i.test(rest)) {
-      return null;
-    }
-  }
-  return { kind, no: m[3] ?? "", rest };
-}
+// v0.11.76：BLOCK_START_RE / BlockMatch / matchBlockStart / envBlockEnd 迁入 fenceParse.ts
+// （围栏解析唯一事实来源）；paper.ts 不再保留第二份实现。
 
 // ---------- front matter ----------
 
@@ -154,7 +127,7 @@ function parseFrontMatter(text: string): { fmHtml: string; body: string } {
 
 interface RefEntry { key: string; text: string }
 
-function extractReferences(body: string): { body: string; entries: RefEntry[] } {
+export function extractReferences(body: string): { body: string; entries: RefEntry[] } {
   const lines = body.split(/\r?\n/);
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -270,7 +243,7 @@ function repairKeyCitations(body: string, keys: Set<string>): string {
 // v0.10.84：恢复编号公式自动打标签（v0.10.80 曾应用户要求整段移除；v0.10.84 用户改裁
 // 「所有编号的公式都打标签，不管引用了没有」）。与 v0.10.79 版逻辑相同：
 // 孤儿 (N) 行吸收、$$ 块首/行内编号剥离贴标签、整行编号行内公式提升，正文 (N)→(@eq:auto-N)（带守卫）。
-function autoEquationRefs(body: string): string {
+export function autoEquationRefs(body: string): string {
   const lines = body.split("\n");
   const out: string[] = [];
   const eqNums: string[] = [];
@@ -497,7 +470,7 @@ function stripLabels(body: string): { md: string; labels: LabelInfo } {
   md = md.replace(/\{#tbl:([A-Za-z0-9_-]+)\}/g, (_a, l: string) => { labels.tbls.push(l); return `<span data-tbl-label="${l}"></span>`; });
   md = md.replace(/\{#sec:([A-Za-z0-9_-]+)\}/g, (_a, l: string) => { labels.secs.push(l); return `<span data-sec-label="${l}"></span>`; });
   // 行尾其余 {#...} 直接剥掉；区块类标签（thm/lem/…）保留给 renderSegment 启发式提取
-  md = md.replace(/[ \t]*\{#(?!thm:|lem:|cor:|prop:|def:|ass:|rem:|exa:)[A-Za-z0-9:'_-]+\}[ \t]*$/gm, "");
+  md = md.replace(/[ \t]*\{#(?!thm:|lem:|cor:|prop:|def:|ass:|rem:|eg:|exa:)[A-Za-z0-9:'_-]+\}[ \t]*$/gm, "");
   return { md, labels };
 }
 
@@ -556,24 +529,38 @@ function outsideMath(md: string, fn: (s: string) => string): string {
 
 function inlineTokens(md: string, ctx: Ctx): string {
   const cite = (s: string) =>
-    s.replace(/\[((?:@[A-Za-z0-9_-]+\s*[;；]?\s*){1,8})\]/g, (all, inner: string) => {
+    // v0.11.76：`[` 带反斜杠转义（mdast stringify 残留等）不 token 化——否则产出
+    // `\<span…`，marked 按转义字面量渲染，标签裸出成纯文本
+    s.replace(/(?<!\\)\[((?:@[A-Za-z0-9_-]+\s*[;；]?\s*){1,8})\]/g, (all, inner: string) => {
       const keys = inner.split(/;|；/).map((x) => x.trim().replace(/^@/, "")).filter(Boolean);
       if (!keys.length) return all;
       const nos = keys.map((k) => ctx.citeNo(k));
       return `<span class="xref xref-cite" data-cite="${escAttr(keys.join(";"))}">[${nos.join(", ")}]</span>`;
     });
+  // v0.11.72：[@thm:main] / [@slug#thm:main] 块引用方括号形态——整段消费字面方括号
+  //（旧版只 token 化内部的裸 @thm:main，字面 [ ] 留在版面上）。带 slug 限定符的登记
+  // data-from：阅读模式只绑定本文件目标，跨文件引用留给笔记前向 chip 解析（blockRefs.ts）。
+  const bref = (s: string) =>
+    // v0.11.76：同 cite——转义过的 `[` 不 token 化
+    s.replace(/(?<!\\)\[(@(?:[A-Za-z0-9_.-]+#)?(?:(?:thm|lem|cor|prop|def|ass|rem|eg|exa)(?::[A-Za-z0-9_.-]+)?|hl:[A-Za-z0-9_.-]+))\]/g,
+      (all, inner: string) => {
+        const h = inner.indexOf("#");
+        const ref = h >= 0 ? inner.slice(h + 1) : inner.slice(1);
+        const from = h >= 0 ? inner.slice(0, h) : "";
+        return `<span class="xref" data-ref="${escAttr(ref)}" data-bracket="1"${from ? ` data-from="${escAttr(from)}"` : ""}>${all}</span>`;
+      });
   const xref = (s: string) =>
-    s.replace(/(^|[^A-Za-z0-9@])@(eq|fig|tbl|sec|thm|lem|cor|prop|def|ass|rem|exa):([A-Za-z0-9_-]+)/g,
+    s.replace(/(^|[^A-Za-z0-9@])@(eq|fig|tbl|sec|thm|lem|cor|prop|def|ass|rem|eg|exa):([A-Za-z0-9_.-]+)/g,
       (_all, pre: string, type: string, label: string) =>
         `${pre}<span class="xref xref-${type}" data-ref="${type}:${escAttr(label)}">[@${type}:${escAttr(label)}]</span>`);
-  return outsideMath(md, (s) => xref(cite(s)));
+  return outsideMath(md, (s) => xref(cite(bref(s))));
 }
 
 /** 引用类型 → 显示名（悬浮卡标题与回填文本共用） */
 const REF_TYPE_LABEL: Record<string, string> = {
   eq: "式", fig: "图", tbl: "表", sec: "章节",
   thm: "定理", lem: "引理", cor: "推论", prop: "命题",
-  def: "定义", ass: "假设", rem: "注记", exa: "例",
+  def: "定义", ass: "假设", rem: "注记", eg: "例", exa: "例", // exa = eg 旧前缀（v0.11.79）
 };
 
 export function refTypeLabel(type: string): string {
@@ -592,7 +579,7 @@ function renderPlain(md: string, ctx: Ctx): string {
     const html = renderMdHtml(inlineTokens(md, ctx));
     return html.replace(new RegExp(`<${"h" + hm[1].length}([^>]*)>`), `<h${hm[1].length}$1 id="${anchor}">`);
   }
-  return renderMdHtml(inlineTokens(md, ctx));
+  return renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false });
 }
 
 // v0.10.65：区块正文含嵌套围栏时递归走分段渲染（inBlock=true 关闭启发式环境头识别——
@@ -600,7 +587,7 @@ function renderPlain(md: string, ctx: Ctx): string {
 function renderBlockBody(md: string, ctx: Ctx): string {
   return /(^|\n)[ \t]*:{3,}/m.test(md)
     ? renderSegment(md, ctx, true)
-    : renderMdHtml(inlineTokens(md, ctx));
+    : renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false });
 }
 
 function renderBlock(kind: string, innerMd: string, bm: BlockMatch | null, ctx: Ctx, label?: { type: string; key: string }, cont?: boolean): string {
@@ -659,8 +646,12 @@ function renderBlock(kind: string, innerMd: string, bm: BlockMatch | null, ctx: 
     ? sub.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     : "";
   return (
-    `<div class="pb-block pb-${meta.cls}${meta.fold ? " is-folded" : ""}" id="${anchor}" data-foldable="1">` +
+    `<div class="pb-block pb-${meta.cls}${meta.fold ? " is-folded" : ""}" id="${anchor}"` +
+    (label ? ` data-block-label="${label.type}:${escAttr(label.key)}"` : "") +
+    ` data-foldable="1">` +
     `<div class="pb-block-head" data-fold-toggle><span class="pb-block-title">${meta.zh}${no ? ` ${no}` : ""}</span>` +
+    // v0.11.75：围栏标签气泡（#thm:1 / #cor 简写）——阅读模式里直接可见可引用的标识符
+    (label ? `<span class="pb-block-tag">${fenceLabelText(label)}</span>` : "") +
     (subHtml ? `<span class="pb-block-sub">${subHtml}</span>` : "") +
     `<span class="pb-block-caret"></span></div>` +
     `<div class="pb-block-body">${bodyHtml}</div></div>`
@@ -677,7 +668,7 @@ function renderSegment(md: string, ctx: Ctx, inBlock = false): string {
     // fenced div 学术区块（支持同行写法：`::: {.abstract} ABSTRACT. … :::` 挤在一行）
     if (line.trim().startsWith(":::")) {
       // 同行 opener：`::: {.kind}` 后还跟着内容
-      const inlineM = line.trim().match(/^(:{3,})\s*(?:\{\s*\.\s*([A-Za-z]+))?\s*(?:#\s*([A-Za-z0-9_:-]+))?\s*\}?\s+(.+)$/);
+      const inlineM = line.trim().match(/^(:{3,})\s*(?:\{\s*\.\s*([A-Za-z]+))?\s*(?:#\s*([A-Za-z0-9_.:-]+))?\s*\}?\s+(.+)$/);
       const fk0 = fenceKind(line);
       const fk = fk0 ?? (inlineM && BLOCK_KINDS[(inlineM[2] ?? "").toLowerCase()]
         ? { kind: inlineM[2].toLowerCase(), label: undefined as { type: string; key: string } | undefined, cols: inlineM[1].length }
@@ -719,64 +710,23 @@ function renderSegment(md: string, ctx: Ctx, inBlock = false): string {
         continue;
       }
     }
-    // 启发式区块标题行（行尾可带 {#lem:foo} 标签）
+    // 启发式区块标题行（行尾可带 {#lem:foo} / {#lem} 标签）
     // v0.10.65：区块正文递归渲染时（inBlock）关闭启发式识别——围栏首行的环境头是正文不是新块
     const bm = inBlock ? null : matchBlockStart(line);
     if (bm) {
       let label: { type: string; key: string } | undefined;
-      const lm = line.match(/\{#([a-z]+):([A-Za-z0-9_-]+)\}\s*$/);
-      if (lm) label = { type: lm[1], key: lm[2] };
-      const paras = [lm ? line.slice(0, lm.index).trimEnd() : line];
-      let j = i + 1;
-      // 吞掉后续正文：允许空行与 display 公式，直到下一个区块/标题/fenced div/分页标记/参考文献区
-      while (j < lines.length) {
-        const t = lines[j].trim();
-        if (t.startsWith("<!--") || t.startsWith(":::")) break;
-        if (/^#{1,6}\s/.test(t)) break;
-        if (/^#{1,6}\s*(参考文献|References?|Bibliography|Literature\s+Cited)\s*$/i.test(t)) break;
-        if (matchBlockStart(lines[j])) break;
-        // v0.10.34 吞并边界（实测 BKP/CKP 论文）：
-        // 1) 非证明块遇到 Proof 开头段即停——证明（或证明指针句）不属于定理陈述
-        if (bm.kind !== "proof" && /^\*{0,2}Proof\b/i.test(t)) break;
-        // 2) 回指评论段（"The proof above…" / "This theorem is a part of…"）是正文，不属于证明/定理
-        if (/^(?:The|This|These)\s+(?:proof|theorem|lemma|proposition|corollary|remark|example|construction|argument|formula|equation|notation|definition|claim|result|conclusion)\b/i.test(t)) break;
-        // 3) OCR 未升级成 heading 的小节标题段（"2.2. AN and DN Frobenius potentials."）
-        if (/^\d+(?:\.\d+)+\.?\s+\S/.test(t)) break;
-        // 4) v0.10.89：罗马数字跑版节标题段（"II. Title. Body…"，转换期未提升的旧 md）——
-        // 长度门槛防定理内 "II." 枚举项误断；Dubrovin–Novikov 实测注记块跨国节标题吞掉整节
-        if (/^[IVX]{1,5}\.\s+\S/.test(t) && t.length >= 60) break;
-        // 5) v0.10.93：空行后的新起段落若是一个全新句子（大写开头、非公式/枚举续行），
-        // 且块内已有实质陈述内容，则环境陈述到此为止——Ferapontov 1991 实测 REMARK 一句
-        // 陈述后空行接 "In the analysis…"，旧规则全部不命中，注记吞并整节正文+全部公式。
-        // 短头行（"REMARK." 独占一行）不触发，其下一段仍是陈述本身。
-        if (!t) {
-          let k2 = j + 1;
-          while (k2 < lines.length && !lines[k2].trim()) k2++;
-          const nxt = k2 < lines.length ? lines[k2].trim() : "";
-          const substance = paras.join(" ").trim().length >= 60;
-          const capsSection =
-            /^\d{1,2}\.\s+\S/.test(nxt) &&
-            (nxt.replace(/[^A-Z]/g, "").length / Math.max(1, nxt.replace(/[^A-Za-z]/g, "").length)) >= 0.7;
-          const continues =
-            !nxt ||
-            /^[a-z(]/.test(nxt) ||
-            nxt.startsWith("$$") ||
-            nxt.startsWith("\\(") ||
-            nxt.startsWith("\\[") ||
-            nxt.startsWith("\\begin") ||
-            /^\d{1,2}[.)]\s/.test(nxt) ||
-            /^[a-z]\)\s/.test(nxt) ||
-            /^\([a-z0-9]+\)\s/.test(nxt) ||
-            capsSection === false && /^[IVX]{1,5}\.\s+\S/.test(nxt) ||
-            nxt.startsWith("<!--") ||
-            nxt.startsWith(":::") ||
-            /^#{1,6}\s/.test(nxt) ||
-            (k2 < lines.length && matchBlockStart(lines[k2]) !== null);
-          if (substance && !continues) break;
-        }
-        paras.push(lines[j]);
-        j++;
+      const lm = line.match(/\{#(thm|lem|cor|prop|def|ass|rem|eg|exa)(?::([A-Za-z0-9_.-]+))?\}\s*$/);
+      if (lm) label = { type: lm[1], key: lm[2] ?? lm[1] };
+      // v0.11.76：无行尾标签时按原文编号给标签（Definition 1. → #def:1），
+      // 定义/例/注记这类启发式段落块也有气泡、可被 [@def:1] 引用
+      if (!label) {
+        const prefix = ENV_PREFIX[bm.kind];
+        if (prefix && bm.no) label = { type: prefix, key: bm.no };
       }
+      const paras = [lm ? line.slice(0, lm.index).trimEnd() : line];
+      // 吞并边界规则与 fenceParse.envBlockEnd 共享实现（v0.11.76 单份事实来源）
+      let j = envBlockEnd(lines, i, bm);
+      for (let k = i + 1; k < j; k++) paras.push(lines[k]);
       while (paras.length && !paras[paras.length - 1].trim()) paras.pop(); // 去尾空行
       out.push(renderBlock(bm.kind, paras.join("\n"), bm, ctx, label));
       i = j;
@@ -828,14 +778,13 @@ function renderSegment(md: string, ctx: Ctx, inBlock = false): string {
 
 // ---------- 阶段 A：论文 → 分页 HTML ----------
 
-// v0.10.93：旧转换稿/引擎稿的结构瑕疵阅读期清理（不改 md 源码，只影响阅读视图渲染）：
 //  1) 跑版节标题被缩写句点截断——"## I. Local Hamiltonian formalism (cf."（promote_runin_headings
 //     旧版在 "(cf." 处切开标题），砍掉 "(cf" 残段；
 //  2) 引擎把多行大写标题切成「标题 + 全大写短段」——"## § 5. THE DESCRIPTION OF
 //     TRI-HAMILTONIAN" + "SYSTEMS OF TWO EQUATIONS"，逐段并回标题（Ferapontov 1991 实测）；
 //  3) 译刊页脚版权行 "Translated from Itogi Nauki i Tekhniki, …, pp. 59–96." 混进正文。
 // 判据从严：续段合并要求标题本身 ≥70% 大写字母，正文排版几乎不会全大写，防误并首段。
-function sanitizeLegacyArtifacts(body: string): string {
+function sanitizeLegacyArtifacts(body: string, opts?: { skipMathRepair?: boolean }): string {
   const lines = body.split("\n");
   // 4) v0.10.93：旧转换稿 display 公式破损行修复（Dubrovin–Novikov 1983 篇实测）——
   //    早年转换器给识别失败的公式包红色 <span>，后期清洗把开标签洗没了，md 里只剩
@@ -846,6 +795,9 @@ function sanitizeLegacyArtifacts(body: string): string {
   // v0.11.39：跨行 $$ 开合态守卫——本规则只修「单线遗留残稿」，不得碰多行 display
   // 块的行（实测：array 环境收尾行 `\end{array} $$` 被误判重写为 `$$\end{array}$$`，
   // 阅读模式整段公式裸出，用户 2026-11-24 上报）。
+  // v0.11.67：mdast 层开启时本规则整体退役（残尾单线修复由 mdastNormalize 规则 5
+  // 在节点级完成，跨行误判从机制上消失）——skipMathRepair 跳过。
+  if (!opts?.skipMathRepair) {
   let mathOpen4 = false;
   for (let k = 0; k < lines.length; k++) {
     let l = lines[k];
@@ -889,6 +841,7 @@ function sanitizeLegacyArtifacts(body: string): string {
     const tag = tm[2] ?? (num ? ` {#eq:auto-${num}}` : "");
     // 重写后本行自含 $$…$$ 平衡，不推进开合态
     lines[k] = `$$${body2}$$${tag}`;
+  }
   }
   // 5) 悬空印刷编号行：整行只有 '(15)' 之类、且下一非空行是 display 块。
   //    只有当编号有着落时才删残行——块同行或块闭合后紧随 {#eq:auto-N} 且 N 匹配
@@ -1012,9 +965,15 @@ export function renderPaper(text: string): PaperDoc {
   // v0.11.44：链首先转 `\(...\)`/`\[...\]` → `$`/`$$`——不然后续所有按 `$$` 分段/计数的
   // _pass（unwrapMathCitations、sanitizeLegacyArtifacts 开合态、normalizeDisplayMath）都会
   // 从 `\[` 处起整体错位（用户实测：同篇笔记前两页 $$ 正常、后两页 \[ 全裸）。
+  // v0.11.67：开启 mdast 归一化层时上述转换整体在树上完成（见 mdastNormalize.ts），
+  // 旧 convertLatexDelims 行状态机与 sanitizeLegacyArtifacts 规则 4 跳过（开关回滚时照旧）。
+  const keys = new Set(entries.map((e) => e.key));
+  const useMdast = mdastNormalizeEnabled();
+  const body1 = useMdast ? normalizeViaMdast(body0) : body0;
   const body = autoEquationRefs(
     sanitizeLegacyArtifacts(
-      unwrapMathCitations(repairKeyCitations(convertLatexDelims(body0), new Set(entries.map((e) => e.key))))
+      unwrapMathCitations(repairKeyCitations(useMdast ? body1 : convertLatexDelims(body1), keys)),
+      { skipMathRepair: useMdast }
     )
   );
   const { md, labels } = stripLabels(body);
@@ -1278,7 +1237,8 @@ export function postProcessPaper(doc: PaperDoc, rootEls: HTMLElement[]): PaperSy
         }
       };
       const t = targets.get(ref);
-      if (t) {
+      // v0.11.72：data-from 限定符 = 另一篇论文的块——阅读模式不绑本文件同名标签（防误绑）
+      if (t && !x.dataset.from) {
         const type = ref.split(":")[0];
         const lab = REF_TYPE_LABEL[type] ?? type;
         const labelTxt = type === "eq" ? `(${t.no})` : type === "sec" ? `§${t.no}` : `${lab} ${t.no}`;
@@ -1289,6 +1249,17 @@ export function postProcessPaper(doc: PaperDoc, rootEls: HTMLElement[]): PaperSy
         a.dataset.anchor = t.anchor;
         a.textContent = labelTxt;
         unwrapEqParens();
+        // v0.11.72：方括号形态的块引用（[@thm:x]）绑定后回收字面方括号 → 「定理 2」
+        if (x.dataset.bracket === "1" && !ref.startsWith("eq:")) {
+          const prevB = x.previousSibling;
+          const nextB = x.nextSibling;
+          const ptB = prevB && prevB.nodeType === 3 ? prevB.textContent ?? "" : "";
+          const ntB = nextB && nextB.nodeType === 3 ? nextB.textContent ?? "" : "";
+          if (prevB && nextB && ptB.endsWith("[") && ntB.startsWith("]")) {
+            prevB.textContent = ptB.slice(0, -1);
+            nextB.textContent = ntB.slice(1);
+          }
+        }
         x.replaceWith(a);
       } else if (ref.startsWith("eq:auto-")) {
         // v0.10.73：auto-N 的 N 即 PDF 原编号——即使标签绑定缺席（公式块缺失/跨段），

@@ -8,8 +8,11 @@ import { marked } from "marked";
 import markedKatex from "marked-katex-extension";
 import "katex/dist/katex.min.css";
 import { imageDataUrl } from "./bridge";
+import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
+// v0.11.76：启发式环境段落提升（连续阅读视图与分页视图块样式一致）
+import { promoteEnvBlocks, stripEnvLead } from "./envBlocks";
 // v0.11.17：围栏开/闭判定与阅读模式卡片同源（fenceParse.ts），不再各自维护正则
-import { fenceKind, bareCloseCols, fenceAttrString, BLOCK_KINDS } from "./fenceParse";
+import { fenceKind, bareCloseCols, fenceAttrString, fenceLabelText, BLOCK_KINDS } from "./fenceParse";
 
 marked.use(
   markedKatex({
@@ -56,6 +59,17 @@ const FENCE_LABEL: Record<string, string> = {
  * v0.11.17：开/闭判定改用 fenceParse 共享解析（与阅读模式卡片同源），data-fence-kind 用
  * fenceAttrString 生成（.cont / #label 无损携带），修复 v0.11.15 回写 ::: {.theorem ..cont} 双点问题。 */
 function fencesToHtml(md: string): string {
+  // v0.11.78：围栏正文首行的环境引导词（"THEOREM 1." / "Definition 1."）剥除——
+  // 与分页渲染（paper.ts v0.10.88）同口径：编号/种类由块头标签行展示。
+  // 必须在递归渲染之前剥，否则递归里的 promoteEnvBlocks 会把正文段再提升成
+  // 同标签内层围栏（用户实测「补全定理块标签多做一次多补一层」的双层定理块）。
+  const stripFirstLead = (inner: string[]): string[] => {
+    const idx = inner.findIndex((l) => l.trim());
+    if (idx < 0) return inner;
+    const copy = inner.slice();
+    copy[idx] = stripEnvLead(copy[idx]);
+    return copy;
+  };
   const lines = md.split("\n");
   const out: string[] = [];
   let i = 0;
@@ -74,10 +88,15 @@ function fencesToHtml(md: string): string {
       const innerText = sameLine[1].replace(/\s*:::\s*$/, "");
       const label = FENCE_LABEL[kind] ?? BLOCK_KINDS[kind]?.zh ?? kind;
       const cont = !!fk.cont;
+      // v0.11.72：带 #标签 的围栏加 id 锚点（本文件块引用跳转目标；回写按 data-fence-kind 还原，id 派生无损）
+      const idAttr = fk.label ? ` id="blk-${fk.label.type}-${fk.label.key}"` : "";
       out.push(
-        `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}" data-fence-kind="${fenceAttrString(fk)}">` +
-          `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}</div>` +
-          `<div class="md-fence-body">${renderMdHtml(innerText)}</div></div>`,
+        `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}"${idAttr} data-fence-kind="${fenceAttrString(fk)}">` +
+          // v0.11.75：带标签的围栏在名字旁出 #标签 气泡（与阅读视图口径一致）
+          `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}` +
+          (fk.label ? `<span class="md-fence-tag">${fenceLabelText(fk.label)}</span>` : "") +
+          `</div>` +
+          `<div class="md-fence-body">${renderMdHtml(stripFirstLead([innerText]).join("\n"), { promoteEnv: false })}</div></div>`,
       );
       out.push("");
       i++;
@@ -104,11 +123,18 @@ function fencesToHtml(md: string): string {
     }
     const label = FENCE_LABEL[kind] ?? BLOCK_KINDS[kind]?.zh ?? kind;
     const cont = !!fk.cont;
-    // 递归渲染内部（公式/图片/嵌套围栏都走同一管线）
-    const innerHtml = renderMdHtml(inner.join("\n"));
+    // 递归渲染内部（公式/图片/嵌套围栏都走同一管线）；v0.11.78：围栏正文不再做
+    // 启发式环境提升（正文里的环境头是正文，paper.ts inBlock 同口径），首行引导词
+    // 已在上方剥除——否则带标签围栏（{.theorem #thm:1}）会被正文段二次提升成内层同款围栏
+    const innerHtml = renderMdHtml(stripFirstLead(inner).join("\n"), { promoteEnv: false });
+    // v0.11.72：带 #标签 的围栏加 id 锚点（同上行内注释）
+    const idAttr = fk.label ? ` id="blk-${fk.label.type}-${fk.label.key}"` : "";
     out.push(
-      `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}" data-fence-kind="${fenceAttrString(fk)}">` +
-        `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}</div>` +
+      `<div class="md-fence md-fence-${kind}${cont ? " md-fence-cont" : ""}"${idAttr} data-fence-kind="${fenceAttrString(fk)}">` +
+        // v0.11.75：带标签的围栏在名字旁出 #标签 气泡（与阅读视图口径一致）
+        `<div class="md-fence-label" contenteditable="false">${label}${cont ? " · 续" : ""}` +
+        (fk.label ? `<span class="md-fence-tag">${fenceLabelText(fk.label)}</span>` : "") +
+        `</div>` +
         `<div class="md-fence-body">${innerHtml}</div></div>`,
     );
     out.push(""); // 与后文空行隔开，保证 marked 把上面的 div 识别为独立 HTML 块
@@ -313,9 +339,14 @@ function normalizeDisplayMath(md: string): string {
 }
 
 /** Markdown body → HTML（marked + KaTeX + 图片占位 + Pandoc 围栏块） */
-export function renderMdHtml(md: string): string {
+/** v0.11.76：promoteEnv=false 的调用方（paper.ts 内部、renderPreviewDoc 可编辑视图）——
+ *  提升是渲染期虚构，绝不允许经 editableHtmlToBody 回写进用户 md */
+export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean }): string {
+  // v0.11.67：mdast 归一化层开启时，\(...\)/\[...\] 转换与 $$ 同行规范化整体在
+  // 树上完成（parse 一次成树，替代下行级状态机）；关闭（rf.mdastNorm=off）时走旧两pass。
+  const useMdast = mdastNormalizeEnabled();
   // v0.11.44：`\(...\)` / `\[...\]`（Pandoc 风格 LaTeX 定界符）→ `$`/`$$`，最先做
-  const preConv = convertLatexDelims(md);
+  const preConv = useMdast ? normalizeViaMdast(md) : convertLatexDelims(md);
   // v0.11.10：PaddleOCR 的图块是原始 HTML（<div><img src="imgs/..."></div>），不经过
   // md 图片 renderer，相对 src 会按应用源解析而裂图——先把相对 src 换成 data-rh-img
   // 占位，与 md 图片统一走 hydrateImages 注水；回写时 editableHtmlToBody 会还原 src。
@@ -328,9 +359,20 @@ export function renderMdHtml(md: string): string {
     return tag.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*')/i, `src="" data-rh-img="${safe}"`);
   });
   // v0.11.33：`$$ 同行内容` 显示公式拆行规范化（在图片/围栏之前，围栏内递归会再套一层，幂等）
-  const pre00 = normalizeDisplayMath(pre0);
+  const pre00 = useMdast ? pre0 : normalizeDisplayMath(pre0);
+  // v0.11.76：启发式环境段落（Definition 1. …）→ 围栏提升，连续阅读视图与分页视图同款式
+  const pre000 = opts?.promoteEnv === false ? pre00 : promoteEnvBlocks(pre00);
+  // v0.11.78：marked-katex 只认「闭栅栏独占一行」——`$$ {#eq:x}` 连排闭行会让整个
+  // display 块退化成字面段落（多篇相邻时 $$ 还会灾难性错配，整段吞进公式体大面积标红，
+  // Ferapontov 1991 实测）。标签拆到独立行，eqtag pass 照常把 {#eq:auto-N} 转成 (N) 编号；
+  // mdast 层（规则 4）已把吞进 math 节点的同款闭行剥出，这里兜住非 mdast 回退路径与
+  // 一切绕过归一化层的输入。函数式 replacer——$ 在替换串里是转义，绝不能直写。
+  const pre000b = pre000.replace(
+    /^(\$\$)[ \t]*(\{#eq:[^}]+\})[ \t]*$/gm,
+    (_a, fence: string, tag: string) => `${fence}\n${tag}`,
+  );
   // v0.11.15：Pandoc 围栏块 → 结构 div（先转换，内部递归走同一渲染）
-  const pre = fencesToHtml(pre00);
+  const pre = fencesToHtml(pre000b);
   return marked.parse(pre, { async: false }) as string;
 }
 

@@ -5,6 +5,8 @@
 //    convert 在 proj_* 白名单内校验路径，产物写回 PDF 所在目录。
 
 use base64::Engine;
+use regex::Regex;
+use std::sync::LazyLock;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -5406,7 +5408,7 @@ fn pdf_audit_work(
 /// 产出：
 ///  1. 给带序数 (N) 的 display 公式在 $$ 块后加 {#eq:auto-N}；无序数的不加
 ///  2. 正文序数引用改 Pandoc 交叉引用：式 (N)/(N) → @eq:auto-N；Lemma 1 → @lem:lemma-1；
-///     Theorem/Corollary/Proposition/Definition/Remark/Example 同理（kind = thm/lem/cor/prop/def/rem/exa）
+///     Theorem/Corollary/Proposition/Definition/Remark/Example 同理（kind = thm/lem/cor/prop/def/rem/eg）
 ///  3. 修复损坏引用 $[$ / $]$ → 依上下文推断的 [@ref-n]
 ///  4. 被引用的定理类段落标题行尾加 {#kind:kind-序数}
 ///  5. 定理类环境统一包 ::: {.kind} fenced div（样式提示辅助识别；无提示按文本启发）
@@ -5449,10 +5451,10 @@ fn pdf_refine_work(
     let system = "你是学术文献 Markdown 结构化专家。输入是 PDF 转换引擎输出的论文 Markdown（已带 <!-- page N of M --> 分页注释与 [@ref-n] 文献引用）。\
 你的任务是补全交叉引用标记，让阅读器能生成可点击、可悬浮预览的引用链接。只允许做以下四类修改，绝对禁止改动任何其他内容：\
 1) 独立成行的 display 公式 $$...$$ 若其紧前或紧后有独占的序数标记如 (1)，在该 $$ 块同一行末尾加 {#eq:auto-N}（N 为序数数字）；没有序数标记的公式不加。\
-2) 正文中的序数引用改写为 @ 引用：指公式时，式 (1) / equation (1) / (1) → @eq:auto-1；指定理类区块时，Lemma 1 → @lem:lemma-1、Theorem 2 → @thm:theorem-2、Corollary/Proposition/Definition/Remark/Example 同理（小写 kind：lem/thm/cor/prop/def/rem/exa，kebab 后缀用英文原名+序数）；Remark 2(ii) 这类带项序的只引用主序数 → @rem:remark-2。已有 @eq: / [@ref- 的标记不要动。\
+2) 正文中的序数引用改写为 @ 引用：指公式时，式 (1) / equation (1) / (1) → @eq:auto-1；指定理类区块时，Lemma 1 → @lem:lemma-1、Theorem 2 → @thm:theorem-2、Corollary/Proposition/Definition/Remark/Example 同理（小写 kind：lem/thm/cor/prop/def/rem/eg，kebab 后缀用英文原名+序数）；Remark 2(ii) 这类带项序的只引用主序数 → @rem:remark-2。已有 @eq: / [@ref- 的标记不要动。\
 3) 损坏的文献引用残留 $[$ 或 $]$：根据上下文语义从文末参考文献列表推断编号，改写为 [@ref-n]；推断不出时写 [@ref-?]。\
 4) 被第 2 步引用到的定理类段落（以 Theorem/Lemma/Corollary/Proposition/Definition/Remark/Example N 开头的行），在其行尾加 {#kind:kind-序数}（kind 同上）。\
-5) 定理类环境统一块包裹：凡以 Theorem/Lemma/Corollary/Proposition/Definition/Remark/Example/Assumption N 开头的正文段落（含其后连续的陈述段落，直到空行后的 Proof / 下一个标题 / 下一个环境 / 新节为止），整体包进 fenced div：\n::: {.theorem #thm:theorem-3}\n（段落原文）\n::: \nkind 映射同第 2 步（thm/lem/cor/prop/def/rem/exa），键名同第 4 步。已被 ::: 包裹或在其他 ::: 块内的段落不要重复包裹；Proof 段落不包裹（证明有专用样式）；只包裹，不改正文。若 <样式提示> 显示某段落原文为斜体，优先按定理环境处理。\
+5) 定理类环境统一块包裹：凡以 Theorem/Lemma/Corollary/Proposition/Definition/Remark/Example/Assumption N 开头的正文段落（含其后连续的陈述段落，直到空行后的 Proof / 下一个标题 / 下一个环境 / 新节为止），整体包进 fenced div：\n::: {.theorem #thm:theorem-3}\n（段落原文）\n::: \nkind 映射同第 2 步（thm/lem/cor/prop/def/rem/eg），键名同第 4 步。已被 ::: 包裹或在其他 ::: 块内的段落不要重复包裹；Proof 段落不包裹（证明有专用样式）；只包裹，不改正文。若 <样式提示> 显示某段落原文为斜体，优先按定理环境处理。\
 硬性要求：<!-- page --> 注释逐字保留；$$...$$ 公式逐字保留（只允许块后追加标签）；图片路径逐字保留；\
 粗体 **…** 与斜体 *…* 强调标记逐字保留（不得增删或改动星号位置）；不改字、不润色、不重排、不补内容。\
 只输出修改后的 Markdown 全文，不要任何解释、前后缀或代码围栏。";
@@ -6092,7 +6094,7 @@ struct RefKey {
 
 /// 解析 "{#…}" 定义或 "@…" 引用里的键（前缀 '{' 或 '@'）。
 fn scan_ref_keys(s: &str, prefix: char) -> Vec<RefKey> {
-    const KINDS: [&str; 8] = ["eq", "thm", "lem", "cor", "prop", "def", "rem", "exa"];
+    const KINDS: [&str; 9] = ["eq", "thm", "lem", "cor", "prop", "def", "rem", "eg", "exa"];
     let bytes = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -6166,7 +6168,7 @@ fn reconcile_refs_text(text: &str) -> (String, Vec<String>, Vec<String>) {
             "prop" => "Proposition",
             "def" => "Definition",
             "rem" => "Remark",
-            "exa" => "Example",
+            "eg" | "exa" => "Example",
             "que" => "Question",
             "exe" => "Exercise",
             "pty" => "Property",
@@ -7511,6 +7513,30 @@ fn coord_dijiu_pos(s: &str, unit: char) -> Option<(usize, String)> {
 fn coord_after_slug(line: &str, after_slug: usize) -> Option<String> {
     let s = &line[after_slug..];
     let mut best: Option<(usize, u8, String)> = None;
+    // v0.11.72：字面坐标 `@slug#thm:main`（块标签引用，Pandoc 风格）——`#kind:value`
+    // 原样采信（value 可为编号 2.1 或标签名 main），优先级最高（prec 0，与定理词同级、
+    // 位置最前）。之前的实现只认自然语言坐标（theorem 2.1 / (3.5) / §3.2），
+    // 字面 `#坐标` 落不到任何分支，被降级成文件级引用。
+    if let Some(rest) = s.strip_prefix('#') {
+        let coord: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
+            .collect();
+        let mut parts = coord.split(':');
+        let kind = parts.next().unwrap_or("");
+        let val = parts.next().unwrap_or("");
+        // v0.11.75：裸坐标 @slug#cor（≡ @slug#cor:cor，对应裸标签 #cor）
+        let bare = val.is_empty()
+            && matches!(kind, "thm" | "lem" | "cor" | "prop" | "def" | "ass" | "rem" | "eg" | "exa");
+        let valid = !coord.is_empty()
+            && parts.next().is_none() // 至多一个冒号
+            && !kind.is_empty()
+            && kind.chars().all(|c| c.is_ascii_lowercase())
+            && (!val.is_empty() || bare);
+        if valid {
+            pick_coord(&mut best, 0, 0, if bare { format!("{kind}:{kind}") } else { coord });
+        }
+    }
     // 定理/引理/定义类（中英文引导词）
     const THM_KW: &[&str] = &[
         "theorem", "thm", "lemma", "proposition", "corollary", "definition", "claim", "fact",
@@ -7605,11 +7631,86 @@ fn coord_after_slug(line: &str, after_slug: usize) -> Option<String> {
 
 /// 解析手写笔记正文中的宽松 @引用，归一化为去重排序后的 refs 条目列表
 /// （形如 `@bkp`、`@bkp#thm:2.1`；slug 一律小写，手写字母大小写随机故大小写不敏感）。
+/// v0.11.72：`[@qual#kind:value]` / `[@kind:value]` 块引用方括号内的单条成分是否成立。
+/// kind 取 Pandoc 交叉引用前缀（hl 除外——高亮标签只做前向引用，不进 refs 镜像）。
+fn is_block_ref_part(part: &str) -> Option<(Option<String>, String)> {
+    let p = part.trim().strip_prefix('@').unwrap_or(part.trim());
+    let (qual, coord) = match p.find('#') {
+        Some(k) => (Some(p[..k].to_string()), &p[k + 1..]),
+        None => (None, p),
+    };
+    if let Some(q) = &qual {
+        if q.is_empty()
+            || !q
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return None; // 限定符只认 slug 形态（路径限定不做镜像）
+        }
+    }
+    let mut it = coord.split(':');
+    let kind = it.next().unwrap_or("");
+    let val = it.next().unwrap_or("");
+    // v0.11.75：裸引用 [@cor] 合法（≡ [@cor:cor]，对应裸标签 #cor）；eq/sec/page 必须带值
+    let bare = val.is_empty() && matches!(kind, "thm" | "lem" | "cor" | "prop" | "def" | "ass" | "rem" | "eg" | "exa");
+    if coord.is_empty()
+        || it.next().is_some()
+        || kind.is_empty()
+        || !kind.chars().all(|c| c.is_ascii_lowercase())
+        || !matches!(kind, "thm" | "lem" | "cor" | "prop" | "def" | "ass" | "rem" | "eg" | "exa" | "eq" | "sec" | "page")
+        || (val.is_empty() && !bare)
+        || !val.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return None;
+    }
+    Some((qual, if bare { format!("{kind}:{kind}") } else { coord.to_string() }))
+}
+
 pub fn parse_note_refs(text: &str) -> Vec<String> {
     let body = strip_front_matter(text);
     let mut out: Vec<String> = Vec::new();
     let mut in_fence = false;
-    for line in body.lines() {
+    // v0.11.72 第一遍：收集 `[@…]` 块引用方括号（整括号内每条成分都是块引用才算，
+    // 防误吞文献引用 [@W93] / [@ref-1; @ref-2]——那些没有 kind:value 形态）。
+    // 记录行内字节区间供第二遍跳过其中的 @（旧版会把 [@thm:main] 的 @thm 当 slug
+    // 注入 "@thm" 假引用）。
+    let mut block_ref_entries: Vec<(Option<String>, String)> = Vec::new();
+    let mut skip_spans: Vec<(usize, usize, usize)> = Vec::new(); // (行号, 起, 止)
+    let mut fm_fence = false;
+    for (ln, line) in body.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            fm_fence = !fm_fence;
+            continue;
+        }
+        if fm_fence || t.starts_with("<!--") || t.starts_with('#') {
+            continue;
+        }
+        let mut from = 0usize;
+        while let Some(rel_a) = line[from..].find('[') {
+            let a = from + rel_a;
+            let Some(rel_b) = line[a..].find(']') else { break };
+            let b = a + rel_b;
+            let inner = &line[a + 1..b];
+            let parts: Vec<&str> = inner.split([';', '；']).collect();
+            let parsed: Option<Vec<(Option<String>, String)>> = parts
+                .iter()
+                .map(|p| is_block_ref_part(p))
+                .collect();
+            if let Some(entries) = parsed.filter(|v| !v.is_empty()) {
+                skip_spans.push((ln, a, b));
+                for e in entries {
+                    block_ref_entries.push(e);
+                }
+            }
+            from = b + 1;
+        }
+    }
+    // v0.11.72 第二遍：纯 @slug（文献引用）。上下文论文 = 第一个 slug——
+    // 裸块引用 [@thm:main] 不带 slug 时镜像为 @上下文#thm:main（笔记开头 @ 过一次论文即可）。
+    let mut context_slug: Option<String> = None;
+    let lines: Vec<&str> = body.lines().collect();
+    for (ln, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with("```") {
             in_fence = !in_fence;
@@ -7621,6 +7722,13 @@ pub fn parse_note_refs(text: &str) -> Vec<String> {
         let bytes = line.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
+            if skip_spans
+                .iter()
+                .any(|(sl, a, b)| *sl == ln && i >= *a && i <= *b)
+            {
+                i += 1;
+                continue;
+            }
             if bytes[i] == b'@'
                 && at_left_boundary(line, i)
                 && i + 1 < bytes.len()
@@ -7631,8 +7739,14 @@ pub fn parse_note_refs(text: &str) -> Vec<String> {
                     .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
                     .collect();
                 let slug = slug.trim_end_matches('-').to_lowercase();
-                if !slug.is_empty() {
-                    let after_slug = i + 1 + slug.len();
+                // v0.11.72：@eq:/@thm: 等交叉引用前缀不是文献 slug（后随冒号即拒），
+                // 真 slug 后紧跟冒号在正文里几乎不存在，防 [@eq:auto-1] 漏出 @eq。
+                let after_slug = i + 1 + slug.len();
+                let next_ch = line[after_slug..].chars().next();
+                if !slug.is_empty() && next_ch != Some(':') {
+                    if context_slug.is_none() {
+                        context_slug = Some(slug.clone());
+                    }
                     let entry = match coord_after_slug(line, after_slug) {
                         Some(c) => format!("@{slug}#{c}"),
                         None => format!("@{slug}"),
@@ -7645,6 +7759,19 @@ pub fn parse_note_refs(text: &str) -> Vec<String> {
                 }
             }
             i += 1;
+        }
+    }
+    // v0.11.72 第三遍：块引用入镜像（带限定符原样；裸引用挂上下文 slug）
+    for (qual, coord) in block_ref_entries {
+        let entry = match qual {
+            Some(q) => format!("@{}#{}", q.to_lowercase(), coord),
+            None => match &context_slug {
+                Some(ctx) => format!("@{}#{}", ctx, coord),
+                None => continue, // 无上下文论文：不镜像（前向 chip 仍按只读索引解析）
+            },
+        };
+        if !out.contains(&entry) {
+            out.push(entry);
         }
     }
     out.sort();
@@ -7715,6 +7842,702 @@ pub fn inject_fm_refs(text: &str, refs: &[String]) -> Option<String> {
     }
     // 无 front matter：新建一个
     Some(format!("---\nrefs: [{flow}]\n---\n\n{text}"))
+}
+
+// ---------- v0.11.73：定理块标签回填 ----------
+
+/// 可引用的环境 kind → 引用前缀（与 TS xref 族一致：thm/lem/cor/prop/def/ass/rem/eg；旧 exa 另行兼容）
+pub const XREF_KINDS: [(&str, &str); 8] = [
+    ("theorem", "thm"),
+    ("lemma", "lem"),
+    ("corollary", "cor"),
+    ("proposition", "prop"),
+    ("definition", "def"),
+    ("assumption", "ass"),
+    ("remark", "rem"),
+    // v0.11.79：例的标签前缀改为 eg（用户定案）；旧稿 #exa:… 仍由通用解析兼容
+    ("example", "eg"),
+];
+
+/// v0.11.73：块标签回填统计
+#[derive(Default, Debug, PartialEq, serde::Serialize)]
+pub struct LabelBackfillStats {
+    /// 新注入标签的块数
+    pub labeled: usize,
+    /// 其中用 auto-N 的块数（v0.11.79：仅顺序号/原文编号被占时的兜底）
+    pub auto_labeled: usize,
+    /// 已有标签跳过的块数
+    pub already_labeled: usize,
+    /// 生成键与文件内已有标签撞车而跳过的块数（v0.11.79 起撞车改退 auto-N，此值恒 0，保留兼容）
+    pub collision: usize,
+    /// v0.11.79：旧 auto-M 键迁移为顺序号/原文编号的块数（同文件引用一并改写）
+    pub relabeled: usize,
+}
+
+/// auto-M 兜底键分配（跳过已占用的 auto 键）
+fn next_auto_key(prefix: &str, auto_counters: &mut [usize], ki: usize, existing: &[String]) -> String {
+    loop {
+        auto_counters[ki] += 1;
+        let full = format!("{prefix}:auto-{}", auto_counters[ki]);
+        if !existing.contains(&full) {
+            return full;
+        }
+    }
+}
+
+/// 同文件标签键改写（auto-M 迁移用）：左右边界守卫，防 auto-1 吃掉 auto-10 的前缀、
+/// 防 xprop:auto-1 这类长词误中。old/new 形如 "prop:auto-1" / "prop:1"。
+fn replace_label_key(text: &str, old: &str, new: &str) -> String {
+    let mut res = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(p) = rest.find(old) {
+        // 必须看当前 rest 中本次命中前的字符，而不是 res 的末尾：
+        // res 只追加上一次切片，第二次及以后命中时用 res 会把上一次替换键的尾部误当左边界。
+        let before_ok = rest[..p]
+            .chars()
+            .last()
+            .map(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .unwrap_or(true);
+        let after = &rest[p + old.len()..];
+        let after_ok = after
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.')
+            .unwrap_or(true);
+        res.push_str(&rest[..p]);
+        if before_ok && after_ok {
+            res.push_str(new);
+        } else {
+            res.push_str(old);
+        }
+        rest = after;
+    }
+    res.push_str(rest);
+    res
+}
+
+/// 裸环境前缀引用迁移：只改 @exa / #exa 这类引用 token，不改普通英文单词，
+/// 也不碰 exa:1（冒号边界），后者由 replace_label_key 处理。
+fn replace_bare_label_refs(text: &str, old_prefix: &str, new_full: &str) -> String {
+    let mut res = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(p) = rest.find(old_prefix) {
+        let before_ok = rest[..p]
+            .chars()
+            .last()
+            .map(|c| c == '@' || c == '#')
+            .unwrap_or(false);
+        let after = &rest[p + old_prefix.len()..];
+        let after_ok = after
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | ':'))
+            .unwrap_or(true);
+        res.push_str(&rest[..p]);
+        if before_ok && after_ok { res.push_str(new_full); } else { res.push_str(old_prefix); }
+        rest = after;
+    }
+    res.push_str(rest);
+    res
+}
+
+/// 围栏开启行解析（fenceParse.ts fenceKind 的 Rust 口径）：
+/// 返回 (冒号数, kind, cont, 已有标签, 属性串右括号前的插入位)。
+/// 属性串里 #label 的 key 允许点号（v0.11.73：thm:2.1 这类原文编号）。
+fn label_fence_opener(line: &str) -> Option<(usize, String, bool, Option<String>)> {
+    let t = line.trim_start();
+    let colon_n = t.chars().take_while(|c| *c == ':').count();
+    if colon_n < 3 {
+        return None;
+    }
+    let rest = &t[colon_n..];
+    // 同一行闭环的形态（::: {.x} body ::: / ::: 定理 body :::）只在块体定位时用，
+    // 开启行解析必须排除，否则块文本里的冒号串会截断属性串
+    if rest.contains(":::") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    // 两种形态：{...} 属性串 / 裸词（英文或中文）
+    let inner = if let Some(stripped) = rest.strip_prefix('{') {
+        let close = stripped.find('}')?;
+        stripped[..close].trim()
+    } else if rest.chars().all(|c| c.is_ascii_alphabetic() || ('\u{4e00}'..='\u{9fff}').contains(&c)) && !rest.is_empty() {
+        rest
+    } else {
+        return None;
+    };
+    // 第一 token = .kind / kind
+    let mut toks = inner.split_whitespace();
+    let first = toks.next()?;
+    let kind_raw = first.strip_prefix('.').unwrap_or(first);
+    let kind = if XREF_KINDS.iter().any(|(k, _)| *k == kind_raw.to_lowercase()) {
+        kind_raw.to_lowercase()
+    } else {
+        // 中文裸词 kind
+        match kind_raw {
+            "定理" => "theorem".to_string(),
+            "引理" => "lemma".to_string(),
+            "推论" => "corollary".to_string(),
+            "命题" => "proposition".to_string(),
+            "定义" => "definition".to_string(),
+            "假设" => "assumption".to_string(),
+            "注记" | "注" => "remark".to_string(),
+            "例" => "example".to_string(),
+            _ => return None,
+        }
+    };
+    let mut cont = false;
+    let mut label: Option<String> = None;
+    for tok in toks {
+        if tok == ".cont" {
+            cont = true;
+        } else if let Some(lm) = tok.strip_prefix('#') {
+            // #type:key（key 允许点号）
+            if let Some(ci) = lm.find(':') {
+                let ty = &lm[..ci];
+                let key = &lm[ci + 1..];
+                if !key.is_empty()
+                    && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    && ty.chars().all(|c| c.is_ascii_lowercase())
+                {
+                    label = Some(format!("{ty}:{key}"));
+                }
+            } else if !lm.is_empty()
+                && lm.chars().all(|c| c.is_ascii_lowercase())
+                && (XREF_KINDS.iter().any(|(_, p)| *p == lm) || lm == "exa") // exa = eg 旧前缀（v0.11.79）
+            {
+                // v0.11.75：裸标签 #cor ≡ cor:cor（原文没编号时的简写，显示也是 #cor）
+                label = Some(format!("{lm}:{lm}"));
+            }
+        }
+    }
+    Some((colon_n, kind, cont, label))
+}
+
+/// 裸闭合行（整行只有 ≥3 冒号）→ 冒号数
+fn label_bare_close_cols(line: &str) -> Option<usize> {
+    let t = line.trim();
+    let n = t.chars().take_while(|c| *c == ':').count();
+    if n >= 3 && t[n..].trim().is_empty() {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+// ---------- v0.11.76：启发式环境段落（"Definition 1. …" / "注记 3. …"）的 Rust 口径 ----------
+
+/// fenceParse.ts BLOCK_START_RE 的 Rust 移植（regex crate 同样左首选 alternation，语义一致）。
+/// 组 2 = 引导词，组 3 = 编号（数字串 / 罗马数字）。
+static BLOCK_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(\*{0,2})(Theorems?|Lemmas?|Corollaries|Corollary|Propositions?|Definitions?|Assumptions?|Remarks?|Examples?|Proofs?|Questions?|Exercises?|Properties|Property|Claims?|Notations?|定理|引理|推论|命题|定义|假设|注记?|例|证明|问题|习题|性质|断言|记号|THEOREMS?|LEMMAS?|COROLLARIES|COROLLARY|PROPOSITIONS?|DEFINITIONS?|ASSUMPTIONS?|REMARKS?|EXAMPLES?|PROOFS?|QUESTIONS?|EXERCISES?|PROPERTIES|PROPERTY|CLAIMS?|NOTATIONS?)\s*(\d+(?:\.\d+)*|[IVXL]+)?(?:\s*\(\s*(?:cf\.\s*)?\[\d+\]\s*\))?[.。．]?\s*\*{0,2}\s*", 
+    )
+    .expect("BLOCK_START_RE 编译失败")
+});
+
+/// 指针句守卫：rest 以小写开头时只放行 "of Theorem 2.1." 这类回指（matchBlockStart 同口径）
+static POINTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:of|to)\s+(?:Theorem|Lemma|Corollary|Proposition|Definition|Assumption|Remark|Example)\s*\d")
+        .expect("POINTER_RE 编译失败")
+});
+
+/// 中文引导词 → kind（KIND_BY_ZH 的 Rust 口径；英文词直接 to_lowercase 即 kind）
+fn zh_kind(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "定理" => "theorem",
+        "引理" => "lemma",
+        "推论" => "corollary",
+        "命题" => "proposition",
+        "定义" => "definition",
+        "假设" => "assumption",
+        "注记" | "注" => "remark",
+        "例" => "example",
+        "证明" => "proof",
+        "问题" => "question",
+        "习题" => "exercise",
+        "性质" => "property",
+        "断言" => "claim",
+        "记号" => "notation",
+        _ => return None,
+    })
+}
+
+/// 英文环境引导词归一为单数 kind（Definitions/Examples/Corollaries 等数学文献常见复数头）。
+fn en_kind(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "theorem" | "theorems" => "theorem",
+        "lemma" | "lemmas" => "lemma",
+        "corollary" | "corollaries" => "corollary",
+        "proposition" | "propositions" => "proposition",
+        "definition" | "definitions" => "definition",
+        "assumption" | "assumptions" => "assumption",
+        "remark" | "remarks" => "remark",
+        "example" | "examples" => "example",
+        "proof" | "proofs" => "proof",
+        "question" | "questions" => "question",
+        "exercise" | "exercises" => "exercise",
+        "property" | "properties" => "property",
+        "claim" | "claims" => "claim",
+        "notation" | "notations" => "notation",
+        _ => return None,
+    })
+}
+
+/// matchBlockStart（fenceParse.ts）的 Rust 口径：返回 (kind, no)。守卫全部保留：
+/// `# | > ``` 行首不算；中文引导词后直接跟汉字不算；指针句不算。
+fn match_block_start(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.starts_with('#') || t.starts_with('|') || t.starts_with('>') || t.starts_with("```") {
+        return None;
+    }
+    let m = BLOCK_START_RE.captures(t)?;
+    let word = m.get(2).unwrap().as_str();
+    let lower = word.to_lowercase();
+    let kind = zh_kind(word)
+        .map(str::to_string)
+        .or_else(|| en_kind(&lower).map(str::to_string))
+        .unwrap_or(lower);
+    const ALL_KINDS: [&str; 16] = [
+        "theorem", "lemma", "corollary", "proposition", "definition", "assumption", "remark",
+        "example", "proof", "question", "exercise", "property", "claim", "notation", "title", "abstract",
+    ];
+    if !ALL_KINDS.contains(&kind.as_str()) {
+        return None;
+    }
+    // 中文引导词后直接跟汉字不算（「例如，我们考虑…」）；有编号放行
+    let no = m.get(3).map(|g| g.as_str().to_string()).unwrap_or_default();
+    let raw_after = &t[m.get(2).unwrap().end()..];
+    if no.is_empty() && raw_after.chars().next().map(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)).unwrap_or(false) {
+        return None;
+    }
+    let rest = &t[m.get(0).unwrap().end()..];
+    if rest.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) && !POINTER_RE.is_match(rest) {
+        return None;
+    }
+    Some((kind, no))
+}
+
+/// 行尾显式环境标签 {#thm:x} / {#cor}（TRAIL_LABEL_RE 的 Rust 口径）→ 内部键 cor:cor。
+/// main.rs 的 target_anchor_lines 也用（段落标签锚点）。
+pub fn trailing_env_label(line: &str) -> Option<String> {
+    let t = line.trim_end();
+    let close = t.strip_suffix('}')?;
+    let open = close.rfind("{#")?;
+    let inner = &close[open + 2..];
+    // v0.11.79：exa 是 eg 的旧前缀，旧稿标签继续有效
+    let prefix_ok = |ty: &str| XREF_KINDS.iter().any(|(_, p)| *p == ty) || ty == "exa";
+    let key_ok = |k: &str| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if let Some(ci) = inner.find(':') {
+        let (ty, key) = (&inner[..ci], &inner[ci + 1..]);
+        if prefix_ok(ty) && key_ok(key) {
+            Some(format!("{ty}:{key}"))
+        } else {
+            None
+        }
+    } else if prefix_ok(inner) {
+        Some(format!("{inner}:{inner}"))
+    } else {
+        None
+    }
+}
+
+/// 启发式环境段落的引导词 → xref 前缀（ENV_PREFIX 的 Rust 口径；表外 kind 不给标签）
+fn env_prefix(kind: &str) -> Option<&'static str> {
+    XREF_KINDS.iter().find(|(k, _)| *k == kind).map(|(_, p)| *p)
+}
+
+/// 环境头原文编号提取（paper.ts BLOCK_START_RE 的 Rust 口径，编号显示对齐 renderBlock）：
+/// "Theorem 1. 1) ..." → Some("1")；"定理 2.1" → Some("2.1")；"Corollary." → None。
+/// 只认引导词紧跟 编号/标点/行尾 的行（「Proof of …」这类指针句、引导词后直接跟汉字的正文句都不算）。
+fn block_header_no(first_line: &str) -> Option<String> {
+    const WORDS: &[&str] = &[
+        "theorems", "theorem", "lemmas", "lemma", "corollaries", "corollary", "propositions", "proposition",
+        "definitions", "definition", "assumptions", "assumption", "remarks", "remark", "examples", "example",
+        "定理", "引理", "推论", "命题", "定义", "假设", "注记", "注", "例",
+    ];
+    let t = first_line.trim_start_matches('*').trim_start();
+    // 找引导词：英文整词（大小写不敏感）或中文词
+    let lower = t.to_lowercase();
+    let mut pos: Option<(usize, usize)> = None;
+    for w in WORDS {
+        if let Some(idx) = lower.find(w) {
+            // 英文须整词边界（前界由 trim/非字母保证近似；后界检查）
+            let end = idx + w.len();
+            let after_ok = t[end..]
+                .chars()
+                .next()
+                .map(|c| !c.is_ascii_alphabetic())
+                .unwrap_or(true);
+            let before_ok = idx == 0
+                || !t[..idx]
+                    .chars()
+                    .last()
+                    .map(|c| c.is_ascii_alphabetic() || matches!(c, '\u{4e00}'..='\u{9fff}'))
+                    .unwrap_or(false);
+            if after_ok && before_ok {
+                // 中文引导词后无边界直接跟汉字不算（「例如，我们考虑…」）
+                let han_after = t[end..]
+                    .chars()
+                    .next()
+                    .map(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+                    .unwrap_or(false);
+                if !han_after {
+                    pos = Some(match pos {
+                        Some((pi, _)) if pi <= idx => pos.unwrap(),
+                        _ => (idx, end),
+                    });
+                }
+            }
+        }
+    }
+    let (_, end) = pos?;
+    let after = t[end..].trim_start();
+    // 编号：数字串（可带 . 分段）或罗马数字
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let no = digits.trim_matches('.');
+    if !no.is_empty() && no.chars().any(|c| c.is_ascii_digit()) && !no.contains("..") {
+        return Some(no.to_string());
+    }
+    let roman: String = after
+        .chars()
+        .take_while(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'))
+        .collect();
+    if !roman.is_empty()
+        && roman.len() <= 5
+        && after[roman.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(true)
+    {
+        return Some(roman);
+    }
+    None
+}
+
+/// v0.11.73：给无标签的 xref 环境围栏注入 {#kind:no} 标签。
+/// v0.11.79：原文编号优先；无编号用该 kind 的顺序号，候选被占才退 kind:auto-N；
+/// 可安全迁移的旧 auto 键同步改为新键并改写同文件引用。
+/// 机械确定性、幂等；写入真实 Markdown，之后的 chip / refs 镜像 / 被引卡片全部照常工作。
+/// 编号口径与 TS renderBlock/scanBlockLabels 一致：.cont 续块不标不计数。
+pub fn backfill_block_labels(text: &str) -> (String, LabelBackfillStats) {
+    let mut stats = LabelBackfillStats::default();
+    let lines: Vec<&str> = text.lines().collect();
+    // 已有标签键预登记：围栏标签 + 行尾显式标签（含裸键）都要 upfront——
+    // v0.11.79：无编号块的顺序号必须避开后文出现的原文编号
+    // （Ferapontov 1991：前三个 REMARK. 无编号、后文 REMARK 1./2. 有编号混排）
+    let mut existing: Vec<String> = Vec::new();
+    for l in &lines {
+        if let Some((_, _, _, Some(lb))) = label_fence_opener(l) {
+            if !existing.contains(&lb) {
+                existing.push(lb);
+            }
+        }
+        if let Some(full) = trailing_env_label(l) {
+            if !existing.contains(&full) {
+                existing.push(full);
+            }
+        }
+    }
+    // v0.11.79：原文编号预登记（含还没打标签的编号块）——编号块优先占号，
+    // 无编号块的顺序号避让（混排时无编号 REMARK. 不能抢走后文 REMARK 1. 的 rem:1）。
+    // 与 existing 分开：编号块自身注入时只查 existing（reserved 里有它自己的号）。
+    let mut reserved: Vec<String> = Vec::new();
+    {
+        let mut p = 0;
+        while p < lines.len() {
+            if let Some((cols, kind, cont, _)) = label_fence_opener(lines[p]) {
+                let same_line_p = lines[p].trim_end().ends_with(":::") && lines[p].trim_start()[cols..].contains(":::");
+                let mut fb = String::new();
+                let mut q = p + 1;
+                if same_line_p {
+                    let t = lines[p].trim_start();
+                    let body_part = &t[cols..];
+                    if let Some(b0) = body_part.trim_start_matches('{').find("}") {
+                        fb = body_part[b0 + 1..].trim_end_matches(':').trim().to_string();
+                    }
+                } else {
+                    while q < lines.len() {
+                        if label_bare_close_cols(lines[q]).map(|cc| cc >= cols).unwrap_or(false) {
+                            break;
+                        }
+                        if fb.is_empty() && !lines[q].trim().is_empty() {
+                            fb = lines[q].trim_start_matches('*').trim().to_string();
+                        }
+                        q += 1;
+                    }
+                }
+                if !cont {
+                    if let (Some(n), Some(prefix)) = (block_header_no(&fb), env_prefix(&kind)) {
+                        let full = format!("{prefix}:{n}");
+                        if !reserved.contains(&full) {
+                            reserved.push(full);
+                        }
+                    }
+                }
+                p = if same_line_p { p + 1 } else { q + 1 };
+                continue;
+            }
+            // 非 xref 围栏（proof/title 等）正文不预登记
+            let tt = lines[p].trim_start();
+            let cn = tt.chars().take_while(|c| *c == ':').count();
+            if cn >= 3 {
+                let rest = &tt[cn..];
+                if !rest.trim().is_empty() && label_bare_close_cols(lines[p]).is_none() {
+                    if rest.contains(":::") {
+                        p += 1;
+                        continue;
+                    }
+                    let mut q = p + 1;
+                    while q < lines.len() && !label_bare_close_cols(lines[q]).map(|cc| cc >= cn).unwrap_or(false) {
+                        q += 1;
+                    }
+                    p = if q < lines.len() { q + 1 } else { lines.len() };
+                    continue;
+                }
+            }
+            if let Some((bkind, no)) = match_block_start(lines[p]) {
+                if !no.is_empty() {
+                    if let Some(prefix) = env_prefix(&bkind) {
+                        let full = format!("{prefix}:{no}");
+                        if !reserved.contains(&full) {
+                            reserved.push(full);
+                        }
+                    }
+                }
+            }
+            p += 1;
+        }
+    }
+    let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    let mut unnum: Vec<usize> = vec![0; XREF_KINDS.len()]; // 无原文编号块的顺序计数（对齐显示层 blockNo：只数无编号块）
+    let mut auto_counters: Vec<usize> = vec![0; XREF_KINDS.len()];
+    let mut relabels: Vec<(String, String)> = Vec::new(); // auto-M/exa:N 旧键 → 新键（最后统一改写同文件引用）
+    let mut bare_relabels: Vec<(String, String)> = Vec::new(); // 裸 #exa/@exa → #eg:1/@eg:1（内部 exa:exa 不在原文出现）
+    let mut i = 0;
+    while i < lines.len() {
+        let Some((cols, kind, cont, label)) = label_fence_opener(lines[i]) else {
+            // v0.11.76：非 xref 围栏（proof/title/abstract 等）整体跳过——
+            // 否则围栏正文里的 "Definition 1." 会被启发式分支误标
+            let tt = lines[i].trim_start();
+            let colon_n = tt.chars().take_while(|c| *c == ':').count();
+            if colon_n >= 3 {
+                let rest = &tt[colon_n..];
+                if !rest.trim().is_empty() && label_bare_close_cols(lines[i]).is_none() {
+                    // 同行闭环（::: {.x} body :::）不占位
+                    if rest.contains(":::") {
+                        i += 1;
+                        continue;
+                    }
+                    let mut j = i + 1;
+                    while j < lines.len()
+                        && !label_bare_close_cols(lines[j]).map(|cc| cc >= colon_n).unwrap_or(false)
+                    {
+                        j += 1;
+                    }
+                    i = if j < lines.len() { j + 1 } else { lines.len() };
+                    continue;
+                }
+            }
+            // v0.11.76：启发式环境段落（"Definition 1. …"）——与显示层同一口径：
+            // 仅段落首行（文件首/上一行空行；v0.11.79 起「上一行是围栏裸闭行」也算——
+            // Ferapontov 的 REMARK. 紧跟 ::: 闭行无空行，显示层同样提升，回填不能漏）。
+            // v0.11.79 编号新规：原文编号优先 {#def:1}；无编号按顺序号 {#def:N}
+            // （N = 该 kind 第几个无编号块，对齐显示层 blockNo）；顺序号/原文编号被占才退 auto-M。
+            let para_start = i == 0 || lines[i - 1].trim().is_empty() || label_bare_close_cols(lines[i - 1]).is_some();
+            if para_start {
+                if let Some((bkind, no)) = match_block_start(lines[i]) {
+                    if let Some(prefix) = env_prefix(&bkind) {
+                        let ki = XREF_KINDS.iter().position(|(k, _)| *k == bkind).unwrap();
+                        let trailing = trailing_env_label(lines[i]);
+                        if no.is_empty() {
+                            unnum[ki] += 1;
+                        }
+                        if let Some(full) = trailing {
+                            // v0.11.80：旧 exa 一律迁到 eg；裸 {#rem}/{#exa} 不再视为完整编号，
+                            // 与旧 auto 一样按原文编号/顺序号补全。所有迁移在最后统一改写同文件引用。
+                            let (ty, key) = full.split_once(':').unwrap();
+                            let legacy_exa = ty == "exa";
+                            let bare = key == ty;
+                            let is_auto = key.starts_with("auto-");
+                            let should_migrate = legacy_exa || bare || (is_auto && no.is_empty());
+                            if should_migrate {
+                                let cand = if legacy_exa || bare {
+                                    if !no.is_empty() { format!("{prefix}:{no}") } else { format!("{prefix}:{}", unnum[ki]) }
+                                } else {
+                                    format!("{prefix}:{}", unnum[ki])
+                                };
+                                let occupied = if !no.is_empty() {
+                                    existing.contains(&cand)
+                                } else {
+                                    existing.contains(&cand) || reserved.contains(&cand)
+                                };
+                                // exa/裸标签必须升级：目标被占时退到新前缀的 auto-M，绝不留下半迁移状态。
+                                let target = if !occupied {
+                                    Some(cand)
+                                } else if legacy_exa || bare {
+                                    Some(next_auto_key(prefix, &mut auto_counters, ki, &existing))
+                                } else {
+                                    None
+                                };
+                                if let Some(cand) = target.filter(|cand| cand != &full) {
+                                    existing.retain(|x| x != &full);
+                                    existing.push(cand.clone());
+                                    relabels.push((full.clone(), cand.clone()));
+                                    if bare { bare_relabels.push((ty.to_string(), cand)); }
+                                    stats.relabeled += 1;
+                                } else {
+                                    stats.already_labeled += 1;
+                                }
+                            } else {
+                                stats.already_labeled += 1;
+                            }
+                        } else {
+                            // 候选键：原文编号优先，否则顺序号；被占退 auto-M。
+                            // 编号块只查 existing（reserved 含自己的号）；无编号块 existing+reserved 都避让
+                            let cand = if !no.is_empty() { format!("{prefix}:{no}") } else { format!("{prefix}:{}", unnum[ki]) };
+                            let occupied = if !no.is_empty() {
+                                existing.contains(&cand)
+                            } else {
+                                existing.contains(&cand) || reserved.contains(&cand)
+                            };
+                            let full = if !occupied {
+                                cand
+                            } else {
+                                let a = next_auto_key(prefix, &mut auto_counters, ki, &existing);
+                                stats.auto_labeled += 1;
+                                a
+                            };
+                            existing.push(full.clone());
+                            stats.labeled += 1;
+                            out[i].push_str(&format!(" {{#{full}}}"));
+                        }
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        };
+        // 块体边界：同行闭合或裸闭合行
+        let same_line = lines[i].trim_end().ends_with(":::") && lines[i].trim_start()[cols..].contains(":::");
+        let mut first_body = String::new();
+        let mut j = i + 1;
+        if same_line {
+            // 同行内容形态：::: {.x} body :::
+            let t = lines[i].trim_start();
+            let body_part = &t[cols..];
+            if let Some(b0) = body_part.trim_start_matches('{').find("}") {
+                first_body = body_part[b0 + 1..].trim_end_matches(':').trim().to_string();
+            }
+        } else {
+            while j < lines.len() {
+                if label_bare_close_cols(lines[j]).map(|cc| cc >= cols).unwrap_or(false) {
+                    break;
+                }
+                if first_body.is_empty() && !lines[j].trim().is_empty() {
+                    first_body = lines[j].trim_start_matches('*').trim().to_string();
+                }
+                j += 1;
+            }
+        }
+        let ki = XREF_KINDS.iter().position(|(k, _)| *k == kind).unwrap_or(usize::MAX);
+        // v0.11.79：无原文编号块的顺序计数对所有带/不带标签的块同样推进（对齐显示层 blockNo）
+        let header_no = if cont || ki == usize::MAX { None } else { block_header_no(&first_body) };
+        if ki != usize::MAX && !cont && header_no.is_none() {
+            unnum[ki] += 1;
+        }
+        match label {
+            Some(lb) => {
+                // v0.11.80：围栏与段落同规——exa→eg、裸键补顺序号、旧 auto 安全迁移；
+                // 同文件引用最后统一改写，撞车时旧前缀/裸键退 auto，保证迁移完整。
+                let (ty, key) = lb.split_once(':').unwrap();
+                let legacy_exa = ty == "exa";
+                let bare = key == ty;
+                let is_auto = key.starts_with("auto-");
+                if (legacy_exa || bare || is_auto) && ki != usize::MAX && !cont {
+                    let prefix = XREF_KINDS[ki].1;
+                    let cand_no = header_no.clone().unwrap_or_else(|| unnum[ki].to_string());
+                    let cand = format!("{prefix}:{cand_no}");
+                    // 有原文编号只查 existing（reserved 含自己的号）；无编号块双查。
+                    let occupied = if header_no.is_some() {
+                        existing.contains(&cand)
+                    } else {
+                        existing.contains(&cand) || reserved.contains(&cand)
+                    };
+                    let target = if !occupied {
+                        Some(cand)
+                    } else if legacy_exa || bare {
+                        Some(next_auto_key(prefix, &mut auto_counters, ki, &existing))
+                    } else {
+                        None // 普通 auto 撞车保持原键（既有行为）
+                    };
+                    if let Some(cand) = target.filter(|cand| cand != &lb) {
+                        existing.retain(|x| x != &lb);
+                        existing.push(cand.clone());
+                        relabels.push((lb.clone(), cand.clone()));
+                        if bare { bare_relabels.push((ty.to_string(), cand)); }
+                        stats.relabeled += 1;
+                    } else {
+                        stats.already_labeled += 1;
+                    }
+                } else {
+                    stats.already_labeled += 1;
+                }
+            }
+            None if cont => {} // 续块：不标、不计数
+            None if ki != usize::MAX => {
+                let prefix = XREF_KINDS[ki].1;
+                // v0.11.79 编号新规：原文编号优先 {#cor:1}；无编号按顺序号 {#prop:N}；
+                // 候选被占（同编号第二处/混排占用）才退 auto-M，不再保守跳过
+                let cand = match &header_no {
+                    Some(n) => format!("{prefix}:{n}"),
+                    None => format!("{prefix}:{}", unnum[ki]),
+                };
+                let occupied = if header_no.is_some() {
+                    existing.contains(&cand)
+                } else {
+                    existing.contains(&cand) || reserved.contains(&cand)
+                };
+                let inject = if !occupied {
+                    cand
+                } else {
+                    let a = next_auto_key(prefix, &mut auto_counters, ki, &existing);
+                    stats.auto_labeled += 1;
+                    a
+                };
+                existing.push(inject.clone());
+                stats.labeled += 1;
+                // 注入：{...} 形态插在右括号前（位置在原文行上现找，不跨解析缓存）；
+                // 裸词形态行尾补 {#label}
+                if out[i].trim_start()[cols..].trim_start().starts_with('{') {
+                    let line = out[i].clone();
+                    let t = line.trim_start();
+                    let off = line.len() - t.len();
+                    let brace_rel = t.find('}').unwrap_or(t.len());
+                    let mut nl = String::with_capacity(line.len() + inject.len() + 3);
+                    nl.push_str(&line[..off + brace_rel]);
+                    nl.push_str(&format!(" #{inject}"));
+                    nl.push_str(&line[off + brace_rel..]);
+                    out[i] = nl;
+                } else {
+                    out[i].push_str(&format!(" {{#{inject}}}"));
+                }
+            }
+            None => {} // 非 xref kind（proof/title/abstract 等）：不标
+        }
+        i = if same_line { i + 1 } else { j + 1 };
+    }
+    // auto-M 迁移的同文件引用改写（[@prop:auto-1] / #prop:auto-1 / @prop:auto-1 全形态，
+    // 边界守卫防 auto-1/auto-10 前缀误伤；auto 键与数字键命名空间不相交，无链式改写）
+    let mut result = out.join("\n");
+    for (old, new) in &relabels {
+        result = replace_label_key(&result, old, new);
+    }
+    for (old_prefix, new_full) in &bare_relabels {
+        result = replace_bare_label_refs(&result, old_prefix, new_full);
+    }
+    (result, stats)
 }
 
 // ---------- 单元测试 ----------
@@ -9769,6 +10592,59 @@ pub(crate) fn sanitize_short_title(raw: &str) -> String {
     s.trim_matches('-').to_string()
 }
 
+/// v0.11.66：从 LLM 输出里提取短标题——优先取【】包裹内容，否则取第一行；
+/// 再过滤提示词回声（模型复述系统指令的片段），回声一律视为提取失败（返回空串，
+/// 调用方回退到正文首个 # 标题）。
+pub(crate) fn extract_short_title(out: &str) -> String {
+    let raw = if let (Some(start), Some(end)) = (out.find('【'), out.rfind('】')) {
+        if end > start {
+            &out[start + '【'.len_utf8()..end]
+        } else {
+            out.lines().next().unwrap_or("")
+        }
+    } else {
+        out.lines().next().unwrap_or("")
+    };
+    let title = sanitize_short_title(raw);
+    if title.is_empty() {
+        return title;
+    }
+    const ECHO_MARKERS: &[&str] = &["短标题", "笔记正文", "提炼", "概括", "规则", "输出"];
+    if ECHO_MARKERS.iter().any(|m| title.contains(m)) {
+        return String::new();
+    }
+    title
+}
+
+#[cfg(test)]
+mod short_title_tests {
+    use super::*;
+
+    #[test]
+    fn extract_prefers_brackets_content() {
+        assert_eq!(extract_short_title("好的，【谱序列笔记】"), "谱序列笔记");
+    }
+
+    #[test]
+    fn extract_falls_back_to_first_line() {
+        assert_eq!(extract_short_title("integral-curves\n多余行"), "integral-curves");
+    }
+
+    #[test]
+    fn extract_rejects_prompt_echo() {
+        // 实测回声样例（v0.6.0 目录名事故）：模型复述系统指令
+        let echo = "我们需要回答用户：需要提炼短标题。笔记正文是关于积分曲线存在唯一性";
+        assert_eq!(extract_short_title(echo), "");
+        assert_eq!(extract_short_title("短标题：谱序列"), "");
+    }
+
+    #[test]
+    fn extract_keeps_legit_titles() {
+        assert_eq!(extract_short_title("【spectral-sequences】"), "spectral-sequences");
+        assert_eq!(extract_short_title("【积分曲线存在唯一性】"), "积分曲线存在唯一性");
+    }
+}
+
 /// LLM 短标题：从笔记正文概括短标题（中文短语或英文 kebab-case）；LLM 失败/未配置返回 Ok(None)，
 /// 由调用方回退正文首个 # 标题或直接跳过重命名——标题只是目录名的一部分，绝不阻断主流程。
 pub fn note_short_title_work(
@@ -9784,22 +10660,25 @@ pub fn note_short_title_work(
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("读取笔记失败：{e}"))?;
     let (_, body) = split_note_fm(&text);
-    let sample: String = body.trim().chars().take(3000).collect();
+    let sample: String = body.trim().chars().take(2000).collect();
     if sample.is_empty() {
         return Ok(None);
     }
-    let system = "你是笔记标题提炼专家。根据给出的笔记正文，概括一个短标题。\n\
-规则：只输出短标题本身——不要标点、不要解释、不要引号、不要书名号；中文笔记用中文短语（2-8 个汉字），英文笔记用 2-6 个英文小写单词、用连字符连接；不要用空格。";
+    // v0.11.66：输出用【】包裹 + 只取第一行 + 提示词回声过滤。
+    // 此前有模型把系统指令复述进输出（"我们需要回答用户-需要提炼短标题-…"混进目录名）。
+    let system = "你是笔记标题提炼专家。根据给出的笔记正文，提炼一个短标题。\n\
+要求：只输出短标题，用【】包裹，例如【谱序列笔记】；【】之外不要有任何文字；\n\
+不要标点、不要解释、不要引号；中文笔记用中文短语（2-8 个汉字），英文笔记用 2-6 个英文小写单词、用连字符连接。";
     let messages = serde_json::json!([
         { "role": "system", "content": system },
         { "role": "user", "content": sample },
     ]);
     // 短标题请求很小，失败静默（返回 None），不向前端报错
-    let (out, _) = match openai_chat(base_url, api_key, model, messages, 64) {
+    let (out, _) = match openai_chat(base_url, api_key, model, messages, 48) {
         Ok(v) => v,
         Err(_) => return Ok(None),
     };
-    let title = sanitize_short_title(&out);
+    let title = extract_short_title(&out);
     Ok(if title.is_empty() { None } else { Some(title) })
 }
 
@@ -10006,6 +10885,63 @@ let s = \"@code\";
         let text = "@zhang2024-Optimal-Transport 的 Theorem 1.2 很好。\n";
         let refs = parse_note_refs(text);
         assert_eq!(refs, vec!["@zhang2024-optimal-transport#thm:1.2".to_string()]);
+    }
+
+    #[test]
+    fn note_refs_literal_hash_coord_and_bracket_block_refs() {
+        // v0.11.72：字面 #坐标 + 块引用方括号（裸引用挂上下文 slug）
+        let text = "\
+@BKP 的学习笔记。
+
+由 [@thm:main] 可见主定理成立，@BKP#thm:2.1 是其特例。
+
+再看 [@dn1983#lem:key-estimate] 的估计。
+
+文献综述 [@W93; @ref-2] 不是块引用，公式引用 [@eq:auto-3] 是。\n";
+        let refs = parse_note_refs(text);
+        assert_eq!(
+            refs,
+            vec![
+                "@bkp".to_string(),
+                "@bkp#eq:auto-3".to_string(),
+                "@bkp#thm:2.1".to_string(),
+                "@bkp#thm:main".to_string(),
+                "@dn1983#lem:key-estimate".to_string(),
+                "@ref-2".to_string(),
+                "@w93".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn note_refs_bracket_block_ref_without_context_not_mirrored() {
+        // 无 @slug 上下文时裸块引用不入镜像（不得造出 @thm 假 slug）
+        let text = "由 [@thm:main] 可见。\n";
+        let refs = parse_note_refs(text);
+        assert!(refs.is_empty(), "unexpected: {refs:?}");
+    }
+
+    #[test]
+    fn note_refs_xref_prefix_not_slug() {
+        // v0.11.72 回归守卫：[@eq:auto-1] 里的 @eq 不是文献 slug
+        let text = "公式 [@eq:auto-1] 与 [@lem:conv] 都要引用。\n";
+        let refs = parse_note_refs(text);
+        assert!(refs.is_empty(), "unexpected: {refs:?}");
+    }
+
+    #[test]
+    fn note_refs_bare_block_ref_mirrors_as_kind_kind() {
+        // v0.11.75：[@cor] 裸引用 ≡ cor:cor（裸标签 #cor 的引用侧），挂上下文 slug
+        let text = "@bkp 的推论见 [@cor]，主定理见 [@thm:main]。\n";
+        let refs = parse_note_refs(text);
+        assert_eq!(
+            refs,
+            vec![
+                "@bkp".to_string(),
+                "@bkp#cor:cor".to_string(),
+                "@bkp#thm:main".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -10870,4 +11806,305 @@ pub async fn normalize_library_names(root: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || normalize_library_names_work(&root))
         .await
         .map_err(|e| format!("命名规范化任务异常：{e}"))?
+}
+
+// v0.11.73：块标签回填测试
+#[cfg(test)]
+mod label_backfill_tests {
+    use super::*;
+
+    #[test]
+    fn backfills_original_number_labels() {
+        // dubrovinnovikov1983 的真实形态："Theorem 1. 1) ..."（编号后紧跟分项）
+        let md = "::: {.theorem}\n\nTheorem 1. 1) Under local changes of the fields\n\n:::\n\n::: {.theorem}\n\nTheorem 2. If conditions hold\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("::: {.theorem #thm:1}"), "{}", out);
+        assert!(out.contains("::: {.theorem #thm:2}"), "{}", out);
+    }
+
+    #[test]
+    fn unnumbered_blocks_get_sequential_keys() {
+        // v0.11.79（用户定案）：无编号块按顺序号 #cor:1 / #lem:1（对齐显示层 blockNo），
+        // 不再用裸键/auto——dubrovinnovikov1983 的 Corollary. → #cor:1
+        let md = "::: {.corollary}\n\nCorollary. Poisson brackets are classified\n\n:::\n\n::: {.lemma}\n\nWe first note the estimate.\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("::: {.corollary #cor:1}"), "{}", out);
+        assert!(out.contains("::: {.lemma #lem:1}"), "{}", out);
+    }
+
+    #[test]
+    fn multiple_unnumbered_blocks_get_sequential_keys() {
+        // v0.11.79：Ferapontov 的两个 PROPOSITION. → #prop:1 / #prop:2（不是 auto）
+        let md = "::: {.proposition}\n\nPROPOSITION. First\n\n:::\n\n::: {.proposition}\n\nPROPOSITION. Second\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("::: {.proposition #prop:1}"), "{}", out);
+        assert!(out.contains("::: {.proposition #prop:2}"), "{}", out);
+    }
+
+    #[test]
+    fn bare_label_token_parses_as_kind_kind() {
+        // {.corollary #cor} 的已有标签解析为 cor:cor（与 TS fenceParse 裸 token 口径一致）
+        let (_, kind, _, label) = label_fence_opener("::: {.corollary #cor}").unwrap();
+        assert_eq!(kind, "corollary");
+        assert_eq!(label.as_deref(), Some("cor:cor"));
+    }
+
+    #[test]
+    fn cont_title_and_labeled_blocks_untouched() {
+        let md = "::: {.title}\n\nPaper Title\n\n:::\n\n::: {.theorem #thm:main}\n\nTheorem A. Main\n\n:::\n\n::: {.theorem .cont}\n\ncontinued statement\n\n:::\n\n::: {.proof}\n\nProof. Direct\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 0);
+        assert_eq!(st.already_labeled, 1);
+        // 标签不被重复注入、续块/标题/证明保持原样
+        assert_eq!(out.matches("#thm:main").count(), 1);
+        assert!(out.contains("::: {.theorem .cont}"), "{}", out);
+        assert!(out.contains("::: {.proof}"), "{}", out);
+    }
+
+    #[test]
+    fn idempotent_on_second_run() {
+        let md = "::: {.theorem}\n\nTheorem 3. Statement\n\n:::\n";
+        let (once, st1) = backfill_block_labels(md);
+        assert_eq!(st1.labeled, 1);
+        let (_, st2) = backfill_block_labels(&once);
+        assert_eq!(st2.labeled, 0);
+        assert_eq!(st2.already_labeled, 1);
+    }
+
+    #[test]
+    fn idempotent_on_mixed_document_with_prelabeled_fences() {
+        // v0.11.78 回归（用户实测「补全定理块标签多做一次就会多补一层」）：
+        // 已含标签围栏 + 启发式段落的混合文档连跑两次，输出必须逐字节一致。
+        let md = "::: {.theorem #thm:1}\n\nTheorem 1. Already labeled\n\n:::\n\n::: {.theorem}\n\nTheorem 2. Needs label\n\n:::\n\nDefinition 1. Free paragraph {#def:1}\n\nbody\n";
+        let (once, st1) = backfill_block_labels(md);
+        assert_eq!(st1.labeled, 1, "{:?}", st1);
+        assert_eq!(st1.already_labeled, 2, "{:?}", st1);
+        assert!(once.contains("::: {.theorem #thm:2}"), "{}", once);
+        let (twice, st2) = backfill_block_labels(&once);
+        assert_eq!(st2.labeled, 0, "{:?}", st2);
+        assert_eq!(st2.already_labeled, 3, "{:?}", st2);
+        assert_eq!(twice, once, "second run must be a fixed point");
+    }
+
+    #[test]
+    fn duplicate_number_falls_back_to_auto() {
+        // v0.11.79：同编号第二处不再保守跳过（否则没有气泡），退 auto-M 兜底
+        let md = "::: {.theorem #thm:1}\n\nTheorem 1. First\n\n:::\n\n::: {.theorem}\n\nTheorem 1. Duplicate\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 1);
+        assert_eq!(st.auto_labeled, 1);
+        assert!(out.contains("::: {.theorem #thm:auto-1}"), "{}", out);
+        assert_eq!(out.matches("#thm:1").count(), 1);
+        // 幂等：第二遍 auto 块有原文编号 1 且 thm:1 仍被占 → 保留 auto，输出不动
+        let (twice, st2) = backfill_block_labels(&out);
+        assert_eq!(st2.labeled, 0);
+        assert_eq!(st2.relabeled, 0);
+        assert_eq!(twice, out);
+    }
+
+    #[test]
+    fn numbered_dotted_key_allowed() {
+        // 原文 "定理 2.1" → thm:2.1（key 允许点号）
+        let md = "::: {.theorem}\n\n**定理 2.1.** 设 $T$ 为自伴算子\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 1);
+        assert!(out.contains("#thm:2.1"), "{}", out);
+    }
+
+    // ---- v0.11.76：启发式环境段落（"Definition 1. …" 纯文本段落，无围栏）----
+
+    #[test]
+    fn heuristic_paragraph_numbered_gets_label() {
+        // dubrovinnovikov1983 真实形态：Definition 1./2./3. 是纯文本段落
+        let md = "Definition 1. A Poisson bracket is called hydrodynamic type if\n\n$$u_t=v u_x$$\n\nDefinition 2. Hamiltonians of hydrodynamic type are\n\nmore text\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2, "{:?}", st);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("Definition 1. A Poisson bracket is called hydrodynamic type if {#def:1}"), "{}", out);
+        assert!(out.contains("Definition 2. Hamiltonians of hydrodynamic type are {#def:2}"), "{}", out);
+    }
+
+    #[test]
+    fn heuristic_paragraph_unnumbered_gets_sequential_keys() {
+        // v0.11.79：无编号段落按顺序号 cor:1 / cor:2（不再裸键/auto）
+        let md = "Corollary. First unnumbered\n\nbody\n\nCorollary. Second unnumbered\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2, "{:?}", st);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("Corollary. First unnumbered {#cor:1}"), "{}", out);
+        assert!(out.contains("Corollary. Second unnumbered {#cor:2}"), "{}", out);
+    }
+
+    #[test]
+    fn heuristic_paragraph_trailing_label_registered_not_reinjected() {
+        let md = "Definition 1. Something {#def:1}\n\nbody\n\nDefinition 2. Other {#def:2}\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 0);
+        assert_eq!(st.already_labeled, 2, "{:?}", st);
+        assert_eq!(out.matches("{#def:1}").count(), 1, "{}", out);
+    }
+
+    #[test]
+    fn heuristic_paragraph_duplicate_number_falls_back_to_auto() {
+        // 两个 "Definition 1."：第一个拿 def:1，第二个退 auto-M（v0.11.79 起与围栏一致，不再跳过）
+        let md = "Definition 1. First\n\nbody\n\nDefinition 1. Duplicate\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2);
+        assert_eq!(st.auto_labeled, 1);
+        assert!(out.contains("Definition 1. Duplicate {#def:auto-1}"), "{}", out);
+        assert_eq!(out.matches("{#def:1}").count(), 1, "{}", out);
+    }
+
+    #[test]
+    fn heuristic_paragraph_inside_proof_fence_untouched() {
+        // proof 围栏正文里的 "Definition 1." 不是新块（显示层也不拆），不得回填
+        let md = "::: {.proof}\n\nProof. We use the following.\n\nDefinition 1. Inner statement\n\n:::\n\nDefinition 1. Real paragraph\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 1, "{:?}", st);
+        assert!(out.contains("Definition 1. Real paragraph {#def:1}"), "{}", out);
+        assert!(out.lines().any(|l| l.contains("Inner statement") && !l.contains("{#def:1}")), "{}", out);
+    }
+
+    #[test]
+    fn heuristic_pointer_and_han_guards() {
+        // 指针句（Proof of this theorem is…）与中文「例如，我们考虑…」不识别为环境头
+        let md = "Proof of this theorem is a direct computation.\n\nbody\n\n例如，我们考虑下面的情形。\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 0, "{:?}", st);
+        assert!(!out.contains("{#"), "{}", out);
+    }
+
+    #[test]
+    fn heuristic_mid_paragraph_line_not_labeled() {
+        // 非段落首行的 "Definition 1."（前文同段续行）不回填——与 promoteEnvBlocks 提升条件对齐
+        let md = "We will show the following.\nDefinition 1. Not a paragraph start\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 0, "{:?}", st);
+        assert!(!out.contains("{#def:1}"), "{}", out);
+    }
+
+    #[test]
+    fn match_block_start_ports_guards() {
+        assert_eq!(match_block_start("Definition 1. A bracket").unwrap(), ("definition".to_string(), "1".to_string()));
+        assert_eq!(match_block_start("注记 3. 如下").unwrap(), ("remark".to_string(), "3".to_string()));
+        // 全大写引导词 + 罗马编号 + 大写正文（Ferapontov 通篇大写排版）；
+        // 注意正文小写会被指针句守卫拒绝——与 TS matchBlockStart 同口径
+        assert_eq!(match_block_start("DEFINITION I. Uppercase statement").unwrap(), ("definition".to_string(), "I".to_string()));
+        assert!(match_block_start("Proof of this theorem is short.").is_none());
+        assert!(match_block_start("# Definition 1. heading").is_none());
+        assert!(match_block_start("例如，我们考虑").is_none());
+        // "Remarkable." 这类引导词前缀词：rest 小写开头且非指针句 → 拒绝
+        assert!(match_block_start("Remarkable. This is an adjective sentence that goes on").is_none());
+        // 指针句放行
+        assert_eq!(match_block_start("Proof of Theorem 2.1. The argument").unwrap().0, "proof");
+    }
+
+    #[test]
+    fn body_colons_inside_block_do_not_break_close() {
+        // 块正文含 ::: 或代码（防护：开启行同行闭环已排除，正文冒号串不影响闭合判定）
+        // v0.11.79：example 前缀改 eg；无编号 → 顺序号 eg:1
+        let md = "::: {.example}\n\nExample (bad case). Use `a:::b` here\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.auto_labeled, 0);
+        assert!(out.contains("::: {.example #eg:1}"), "{}", out);
+    }
+
+    // ---- v0.11.79：编号新规 / auto 键迁移 / 围栏闭行后的启发式段落 ----
+
+    #[test]
+    fn heuristic_after_fence_close_gets_label() {
+        // Ferapontov 实测：REMARK. 紧跟 ::: 闭行（无空行）——显示层提升为注记块，
+        // 回填也必须认（v0.11.78 之前 para_start 只认空行，三个 REMARK. 全漏）
+        let md = "::: {.theorem #thm:1}\n\nTHEOREM 1. Statement\n\n:::\nREMARK. No other integrals exist\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 1, "{:?}", st);
+        assert!(out.contains("REMARK. No other integrals exist {#rem:1}"), "{}", out);
+    }
+
+    #[test]
+    fn unnumbered_skips_explicitly_occupied_number() {
+        // Ferapontov 混排：无编号 REMARK. 在前、有编号 REMARK 1. 在后。
+        // 顺序号 1 被原文编号预占 → 无编号块退 auto-M，原文编号块照常拿 rem:1
+        let md = "REMARK. Unnumbered first\n\nbody\n\nREMARK 1. Numbered later\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 2, "{:?}", st);
+        assert!(out.contains("REMARK. Unnumbered first {#rem:auto-1}"), "{}", out);
+        assert!(out.contains("REMARK 1. Numbered later {#rem:1}"), "{}", out);
+    }
+
+    #[test]
+    fn auto_keys_migrate_to_sequential_with_reference_rewrite() {
+        // v0.11.79：旧版回填的 prop:auto-1/auto-2 迁到 prop:1/prop:2，
+        // 同文件 [@prop:auto-1] 引用一并改写；auto-1/auto-10 边界不得误伤
+        let md = "::: {.proposition #prop:auto-1}\n\nPROPOSITION. First\n\n:::\n\nSee [@prop:auto-1] and [@prop:auto-10].\n\n::: {.proposition #prop:auto-2}\n\nPROPOSITION. Second\n\n:::\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.relabeled, 2, "{:?}", st);
+        assert!(out.contains("::: {.proposition #prop:1}"), "{}", out);
+        assert!(out.contains("::: {.proposition #prop:2}"), "{}", out);
+        assert!(out.contains("See [@prop:1] and [@prop:auto-10]."), "{}", out);
+        // 幂等：第二遍零改写
+        let (twice, st2) = backfill_block_labels(&out);
+        assert_eq!(st2.relabeled, 0);
+        assert_eq!(st2.labeled, 0);
+        assert_eq!(twice, out);
+    }
+
+    #[test]
+    fn auto_key_kept_when_sequential_candidate_occupied() {
+        // 混排里的旧 auto 键：顺序号 1 被原文编号 REMARK 1 占用 → auto 保留不迁
+        let md = "REMARK. Unnumbered {#rem:auto-1}\n\nbody\n\nREMARK 1. Numbered {#rem:1}\n\nbody\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.relabeled, 0, "{:?}", st);
+        assert_eq!(st.already_labeled, 2);
+        assert!(out.contains("{#rem:auto-1}"), "{}", out);
+        assert!(out.contains("{#rem:1}"), "{}", out);
+    }
+
+    #[test]
+    fn example_uses_eg_prefix_and_legacy_exa_migrates_with_references() {
+        // v0.11.80：旧稿 exa 不再原样保留；标签与 [@exa:N]/@exa:N 引用一起迁移，且幂等。
+        let md = "Example 3. Numbered one\n\nbody\n\nExample 1. Legacy {#exa:1}\n\nbody\n\nSee [@exa:1] and @exa:1; keep [@exa:10].\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.labeled, 1, "{:?}", st);
+        assert_eq!(st.relabeled, 1, "{:?}", st);
+        assert!(out.contains("Example 3. Numbered one {#eg:3}"), "{}", out);
+        assert!(out.contains("Example 1. Legacy {#eg:1}"), "{}", out);
+        assert!(out.contains("See [@eg:1] and @eg:1; keep [@exa:10]."), "{}", out);
+        assert!(!out.contains("{#exa:"), "{}", out);
+        let (twice, st2) = backfill_block_labels(&out);
+        assert_eq!(st2.relabeled, 0);
+        assert_eq!(twice, out);
+    }
+
+    #[test]
+    fn bare_labels_get_numbers_and_plural_definition_header_is_recognized() {
+        // dubrovinnovikov1984 三处回归：裸 exa → eg:1、Definitions. 1. → def:1、裸 rem → rem:1。
+        let md = "Example. First example {#exa}\n\nSee [@exa] and @exa, not exa:1.\n\nDefinitions. 1. A general bracket is\n\nbody\n\nRemark. A closing observation {#rem}\n\nSee [@rem].\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.relabeled, 2, "{:?}", st);
+        assert_eq!(st.labeled, 1, "{:?}", st);
+        assert!(out.contains("Example. First example {#eg:1}"), "{}", out);
+        assert!(out.contains("Definitions. 1. A general bracket is {#def:1}"), "{}", out);
+        assert!(out.contains("Remark. A closing observation {#rem:1}"), "{}", out);
+        assert!(out.contains("See [@eg:1] and @eg:1, not exa:1."), "{}", out);
+        assert!(out.contains("See [@rem:1]."), "{}", out);
+        let (twice, _) = backfill_block_labels(&out);
+        assert_eq!(twice, out);
+    }
+
+    #[test]
+    fn legacy_exa_collision_uses_eg_auto_without_duplicate_keys() {
+        let md = "Example 1. Current {#eg:1}\n\nExample 1. Legacy {#exa:1}\n\nSee [@exa:1].\n";
+        let (out, st) = backfill_block_labels(md);
+        assert_eq!(st.relabeled, 1, "{:?}", st);
+        assert!(out.contains("Example 1. Legacy {#eg:auto-1}"), "{}", out);
+        assert!(out.contains("See [@eg:auto-1]."), "{}", out);
+        assert!(!out.contains("{#exa:"), "{}", out);
+    }
 }

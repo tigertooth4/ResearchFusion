@@ -158,6 +158,17 @@ struct MarkdownReaderView: UIViewRepresentable {
             didReceive message: WKScriptMessage,
             replyHandler: @escaping (Any?, String?) -> Void
         ) {
+            // v0.6.1：@引文点击也走本回调。Coordinator 同时遵循
+            // WKScriptMessageHandlerWithReply 与 WKScriptMessageHandler 时，
+            // WebKit 对有 replyHandler 的选择器优先路由——此前 rfCite 落入
+            // rfImage 的 guard 被静默丢弃（点 @slug 没反应），此处显式分流。
+            if message.name == "rfCite" {
+                if let slug = message.body as? String, !slug.isEmpty {
+                    onCite?(slug)
+                }
+                replyHandler(nil, nil)
+                return
+            }
             guard message.name == "rfImage",
                   let body = message.body as? [String: Any],
                   let requestedRoot = body["root"] as? String,
@@ -204,13 +215,5 @@ struct MarkdownReaderView: UIViewRepresentable {
             }
             decisionHandler(.allow)
         }
-    }
-}
-
-// v0.6.0：@引文点击（rfCite，无需回复的消息通道）
-extension MarkdownReaderView.Coordinator: WKScriptMessageHandler {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "rfCite", let slug = message.body as? String, !slug.isEmpty else { return }
-        onCite?(slug)
     }
 }

@@ -15,8 +15,6 @@ import {
 } from "../lib/bridge";
 import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/settingsSync";
 import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
-import TablerIcon from "./TablerIcon";
-import { tablerName } from "../lib/projectAppearance";
 
 interface Props {
   project: ProjectMeta | null;
@@ -151,12 +149,18 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DavDirectionPreview | null>(null);
+  const [previewRoot, setPreviewRoot] = useState<string | null>(null);
   const [allPreview, setAllPreview] = useState<{ mode: DavDirectionMode; items: AllPreviewItem[]; errors: string[] } | null>(null);
   const [remote, setRemote] = useState<string[] | null>(null);
   const [imported, setImported] = useState<string[]>([]);
-  /** 云端项目下载位置；null = 跟随已有项目所在目录 */
+  /** v0.11.66：下拉选择同步对象——"" = 全部项目（默认），否则为项目 root */
+  const [targetRoot, setTargetRoot] = useState<string>("");
+  /** v0.11.66：三种同步方式（双向合并立即执行；两种方向先预览再确认） */
+  const [mode, setMode] = useState<"merge" | DavDirectionMode>("merge");
+  /** 云端项目下载位置；null = 跟随项目库设置（或已有项目所在目录） */
   const [parentChoice, setParentChoice] = useState<string | null>(null);
 
+  const targetProject = targetRoot ? (projects.find((item) => item.root === targetRoot) ?? null) : null;
   const localNames = useMemo(() => new Set(projects.map((item) => basename(item.root))), [projects]);
   const defaultParent = useMemo(() => {
     if (prefs.projectLibrary) return prefs.projectLibrary;
@@ -178,14 +182,18 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
   }, [busy, preview, onClose]);
 
   const runMerge = async () => {
-    if (!cfg || !project || busy) return;
-    setBusy("merge");
+    if (!cfg || busy) return;
+    setBusy(targetProject ? "merge" : "all-merge");
     setError(null);
     setNotice(null);
     try {
-      const report = await davSync(cfg, project.root);
-      setNotice(mergeSummary(report));
-      onProjectApplied(project.root, report.pulled);
+      if (targetProject) {
+        const report = await davSync(cfg, targetProject.root);
+        setNotice(mergeSummary(report));
+        onProjectApplied(targetProject.root, report.pulled);
+      } else {
+        await runAllMergeInner();
+      }
     } catch (e) {
       setError(`双向合并失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -193,42 +201,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     }
   };
 
-  const previewDirection = async (mode: DavDirectionMode) => {
-    if (!cfg || !project || busy) return;
-    setBusy("preview");
-    setError(null);
-    setNotice(null);
-    try {
-      setPreview(await davSyncDirectionPreview(cfg, project.root, mode));
-    } catch (e) {
-      setError(`读取同步预览失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const executeDirection = async () => {
-    if (!cfg || !project || !preview || busy) return;
-    setBusy("execute");
-    setError(null);
-    try {
-      const mode = preview.mode;
-      const report = await davSyncDirection(cfg, project.root, mode);
-      setNotice(directionSummary(report));
-      setPreview(null);
-      onProjectApplied(project.root, report.pulled);
-    } catch (e) {
-      setError(`方向同步失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const runAllMerge = async () => {
-    if (!cfg || busy || projects.length === 0) return;
-    setBusy("all-merge");
-    setError(null);
-    setNotice(null);
+  const runAllMergeInner = async () => {
     let pushed = 0;
     let pulled = 0;
     let conflicts = 0;
@@ -236,7 +209,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     const errors: string[] = [];
     for (const item of projects) {
       try {
-        const report = await davSync(cfg, item.root);
+        const report = await davSync(cfg!, item.root);
         pushed += report.pushed.length;
         pulled += report.pulled.length;
         conflicts += report.conflicts.length;
@@ -248,25 +221,60 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     }
     setNotice(`全部项目双向合并完成：上传 ${pushed} · 拉取 ${pulled} · 冲突 ${conflicts} · 未变 ${unchanged}${errors.length ? ` · ${errors.length} 个失败` : ""}`);
     if (errors.length) setError(errors.join("\n"));
-    setBusy(null);
   };
 
-  const previewAllDirections = async (mode: DavDirectionMode) => {
-    if (!cfg || busy || projects.length === 0) return;
-    setBusy("all-preview");
+  const previewDirection = async (m: DavDirectionMode) => {
+    if (!cfg || busy) return;
+    setBusy(targetProject ? "preview" : "all-preview");
     setError(null);
     setNotice(null);
-    const items: AllPreviewItem[] = [];
-    const errors: string[] = [];
-    for (const item of projects) {
-      try {
-        items.push({ project: item, preview: await davSyncDirectionPreview(cfg, item.root, mode) });
-      } catch (e) {
-        errors.push(`${item.name}：${e instanceof Error ? e.message : String(e)}`);
+    try {
+      if (targetProject) {
+        setPreviewRoot(targetProject.root);
+        setPreview(await davSyncDirectionPreview(cfg, targetProject.root, m));
+      } else {
+        const items: AllPreviewItem[] = [];
+        const errors: string[] = [];
+        for (const item of projects) {
+          try {
+            items.push({ project: item, preview: await davSyncDirectionPreview(cfg, item.root, m) });
+          } catch (e) {
+            errors.push(`${item.name}：${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        setAllPreview({ mode: m, items, errors });
       }
+    } catch (e) {
+      setError(`读取同步预览失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
     }
-    setAllPreview({ mode, items, errors });
-    setBusy(null);
+  };
+
+  const executeDirection = async () => {
+    if (!cfg || !preview || busy) return;
+    setBusy("execute");
+    setError(null);
+    try {
+      const m = preview.mode;
+      const root = previewRoot ?? project?.root;
+      if (!root) throw new Error("未选择项目");
+      const report = await davSyncDirection(cfg, root, m);
+      setNotice(directionSummary(report));
+      setPreview(null);
+      setPreviewRoot(null);
+      onProjectApplied(root, report.pulled);
+    } catch (e) {
+      setError(`方向同步失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const startSync = async () => {
+    if (!cfg || busy || projects.length === 0) return;
+    if (mode === "merge") await runMerge();
+    else await previewDirection(mode);
   };
 
   const executeAllDirections = async () => {
@@ -403,29 +411,64 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
 
           <section className="sync-section">
             <div className="sync-section-heading">
-              <h3>全部项目</h3>
+              <h3>同步</h3>
               <span>{projects.length} 个项目</span>
             </div>
             {projects.length === 0 ? (
-              <p className="sync-muted">还没有项目。打开或新建项目后可在此批量同步。</p>
+              <p className="sync-muted">还没有项目。打开或新建项目后可在此同步。</p>
             ) : (
-              <div className="sync-direction-grid">
-                {MODE_INFO.map((item) => (
-                  <button
-                    key={`all-${item.mode}`}
-                    className="sync-direction-card"
-                    disabled={!cfg || !!busy || !!preview || !!allPreview}
-                    onClick={() => {
-                      if (item.mode === "merge") void runAllMerge();
-                      else void previewAllDirections(item.mode);
+              <>
+                <div className="sync-target-row">
+                  <label className="sync-target-label" htmlFor="sync-target">项目</label>
+                  <select
+                    id="sync-target"
+                    className="sync-target-select"
+                    value={targetRoot}
+                    disabled={!!busy || !!preview || !!allPreview}
+                    onChange={(event) => {
+                      setTargetRoot(event.target.value);
+                      setPreview(null);
+                      setAllPreview(null);
                     }}
                   >
-                    <strong>{item.title}</strong>
-                    <span>{item.desc}</span>
-                    {item.danger && <em>{item.danger}</em>}
+                    <option value="">全部项目（{projects.length}）</option>
+                    {projects.map((item) => (
+                      <option key={item.root} value={item.root}>{item.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sync-mode-row" role="radiogroup" aria-label="同步方式">
+                  {MODE_INFO.map((item) => (
+                    <label key={item.mode} className={`sync-mode-option ${mode === item.mode ? "is-active" : ""}`}>
+                      <input
+                        type="radio"
+                        name="sync-mode"
+                        checked={mode === item.mode}
+                        disabled={!!busy || !!preview || !!allPreview}
+                        onChange={() => setMode(item.mode)}
+                      />
+                      <span className="sync-mode-title">{item.title}</span>
+                      <span className="sync-mode-desc">{item.desc}</span>
+                      {item.danger && <em>{item.danger}</em>}
+                    </label>
+                  ))}
+                </div>
+                <div className="sync-settings-actions">
+                  <button
+                    className={mode === "merge" ? "btn-primary px-4 py-1.5 text-[13px]" : "btn-ghost border px-4 py-1.5 text-[13px]"}
+                    disabled={!cfg || !!busy || !!preview || !!allPreview}
+                    onClick={() => void startSync()}
+                  >
+                    {busy === "merge" || busy === "all-merge"
+                      ? "同步中…"
+                      : busy === "preview" || busy === "all-preview"
+                        ? "读取预览…"
+                        : mode === "merge"
+                          ? (targetProject ? `同步「${targetProject.name}」` : "同步全部项目")
+                          : "预览变更"}
                   </button>
-                ))}
-              </div>
+                </div>
+              </>
             )}
           </section>
 
@@ -434,7 +477,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
               <h3>云端项目</h3>
               <span>{remote ? `${remote.length} 个云端项目 · 本地缺失 ${missing.length} 个` : "读取 WebDAV 上的项目列表"}</span>
             </div>
-            <p className="sync-muted">云端有而本地没有的项目可整包下载到本地并加入项目列表，之后与普通项目一样双向同步。</p>
+            <p className="sync-muted">云端有而本地没有的项目可整包下载到本地（默认落在设置中指定的「项目库」目录）并加入项目列表，之后与普通项目一样参与上面的同步。</p>
             <div className="sync-remote-dest">
               <span>下载位置</span>
               <code>{destParent ?? "先打开一个本地项目以确定下载位置"}</code>
@@ -478,41 +521,10 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
             )}
           </section>
 
-          <section className="sync-section">
-            <div className="sync-section-heading">
-              <h3>当前项目</h3>
-              <span className="inline-flex items-center gap-1">
-                {project && tablerName(project.icon) && <TablerIcon icon={project.icon} size={12} />}
-                {project ? project.name : "未打开项目"}
-              </span>
-            </div>
-            {project ? (
-              <div className="sync-direction-grid">
-                {MODE_INFO.map((item) => (
-                  <button
-                    key={item.mode}
-                    className="sync-direction-card"
-                    disabled={!cfg || !!busy || !!preview || !!allPreview}
-                    onClick={() => {
-                      if (item.mode === "merge") void runMerge();
-                      else void previewDirection(item.mode);
-                    }}
-                  >
-                    <strong>{item.title}</strong>
-                    <span>{item.desc}</span>
-                    {item.danger && <em>{item.danger}</em>}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="sync-muted">打开一个项目后即可与 WebDAV 同步项目目录。</p>
-            )}
-          </section>
-
           {preview && (
             <section className="sync-section sync-preview">
               <div className="sync-section-heading">
-                <h3>{preview.mode === "local" ? "确认：以本地为准" : "确认：以远端为准"}</h3>
+                <h3>确认：{preview.mode === "local" ? "以本地为准" : "以远端为准"}（{targetProject?.name ?? "当前项目"}）</h3>
                 <span>本地 {preview.localFiles} · 远端 {preview.remoteFiles} · 未变 {preview.unchanged}</span>
               </div>
               <div className="sync-preview-stats">

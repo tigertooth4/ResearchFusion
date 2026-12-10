@@ -139,7 +139,7 @@ fn short(k: EnvKind) -> &'static str {
         EnvKind::Definition => "def",
         EnvKind::Assumption => "ass",
         EnvKind::Remark => "rem",
-        EnvKind::Example => "exa",
+        EnvKind::Example => "eg",
         EnvKind::Proof => "prf",
         EnvKind::Question => "que",
         EnvKind::Exercise => "exe",

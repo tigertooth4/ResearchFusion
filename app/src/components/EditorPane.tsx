@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { Decoration, EditorView, ViewPlugin, keymap, drawSelection, highlightActiveLine } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import { EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
@@ -9,11 +10,13 @@ import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
+import { autoEquationRefs, extractReferences } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
+import { bindBlockRefChips, bumpBlockIndex, findBlockAnchorEl, hlLabelPass, blockRefChipPass, blockRefInsertCtx } from "../lib/blockRefs";
 import { emitOcrDone } from "../lib/proofreadBus";
 import {
   closeAtPopup,
@@ -33,7 +36,9 @@ import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
 import { EDITOR_THEME_CSS } from "../lib/themeCss";
-import type { ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
+import type { FsItem, ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // —— @ 文献补全：全库条目缓存（编辑器挂载时后台预热，Zotero 未配置则为空） ——
 let zotCache: ZoteroItem[] | null = null;
@@ -196,30 +201,155 @@ function renderFrontMatter(src: string, citeKey: string | null): string {
   );
 }
 
+/**
+ * v0.11.72：块引用 chip 的绑定 + 悬停浮窗 + 点击跳转。
+ * 预览渲染（contenteditable）与 NotionPage 共用：
+ *  - 绑定：异步解析 [@type:key] → dataset（rel/key/html/外部标记），幂等
+ *  - 悬停：命中已绑定 chip → 浮窗显示被引块渲染内容
+ *  - 点击：同文件 → 滚到对应块锚点；跨文件 → onOpenFile(rel, anchor)
+ */
+function useBlockRefUi(opts: {
+  containerRef: React.RefObject<HTMLElement | null>;
+  rel: string;
+  root: string;
+  noteText: () => string;
+  refreshDep: unknown;
+  sameFileRel: string;
+  onOpenFile?: (rel: string, anchor?: string) => void;
+  /** v0.11.76：.md-mention 悬停浮窗（文献条目/项目引用）；返回 null 不弹 */
+  mentionCard?: (slug: string, el: HTMLElement) => { title: string; html: string } | null;
+  /** v0.11.78：.md-eqref（公式编号引用 chip）悬停浮窗——显示目标公式；返回 null 不弹 */
+  eqRefCard?: (eqSrc: string, el: HTMLElement) => { title: string; html: string } | null;
+}) {
+  const [card, setCard] = useState<{ x: number; y: number; title: string; html: string } | null>(null);
+  useEffect(() => {
+    const el = opts.containerRef.current;
+    if (!el) return;
+    void bindBlockRefChips(el, opts.root, opts.rel, opts.noteText());
+    const onOver = (e: MouseEvent) => {
+      // v0.11.76：@slug 气泡悬停（文献条目/项目引用详情）
+      if (opts.mentionCard) {
+        const mention = (e.target as HTMLElement).closest<HTMLElement>(".md-mention");
+        if (mention) {
+          const slug = mention.dataset.mention ?? (mention.textContent ?? "").replace(/^@/, "").split("（")[0].trim();
+          const mc = slug ? opts.mentionCard(slug, mention) : null;
+          if (mc) {
+            const rect = mention.getBoundingClientRect();
+            setCard({
+              x: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 396)),
+              y: rect.bottom + 8,
+              title: mc.title,
+              html: mc.html,
+            });
+            return;
+          }
+        }
+      }
+      // v0.11.78：公式编号引用 chip（.md-eqref，如 (@eq:auto-1)）悬停 → 目标公式浮窗
+      if (opts.eqRefCard) {
+        const eq = (e.target as HTMLElement).closest<HTMLElement>(".md-eqref");
+        if (eq) {
+          const mc = opts.eqRefCard(eq.dataset.eqSrc ?? "", eq);
+          if (mc) {
+            const rect = eq.getBoundingClientRect();
+            setCard({
+              x: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 396)),
+              y: rect.bottom + 8,
+              title: mc.title,
+              html: mc.html,
+            });
+            return;
+          }
+        }
+      }
+      const chip = (e.target as HTMLElement).closest<HTMLElement>(".md-thmref");
+      if (!chip || !chip.dataset.bound) return;
+      const rect = chip.getBoundingClientRect();
+      setCard({
+        x: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 396)),
+        y: rect.bottom + 8,
+        title: chip.textContent ?? "",
+        html: chip.dataset.thmHtml ?? "",
+      });
+    };
+    const onOut = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest(".md-thmref") || (opts.mentionCard && t.closest(".md-mention")) || (opts.eqRefCard && t.closest(".md-eqref"))) setCard(null);
+    };
+    const onClick = (e: MouseEvent) => {
+      const chip = (e.target as HTMLElement).closest<HTMLElement>(".md-thmref");
+      if (!chip || !chip.dataset.bound) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const key = chip.dataset.thmKey ?? "";
+      const targetRel = chip.dataset.thmRel ?? "";
+      if (!key) return;
+      setCard(null);
+      if (targetRel === opts.sameFileRel) {
+        const t = findBlockAnchorEl(key);
+        if (t) t.scrollIntoView({ block: "center", behavior: "smooth" });
+      } else {
+        opts.onOpenFile?.(targetRel, key);
+      }
+    };
+    el.addEventListener("mouseover", onOver);
+    el.addEventListener("mouseout", onOut);
+    el.addEventListener("click", onClick, true);
+    return () => {
+      setCard(null);
+      el.removeEventListener("mouseover", onOver);
+      el.removeEventListener("mouseout", onOut);
+      el.removeEventListener("click", onClick, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opts.rel, opts.root, opts.refreshDep]);
+  return card;
+}
+
+/** 块引用悬停浮窗（固定定位，与 PaperReader 的 .paper-card 同族） */
+function BlockRefCard({ card }: { card: { x: number; y: number; title: string; html: string } | null }) {
+  if (!card) return null;
+  return (
+    <div className="paper-card blockref-card" style={{ left: card.x, top: card.y }} role="tooltip">
+      <div className="paper-card-title">{card.title}</div>
+      <div className="paper-card-body md-preview" dangerouslySetInnerHTML={{ __html: card.html }} />
+    </div>
+  );
+}
+
 /** 渲染模式文档：front matter 属性面板 HTML + 可编辑正文 HTML（页锚点转零宽 span、@引用气泡） */
 function renderPreviewDoc(text: string, rel: string): { fmHtml: string; bodyHtml: string } {
   const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   const fmHtml = fm ? renderFrontMatter(fm[1], citeKeyOfRel(rel)) : fmWithCite("", citeKeyOfRel(rel));
   const body = fm ? text.slice(fm[0].length) : text;
-  let html = renderMdHtml(body);
+  let html = renderMdHtml(body, { promoteEnv: false });
   html = bodyToEditableHtml(html); // 页锚点注释 → 零宽 span（contenteditable 会丢注释）
   // v0.10.73：公式标签可视化（可逆——编辑回写时由 editableHtmlToBody 按 data-eq-src 还原）：
   //  display 公式后的 {#eq:auto-N} → 右侧 (N) 编号；正文 [@eq:auto-N] → (N) 引用
   //  必须在 @ 气泡之前处理，且气泡正则要跳过 eq:/fig:/tbl:/sec: 等引用前缀（见下）
   html = html.replace(
-    /\{#eq:(auto-\d{1,2}[a-z]?'?)\}/g,
-    (_a, n: string) =>
-      `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`,
+    /\{#eq:(auto-\d{1,2}[a-z]?)('|&#39;)?\}/g,
+    (_a, base: string, pr: string) => {
+      const n = base + (pr ? "'" : "");
+      return `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`;
+    },
   );
+  // v0.11.76：兼容两种形态——括号 [@eq:auto-N] 与圆括号 (@eq:auto-N)（autoEquationRefs 产物）
   html = html.replace(
-    /\[@eq:(auto-\d{1,2}[a-z]?'?)\]/g,
-    (_a, n: string) =>
-      `<span class="md-eqref" data-eq-src="[@eq:${n}]">(${n.slice("auto-".length)})</span>`,
+    /([\[(])@eq:(auto-\d{1,2}[a-z]?)('|&#39;)?([\])])/g,
+    (all, open: string, base: string, pr: string, close: string) => {
+      if ((open === "(") !== (close === ")")) return all;
+      const n = base + (pr ? "'" : "");
+      return `${open}<span class="md-eqref" data-eq-src="${open}@eq:${n}${close}">(${n.slice("auto-".length)})</span>${close}`;
+    },
   );
+  // v0.11.72：块引用——高亮标签注入 + [@thm:main] / [@slug#thm:main] → 引用 chip
+  html = hlLabelPass(html);
+  html = blockRefChipPass(html);
   // @slug（标签）→ 气泡高亮（@ 前不能紧跟字母数字，避免误伤邮箱等；
   // v0.10.73：eq:/fig:/tbl:/sec:/thm: 等是 Pandoc 交叉引用前缀，不做文献气泡）
   html = html.replace(
-    /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g,
+    /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|eg:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g,
     (_all, pre: string, slug: string, label: string) =>
       `${pre}<span class="md-mention">@${slug}${label ?? ""}</span>`,
   );
@@ -633,8 +763,8 @@ interface Props {
   editorFontSize?: number;
   /** 是否显示「源码」模式切换（缺省 false） */
   showCodeMode?: boolean;
-  /** 目录树联动打开文件的请求（n 递增，重复点同一文件也触发切换） */
-  openFileReq: { rel: string; n: number } | null;
+  /** 目录树联动打开文件的请求（n 递增，重复点同一文件也触发切换；anchor 为 v0.11.72 块引用跳转目标） */
+  openFileReq: { rel: string; n: number; anchor?: string } | null;
   /** ⌘W 关闭当前标签页的请求（n 递增） */
   closeTabReq?: { n: number } | null;
   /** 树/外部变化计数；活动标签干净时自动重新读盘 */
@@ -645,8 +775,8 @@ interface Props {
   onError: (msg: string) => void;
   /** 普通信息展示出口（App 级横幅，如 front matter 补全结果） */
   onInfo?: (msg: string) => void;
-  /** 反向链接跳转（打开库内其他文件） */
-  onOpenFile?: (rel: string) => void;
+  /** 反向链接跳转（打开库内其他文件；anchor 为 v0.11.72 块引用跳转目标） */
+  onOpenFile?: (rel: string, anchor?: string) => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
   onEditProjectAppearance?: (tab: "icon" | "cover") => void;
@@ -1628,6 +1758,44 @@ const highlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--ink-secondary)", fontStyle: "italic" },
 ]);
 
+/**
+ * v0.11.79：把 marked-katex 的 display 公式与其后独立成段的编号合进同一行容器。
+ * KaTeX 的 display 节点内部有大量嵌套 span，不能用非贪婪正则截取其外层节点；
+ * 这里按 span 开闭标签计层找真实末尾，仅当公式与编号段之间没有别的内容时才合并。
+ */
+function mergeDisplayEquationTags(html: string): string {
+  const tagRe = /<p>\s*(<span class="md-eqtag"[^>]*>[\s\S]*?<\/span>)\s*<\/p>/g;
+  const displayEnd = (start: number): number => {
+    const spans = /<\/?span\b[^>]*>/g;
+    spans.lastIndex = start;
+    let depth = 0;
+    let token: RegExpExecArray | null;
+    while ((token = spans.exec(html))) {
+      depth += token[0].startsWith("</") ? -1 : 1;
+      if (depth === 0) return spans.lastIndex;
+    }
+    return -1;
+  };
+  let result = "";
+  let cursor = 0;
+  let merged = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(html))) {
+    const start = html.lastIndexOf('<span class="katex-display"', match.index);
+    if (start < cursor) continue;
+    const end = displayEnd(start);
+    // 启发式环境提升可能让公式留在围栏内、编号段落落在 `</div></div>` 之后；
+    // 只允许这类纯闭合标签夹在中间，并把编号放到公式旁、围栏闭合仍在合并容器之外。
+    const between = end < 0 ? "" : html.slice(end, match.index);
+    if (end < 0 || !/^(?:\s|<\/div>)*$/.test(between)) continue;
+    result += html.slice(cursor, start);
+    result += `<div class="md-eqline">${html.slice(start, end)}${match[1]}</div>${between}`;
+    cursor = tagRe.lastIndex;
+    merged++;
+  }
+  return merged ? result + html.slice(cursor) : html;
+}
+
 function NotionPage({
   md,
   rel,
@@ -1635,6 +1803,11 @@ function NotionPage({
   project,
   refreshTree,
   onEdit,
+  onOpenFile,
+  onInfo,
+  onError,
+  lookupCite,
+  pullCiteItem,
 }: {
   md: string;
   rel: string;
@@ -1642,9 +1815,26 @@ function NotionPage({
   project: ProjectMeta;
   refreshTree: number;
   onEdit: (tab: "icon" | "cover") => void;
+  onOpenFile?: (rel: string, anchor?: string) => void;
+  onInfo?: (msg: string) => void;
+  onError?: (msg: string) => void;
+  lookupCite?: (slug: string) => Promise<ZoteroItem | null>;
+  pullCiteItem?: (slug: string, item: ZoteroItem) => Promise<string | null>;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [cover, setCover] = useState<string | null>(null);
+  // v0.11.66：@引文点击——项目内文献候选表（slug → 标题/路径）
+  const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(new Map());
+  const pullingRef = useRef(false);
+  useEffect(() => {
+    let dead = false;
+    refCandidates(root)
+      .then((list) => {
+        if (!dead) setMentionMap(new Map(list.map((c) => [c.slug, { title: c.title, rel: c.rel }])));
+      })
+      .catch(() => {});
+    return () => { dead = true; };
+  }, [root, refreshTree]);
   useEffect(() => {
     let dead = false;
     coverDataUrl(root).then((url) => { if (!dead) setCover(url); }).catch(() => { if (!dead) setCover(null); });
@@ -1656,16 +1846,147 @@ function NotionPage({
     const frontmatterTitle = frontmatter?.[1].match(/^title:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
     const heading = body.match(/^#\s+(.+)$/m)?.[1]?.replace(/[*_`]/g, "").trim();
     const title = heading || frontmatterTitle || rel.split("/").pop()?.replace(/\.md$/i, "") || "未命名";
-    const content = body.replace(/^#\s+.+?\r?\n/m, "").trimStart();
+    const content = body
+      // v0.11.74：论文页的 {.title} 围栏块整个去掉——页头标题与 front matter TITLE 行已负责展示，
+      // 页头剥走块内 # 标题行后这里只剩一个空「标题」块（dubrovinnovikov1983 实测）
+      .replace(/(^|\n):{3,}[ \t]*\{[ \t]*\.title[ \t]*\}[ \t]*\n[\s\S]*?(?:\n:{3,}[ \t]*(?=\n|$))/, "$1")
+      .replace(/^#\s+.+?\r?\n/m, "")
+      .trimStart();
     const rendered = renderPreviewDoc(md, rel);
-    return { title, bodyHtml: renderMdHtml(content), fmHtml: rendered.fmHtml };
+    // v0.11.76：公式编号自动标签 + 引用 chip（与分页阅读/编辑预览同一管线）——
+    // 孤儿 (N) 行吸收、正文 (N)→(@eq:auto-N)，再转成 (N) 可点 chip 式文字
+    const eqTagged = autoEquationRefs(content);
+    // v0.11.66：正文里的 @slug 也包成气泡（与分页阅读版同一规则），点击跳转/拉取
+    // v0.11.78：必须排除 eq:/fig:/tbl:/sec:/thm: 等 Pandoc 引用前缀——否则 (@eq:auto-1)
+    // 的 @eq 被当文献气泡截走（"(@eq" 入泡、":auto-1)" 晾在版面，公式引用悬停失效；
+    // 与 renderPreviewDoc 的 MENTION 正则同口径）
+    const MENTION_RE = /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|eg:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
+    let bodyHtml = renderMdHtml(eqTagged).replace(
+      MENTION_RE,
+      (_all, pre: string, slug: string, label: string) =>
+        `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
+    );
+    // 公式标签可视化（与 renderPreviewDoc 同两 pass：display 公式后的 {#eq:…} 与正文 [@eq:…]）
+    bodyHtml = bodyHtml.replace(
+      /\{#eq:(auto-\d{1,2}[a-z]?)('|&#39;)?\}/g,
+      (_a, base: string, pr: string) => {
+        const n = base + (pr ? "'" : "");
+        return `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`;
+      },
+    );
+    // v0.11.79：编号不再独占后续段落；并入 display 公式容器后由 CSS 垂直居中到公式右侧。
+    bodyHtml = mergeDisplayEquationTags(bodyHtml);
+    // v0.11.76：同 renderPreviewDoc——圆括号 (@eq:auto-N) 形态也转成可点 chip
+    bodyHtml = bodyHtml.replace(
+      /([\[(])@eq:(auto-\d{1,2}[a-z]?)('|&#39;)?([\])])/g,
+      (all, open: string, base: string, pr: string, close: string) => {
+        if ((open === "(") !== (close === ")")) return all;
+        const n = base + (pr ? "'" : "");
+        return `${open}<span class="md-eqref" data-eq-src="${open}@eq:${n}${close}">(${n.slice("auto-".length)})</span>${close}`;
+      },
+    );
+    // v0.11.72：块引用 chip + 高亮标签（[@thm:main] / [@slug#thm:main]）
+    bodyHtml = hlLabelPass(bodyHtml);
+    bodyHtml = blockRefChipPass(bodyHtml);
+    // v0.11.78：公式编号引用悬停浮窗数据源——eqKey → 公式体 tex。
+    // v0.11.79：同时收多行 `$$\n…\n$$` 与 Dubrovin 实际使用的单行 `$$…$$`；
+    // 旧正则只收多行，导致单行公式的引用 chip 虽生成，悬停时却永远查不到目标。
+    const eqPreviews = new Map<string, string>();
+    {
+      const re = /\$\$(?:[ \t]*\n([\s\S]*?)\n\$\$|([^\n]*?)\$\$)[ \t]*(?:\n[ \t]*)?\{#eq:([A-Za-z0-9_'-]+)\}/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(eqTagged))) {
+        const tex = (m[1] ?? m[2] ?? "").trim();
+        if (tex && !eqPreviews.has(m[3])) eqPreviews.set(m[3], tex);
+      }
+    }
+    return { title, bodyHtml, fmHtml: rendered.fmHtml, eqPreviews };
   }, [md, rel]);
   useEffect(() => {
     const element = bodyRef.current;
     if (element) void hydrateImages(element, root, rel);
   }, [page.bodyHtml, root, rel]);
+
+  // v0.11.72：块引用 chip 绑定/悬停浮窗/点击跳转（正文渲染后注入，幂等）
+  // v0.11.76：正文参考文献条目索引（[@ref-1] 悬停浮窗用：key → 条目文本）
+  const citeEntries = useMemo(() => {
+    const m = new Map<string, string>();
+    try {
+      const bodyOnly = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+      for (const e of extractReferences(bodyOnly).entries) m.set(e.key.toLowerCase(), e.text);
+    } catch {
+      /* 无参考文献区：空索引 */
+    }
+    return m;
+  }, [md]);
+  const blockRefCard = useBlockRefUi({
+    containerRef: bodyRef,
+    rel,
+    root,
+    noteText: () => md,
+    refreshDep: page.bodyHtml,
+    sameFileRel: rel,
+    onOpenFile,
+    mentionCard: (slug) => {
+      const text = citeEntries.get(slug.toLowerCase());
+      if (text) {
+        return { title: `参考文献 [@${slug}]`, html: `<div class="pc-cite">${esc(text)}</div>` };
+      }
+      const info = mentionMap.get(slug);
+      if (info) {
+        return {
+          title: `常用参考文献 @${slug}`,
+          html: `<div class="pc-cite"><b>${esc(info.title)}</b>${info.rel ? `<div style="opacity:.65;font-size:12px;margin-top:4px">${esc(info.rel)}</div>` : ""}</div>`,
+        };
+      }
+      return null;
+    },
+    // v0.11.78：公式编号引用 chip（(@eq:auto-N)）悬停 → 目标公式浮窗
+    eqRefCard: (eqSrc) => {
+      const m = eqSrc.match(/^[\[(]@eq:([A-Za-z0-9_'-]+)[\])]$/);
+      if (!m) return null;
+      const tex = page.eqPreviews.get(m[1]);
+      if (!tex) return null;
+      return { title: `公式 (${m[1].replace(/^auto-/, "")})`, html: renderMdHtml(`$$\n${tex}\n$$`) };
+    },
+  });
+
+  // v0.11.66：点 @引文 → 本地 literature/<slug>/ 直接打开；未解析查 Zotero 自动拉取后打开
+  const onMentionClick = (event: ReactMouseEvent) => {
+    const m = (event.target as HTMLElement).closest(".md-mention") as HTMLElement | null;
+    if (!m) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const slug = m.dataset.mention ?? (m.textContent ?? "").replace(/^@/, "").split("（")[0].trim();
+    if (!slug) return;
+    const info = mentionMap.get(slug);
+    if (info?.rel) {
+      onOpenFile?.(info.rel);
+      return;
+    }
+    if (pullingRef.current || !lookupCite || !pullCiteItem) return;
+    pullingRef.current = true;
+    void (async () => {
+      try {
+        const hit = await lookupCite(slug);
+        if (!hit) {
+          onInfo?.(`Zotero 中未找到 @${slug} 对应条目`);
+          return;
+        }
+        const pulled = await pullCiteItem(slug, hit);
+        if (pulled) {
+          onInfo?.(`已从 Zotero 拉取：@${slug}`);
+          onOpenFile?.(pulled);
+        }
+      } catch (err) {
+        onError?.(`拉取 @${slug} 失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        pullingRef.current = false;
+      }
+    })();
+  };
   return (
-    <article className="notion-page">
+    <article className="notion-page" onClick={onMentionClick}>
       <div
         className={`notion-page-banner ${cover ? "has-cover" : ""}`}
         style={cover ? { backgroundImage: `url(${cover})` } : undefined}
@@ -1691,6 +2012,7 @@ function NotionPage({
         <div className="notion-page-divider" />
         <div ref={bodyRef} className="notion-page-body md-preview md-notebody" dangerouslySetInnerHTML={{ __html: page.bodyHtml }} />
       </div>
+      <BlockRefCard card={blockRefCard} />
     </article>
   );
 }
@@ -1910,16 +2232,17 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
     view.focus();
   }, []);
-  // 代码 ↔ 渲染模式切换：开启时立即渲染当前文档
-  const togglePreview = useCallback(() => {
-    setPreviewOn((on) => {
-      const next = !on;
-      if (next) {
-        const view = viewRef.current;
-        setPreviewDoc(view ? renderPreviewDoc(view.state.doc.toString(), relRef.current) : { fmHtml: "", bodyHtml: "" });
-      }
-      return next;
-    });
+  // 四态视图统一切换：所有按钮与 ⋯ 菜单都从 CodeMirror 的当前正文刷新目标数据源。
+  // 不再让连续/分页各自持有“可能为空或属于上一篇文档”的旧缓存。
+  const activateView = useCallback((mode: "continuous" | "paged" | "code" | "preview" | "compare") => {
+    const text = viewRef.current?.state.doc.toString() ?? contentRef.current;
+    setNotionOn(mode === "continuous");
+    setReadMode(mode === "paged");
+    setPreviewOn(mode === "preview");
+    setCompareOn(mode === "compare");
+    if (mode === "continuous") setNotionMd(text);
+    if (mode === "paged" || mode === "compare") setReadMd(text);
+    if (mode === "preview") setPreviewDoc(renderPreviewDoc(text, relRef.current));
   }, []);
 
   useEffect(() => {
@@ -2324,6 +2647,45 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
   const viewRef = useRef<EditorView | null>(null);
 
+  // v0.11.72：渲染模式（contenteditable 预览）的块引用 chip 绑定/悬停/跳转
+  const previewBlockRefCard = useBlockRefUi({
+    containerRef: previewBodyRef,
+    rel: active,
+    root: project.root,
+    noteText: () => viewRef.current?.state.doc.toString() ?? "",
+    refreshDep: previewDoc.bodyHtml,
+    sameFileRel: active,
+    onOpenFile,
+  });
+
+  // v0.11.72：跨文件块引用跳转——目标文件渲染出带锚点的 DOM 后滚过去
+  useEffect(() => {
+    const pj = pendingJumpRef.current;
+    if (!pj || pj.rel !== active) return;
+    const t = findBlockAnchorEl(pj.key);
+    if (t) {
+      pendingJumpRef.current = null;
+      t.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [active, readMd, notionMd, previewDoc.bodyHtml, readMode, notionOn, previewOn]);
+
+  // v0.11.72：⌘K「插入块引用…」的插入通道——源码模式光标处插入引用文本
+  useEffect(() => {
+    blockRefInsertCtx.insert = (text: string) => {
+      const view = viewRef.current;
+      if (!view) {
+        onInfo?.("请切换到源码模式后再插入引用（⌘K 面板会记住选中项，切换后重试）");
+        return;
+      }
+      const pos = view.state.selection.main.head;
+      view.dispatch({ changes: { from: pos, insert: text }, selection: { anchor: pos + text.length } });
+      view.focus();
+    };
+    return () => {
+      blockRefInsertCtx.insert = null;
+    };
+  }, [onInfo]);
+
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const activeRef = useRef(active);
@@ -2344,6 +2706,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       if (isImageRel(rel) || isPdfRel(rel)) return; // 图像/PDF 标签不落盘
       flushTimer();
       await projWrite(project.root, rel, text);
+      bumpBlockIndex(); // v0.11.72：落盘后块引用标签索引失效
       setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, dirty: false, missing: false } : t)));
       setSavedAt(new Date());
       onChanged();
@@ -2446,9 +2809,19 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         setPreviewDoc(renderPreviewDoc(text, rel));
       }
       // 论文阅读模式：切文档即刷新；v0.10.28 起所有 md 默认阅读模式（编辑走 源码/渲染 切换）
+      // v0.11.76：文献稿（literature/<slug>/paper.md）默认分页阅读（用户定案），其余 md 连续阅读
+      // v0.11.78：带 PDF 分页锚点（<!-- page N of M -->）的稿子（转换稿，无论放在哪一级
+      // 目录，如项目根部的 ferapontov1991.md）同样默认分页阅读——用户定案「默认要进分页阅读模式」
+      // 两份阅读缓存都与当前文档同步；首次分页→连续不再拿到空串或上一篇正文。
+      setReadMd(text);
       setNotionMd(text);
-      setNotionOn(true);
-      setReadMode(false);
+      if (isPaperRel(rel) || /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/.test(text)) {
+        setReadMode(true);
+        setNotionOn(false);
+      } else {
+        setNotionOn(true);
+        setReadMode(false);
+      }
       setCompareOn(false);
       setPreviewOn(false);
     },
@@ -2487,6 +2860,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     void (async () => {
       try {
         const text = await projRead(project.root, "project.md");
+        // 挂载读盘也可能晚于用户的首次文件打开；此时不得把 project.md 灌进新页签。
+        if (activeRef.current !== "project.md") return;
         setDoc("project.md", text);
       } catch {
         setTabs((ts) => ts.map((t) => (t.rel === "project.md" ? { ...t, missing: true } : t)));
@@ -2536,22 +2911,76 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       flushTimer();
       closeAtPopup(); // 切标签：@ 弹窗随语境失效（v0.10.64）
       if (curTab?.dirty) void saveTab(cur, contentRef.current);
+      // v0.11.80：读盘后的过期结果守卫直接读 activeRef；必须在 setActive 前同步推进，
+      // 否则 projRead 很快返回时 React 尚未重渲染，目标稿会被误判为“过期结果”而丢弃，
+      // 最终出现页签/面包屑已是新文件、正文却仍是上一篇的错位。
+      activeRef.current = rel;
       setActive(rel);
       void loadTab(rel);
     },
     [saveTab, loadTab, flushTimer],
   );
 
+  // v0.11.72：跨文件块引用跳转目标——打开目标文件后待渲染完成滚到对应块锚点
+  const pendingJumpRef = useRef<{ rel: string; key: string } | null>(null);
+
+  // v0.11.70：内部打开文件（面包屑下拉点选等）——缺标签则新建，再激活
+  const openRel = useCallback(
+    (rel: string, anchor?: string) => {
+      if (!tabsRef.current.some((t) => t.rel === rel)) {
+        setTabs((ts) => [...ts, { rel, dirty: false }]);
+      }
+      pendingJumpRef.current = anchor ? { rel, key: anchor } : null;
+      activate(rel);
+    },
+    [activate],
+  );
+
   // 树联动打开
   useEffect(() => {
     if (!openFileReq || openFileReq.n === lastReq.current) return;
     lastReq.current = openFileReq.n;
-    const rel = openFileReq.rel;
-    if (!tabsRef.current.some((t) => t.rel === rel)) {
-      setTabs((ts) => [...ts, { rel, dirty: false }]);
+    openRel(openFileReq.rel, openFileReq.anchor);
+  }, [openFileReq, openRel]);
+
+  // v0.11.70：面包屑下拉——点层级后列出该层下所有目录与文件，可点选打开（目录可逐层下钻）
+  const [crumbMenu, setCrumbMenu] = useState<{
+    /** 点选的起始层级（「返回上一级」止步处） */
+    base: string;
+    /** 当前显示的目录 */
+    rel: string;
+    x: number;
+    y: number;
+    /** 项目整树（projList 返回递归结构，按 rel 取子级） */
+    tree: FsItem[];
+  } | null>(null);
+
+  const crumbChildren = (tree: FsItem[], rel: string): FsItem[] => {
+    if (!rel) return tree;
+    const stack = [...tree];
+    while (stack.length) {
+      const it = stack.pop()!;
+      if (it.rel === rel) return it.children ?? [];
+      if (it.children) stack.push(...it.children);
     }
-    activate(rel);
-  }, [openFileReq, activate]);
+    return [];
+  };
+
+  const openCrumbMenu = (event: ReactMouseEvent<HTMLButtonElement>, rel: string) => {
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    projList(project.root, false)
+      .then((tree) => setCrumbMenu({ base: rel, rel, x: rect.left, y: rect.bottom + 4, tree }))
+      .catch((e) => onError(`读取目录失败：${e instanceof Error ? e.message : String(e)}`));
+  };
+
+  // 点击别处关闭面包屑下拉
+  useEffect(() => {
+    if (!crumbMenu) return;
+    const close = () => setCrumbMenu(null);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [crumbMenu]);
 
   // ⌘W（菜单 "close-tab"）：关闭当前活动标签
   useEffect(() => {
@@ -2741,26 +3170,128 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       </div>
 
       <div className="notion-pathbar">
+        {/* v0.11.70：面包屑可点层级——点按弹出该层目录文件下拉，可点选打开（目录逐层下钻） */}
         <div className="notion-breadcrumb">
           {tablerName(project.icon) && <TablerIcon icon={project.icon} size={12} />}
-          <span>{project.name}</span>
-          <span className="notion-breadcrumb-slash">/</span>
-          <span className="notion-breadcrumb-file">{active}</span>
+          <button className="notion-crumb" title={project.name} onClick={(e) => openCrumbMenu(e, "")}>{project.name}</button>
+          {active.split("/").map((part, i, arr) => {
+            const rel = arr.slice(0, i + 1).join("/");
+            const isLast = i === arr.length - 1;
+            return (
+              <span key={rel} className="notion-crumb-group">
+                <span className="notion-breadcrumb-slash">/</span>
+                <button
+                  className={`notion-crumb ${isLast ? "is-current" : ""}`}
+                  title={rel}
+                  onClick={(e) => openCrumbMenu(e, rel)}
+                >
+                  {part}
+                </button>
+              </span>
+            );
+          })}
           {activeTab?.dirty && <span className="notion-tab-dirty">●</span>}
         </div>
-        <div className="flex items-center gap-1">
-          {!isMediaTab && (
-            <button
-              className="notion-mode-button"
-              title="切换阅读与编辑模式"
-              onClick={() => {
-                if (notionOn) { setNotionOn(false); togglePreview(); setReadMode(false); setCompareOn(false); }
-                else { setNotionOn(true); setPreviewOn(false); setReadMode(false); setCompareOn(false); setNotionMd(viewRef.current?.state.doc.toString() ?? ""); }
-              }}
+        {crumbMenu &&
+          createPortal(
+            <div
+              className="notion-menu fixed z-[70] max-h-72 min-w-[210px] overflow-y-auto py-1"
+              style={{ left: crumbMenu.x, top: crumbMenu.y }}
+              role="menu"
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              {notionOn ? "阅读" : previewOn ? "编辑" : readMode ? "分页" : compareOn ? "对照" : "源码"}
-            </button>
+              {crumbMenu.rel !== crumbMenu.base && (
+                <button
+                  className="notion-menu-item"
+                  onClick={() =>
+                    setCrumbMenu((m) => {
+                      if (!m) return m;
+                      const parent = m.rel.split("/").slice(0, -1).join("/");
+                      const within = !m.base || parent === m.base || parent.startsWith(`${m.base}/`);
+                      return { ...m, rel: within ? parent : m.base };
+                    })
+                  }
+                >
+                  ← 返回上一级
+                </button>
+              )}
+              {(() => {
+                const items = crumbChildren(crumbMenu.tree, crumbMenu.rel);
+                const dirs = items.filter((it) => it.kind === "dir");
+                const files = items.filter((it) => it.kind === "file");
+                if (items.length === 0) return <p className="notion-menu-item opacity-50">（空目录）</p>;
+                return (
+                  <>
+                    {[...dirs, ...files].map((it) => (
+                      <button
+                        key={it.id}
+                        className="notion-menu-item flex items-center gap-2"
+                        role="menuitem"
+                        title={it.rel}
+                        onClick={() => {
+                          if (it.kind === "dir") {
+                            setCrumbMenu((m) => (m ? { ...m, rel: it.rel } : m));
+                          } else {
+                            setCrumbMenu(null);
+                            openRel(it.rel);
+                          }
+                        }}
+                      >
+                        <span className="shrink-0" style={{ color: it.kind === "dir" ? "var(--accent)" : "var(--ink-tertiary)" }}>
+                          {it.kind === "dir" ? (
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden>
+                              <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                              <path d="M3.5 1.5h6l3 3v9a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1z" />
+                              <path d="M9.5 1.5v3h3" />
+                            </svg>
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-left">{it.name}</span>
+                        {it.rel === active && <span className="shrink-0 text-[10px]" style={{ color: "var(--accent)" }}>●</span>}
+                        {it.kind === "dir" && <span className="shrink-0 opacity-40">›</span>}
+                      </button>
+                    ))}
+                  </>
+                );
+              })()}
+            </div>,
+            document.body,
           )}
+        <div className="flex items-center gap-1">
+          {!isMediaTab && (() => {
+            const readingActive = notionOn || readMode || compareOn;
+            const defaultReading = isPaperRel(active) || /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/.test(contentRef.current) ? "paged" : "continuous";
+            return (
+              <div className="notion-view-controls">
+                <button
+                  type="button"
+                  className="notion-context-switch"
+                  title={readingActive ? (readMode ? "切换到连续阅读" : "切换到分页阅读") : (previewOn ? "切换到代码编辑" : "切换到渲染编辑")}
+                  aria-label={readingActive ? (readMode ? "切换到连续阅读" : "切换到分页阅读") : (previewOn ? "切换到代码编辑" : "切换到渲染编辑")}
+                  onClick={() => activateView(readingActive ? (readMode ? "continuous" : "paged") : (previewOn ? "code" : "preview"))}
+                >
+                  {readingActive ? (readMode ? "连续" : "分页") : (previewOn ? "代码" : "渲染")}
+                </button>
+                <div className="notion-mode-capsule" role="group" aria-label="编辑与阅读模式">
+                  <button
+                    type="button"
+                    className={!readingActive ? "is-active" : ""}
+                    aria-pressed={!readingActive}
+                    onClick={() => { if (readingActive) activateView("preview"); }}
+                  >编辑</button>
+                  <button
+                    type="button"
+                    className={readingActive ? "is-active" : ""}
+                    aria-pressed={readingActive}
+                    onClick={() => { if (!readingActive) activateView(defaultReading); }}
+                  >阅读</button>
+                </div>
+              </div>
+            );
+          })()}
           <button
             className="notion-page-menu-button"
             aria-label="页面操作"
@@ -2817,7 +3348,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
         {!isMediaTab && notionOn && (
           <div className="notion-page-scroll">
-            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} />
+            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} onOpenFile={(rel) => onOpenFile?.(rel)} onInfo={onInfo} onError={onError} lookupCite={lookupCite} pullCiteItem={pullCiteItem} />
           </div>
         )}
         {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (
@@ -2998,6 +3529,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                 onClick={handlePreviewCaretMove}
                 onMouseLeave={handlePreviewMouseLeave}
               />
+              <BlockRefCard card={previewBlockRefCard} />
             </div>
           </div>
         )}
@@ -3109,11 +3641,11 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       {pageMenu && (
         <div className="notion-menu notion-page-menu fixed z-[75] w-56 py-1" style={{ left: pageMenu.x, top: pageMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
           <p className="notion-menu-label">查看方式</p>
-          <button className="notion-menu-item" onClick={() => { setNotionOn(true); setPreviewOn(false); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>连续阅读 {notionOn ? "✓" : ""}</button>
-          {showCodeMode && <button className="notion-menu-item" onClick={() => { setNotionOn(false); setPreviewOn(false); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>源码 {!notionOn && !previewOn && !readMode && !compareOn ? "✓" : ""}</button>}
-          <button className="notion-menu-item" onClick={() => { setNotionOn(false); setPreviewOn(true); setReadMode(false); setCompareOn(false); setPageMenu(null); }}>编辑 {previewOn ? "✓" : ""}</button>
-          <button className="notion-menu-item" onClick={() => { setPreviewOn(false); setNotionOn(false); setCompareOn(false); setReadMd(viewRef.current?.state.doc.toString() ?? ""); setReadMode(true); setPageMenu(null); }}>分页阅读 {readMode ? "✓" : ""}</button>
-          {isNoteRel(active) && <button className="notion-menu-item" onClick={() => { setPreviewOn(false); setNotionOn(false); setReadMode(false); setReadMd(viewRef.current?.state.doc.toString() ?? ""); setCompareOn(true); setPageMenu(null); }}>翻牌对照 {compareOn ? "✓" : ""}</button>}
+          <button className="notion-menu-item" onClick={() => { activateView("continuous"); setPageMenu(null); }}>连续阅读 {notionOn ? "✓" : ""}</button>
+          {showCodeMode && <button className="notion-menu-item" onClick={() => { activateView("code"); setPageMenu(null); }}>代码 {!notionOn && !previewOn && !readMode && !compareOn ? "✓" : ""}</button>}
+          <button className="notion-menu-item" onClick={() => { activateView("preview"); setPageMenu(null); }}>渲染编辑 {previewOn ? "✓" : ""}</button>
+          <button className="notion-menu-item" onClick={() => { activateView("paged"); setPageMenu(null); }}>分页阅读 {readMode ? "✓" : ""}</button>
+          {isNoteRel(active) && <button className="notion-menu-item" onClick={() => { activateView("compare"); setPageMenu(null); }}>翻牌对照 {compareOn ? "✓" : ""}</button>}
           <div className="my-1 border-t border-[var(--border)]" />
           <button className="notion-menu-item" onClick={() => { toggleOutline(); setPageMenu(null); }}>页面大纲</button>
           {!isMediaTab && <button className="notion-menu-item" onClick={() => { setPageMenu(null); void runEnvRefine(); }}>AI 环境识别</button>}

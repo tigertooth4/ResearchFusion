@@ -16,6 +16,11 @@ interface Props {
   root: string | null;
   onOpenFile: (rel: string) => void;
   commands: Command[];
+  /**
+   * v0.11.72：选择器模式（块引用插入等）——设置后不再加载文件清单，
+   * 列表改为这些条目（label 模糊过滤），分区标题用 picker.title
+   */
+  picker?: { title: string; items: Command[] } | null;
 }
 
 function flatten(items: FsItem[], prefix: string, out: string[]): string[] {
@@ -38,20 +43,20 @@ function fuzzyMatch(query: string, target: string): boolean {
   return i === q.length;
 }
 
-export default function CmdPalette({ open, onClose, root, onOpenFile, commands }: Props) {
+export default function CmdPalette({ open, onClose, root, onOpenFile, commands, picker }: Props) {
   const [q, setQ] = useState("");
   const [files, setFiles] = useState<string[]>([]);
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 打开时加载项目文件清单并复位
+  // 打开时加载项目文件清单并复位（选择器模式下不加载文件）
   useEffect(() => {
     if (!open) return;
     setQ("");
     setIdx(0);
     setFiles([]);
     inputRef.current?.focus();
-    if (root) {
+    if (root && !picker) {
       let dead = false;
       projList(root).then((tree) => {
         if (!dead) setFiles(flatten(tree, "", []));
@@ -60,7 +65,7 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands }
         dead = true;
       };
     }
-  }, [open, root]);
+  }, [open, root, picker]);
 
   const matchedCmds = useMemo(
     () => (q.trim() ? commands.filter((c) => fuzzyMatch(q.trim(), c.label)) : commands),
@@ -70,7 +75,16 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands }
     () => (q.trim() ? files.filter((f) => fuzzyMatch(q.trim(), f)) : files).slice(0, 50),
     [q, files],
   );
-  const total = matchedCmds.length + matchedFiles.length;
+  const matchedPicker = useMemo(
+    () =>
+      picker
+        ? q.trim()
+          ? picker.items.filter((it) => fuzzyMatch(q.trim(), it.label))
+          : picker.items
+        : [],
+    [q, picker],
+  );
+  const total = picker ? matchedPicker.length : matchedCmds.length + matchedFiles.length;
 
   useEffect(() => {
     setIdx(0);
@@ -79,6 +93,14 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands }
   if (!open) return null;
 
   const pick = (i: number) => {
+    if (picker) {
+      const it = matchedPicker[i];
+      if (it) {
+        onClose();
+        it.run();
+      }
+      return;
+    }
     if (i < matchedCmds.length) {
       onClose();
       matchedCmds[i].run();
@@ -131,7 +153,33 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands }
           onKeyDown={onKey}
         />
         <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          {matchedCmds.length > 0 && (
+          {picker && (
+            <>
+              <p className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
+                {picker.title}
+              </p>
+              {matchedPicker.map((it) => {
+                row += 1;
+                const i = row;
+                return (
+                  <button
+                    key={it.id}
+                    className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px]"
+                    style={{
+                      background: i === idx ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "transparent",
+                      color: "var(--ink)",
+                    }}
+                    onMouseEnter={() => setIdx(i)}
+                    onClick={() => pick(i)}
+                  >
+                    <span>{it.label}</span>
+                    {it.hint && <span className="ml-3 truncate text-[11px]" style={{ color: "var(--ink-secondary)" }}>{it.hint}</span>}
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {!picker && matchedCmds.length > 0 && (
             <p className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
               命令
             </p>

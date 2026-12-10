@@ -1,11 +1,13 @@
 // 论文阅读模式（resomark 风格分页排版）
 // 纯阅读视图：非 contentEditable；分页卡片 + 交叉引用悬浮卡 + 区块/章节/代码折叠 + 大纲导航。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
 import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
 import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
-import { noteCards, refCandidates, type NoteCard } from "../lib/bridge";
+import { noteCards, noteCompareAssets, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
+import { PdfPageBack } from "./FlipCompare";
 
 // —— v0.10.97 标签页浏览位置记忆（会话内）：切标签页后回到上次浏览位置 ——
 // key = 项目根 + 文档相对路径；value = 滚动位置占全文高度的比例。
@@ -214,6 +216,62 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
   const scrollerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
+  // v0.11.80：分页卡片逐页翻面。PDF 延迟到第一次翻面才加载；页面状态按 PDF 页码独立保存。
+  const [flippedPages, setFlippedPages] = useState<Set<number>>(new Set());
+  const [pdfRel, setPdfRel] = useState<string | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pdfError, setPdfError] = useState(false);
+  const [assetError, setAssetError] = useState(false);
+  useEffect(() => {
+    let dead = false;
+    setFlippedPages(new Set());
+    setPdfRel(null);
+    setPdfDoc(null);
+    setPdfError(false);
+    setAssetError(false);
+    void noteCompareAssets(root, rel)
+      .then((assets) => { if (!dead) setPdfRel(assets.pdf); })
+      .catch(() => { if (!dead) setAssetError(true); });
+    return () => { dead = true; };
+  }, [root, rel, md]);
+  const pdfNeeded = flippedPages.size > 0;
+  useEffect(() => {
+    if (!pdfNeeded || !pdfRel) return;
+    let dead = false;
+    let loaded: PDFDocumentProxy | null = null;
+    setPdfError(false);
+    void (async () => {
+      try {
+        const pdfjs = await import("pdfjs-dist");
+        const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+        const dataUrl = await pdfDataUrl(root, pdfRel);
+        const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        loaded = await pdfjs.getDocument({ data: bytes }).promise;
+        if (dead) void loaded.destroy();
+        else setPdfDoc(loaded);
+      } catch {
+        if (!dead) setPdfError(true);
+      }
+    })();
+    return () => {
+      dead = true;
+      setPdfDoc(null);
+      void loaded?.destroy();
+    };
+  }, [root, pdfRel, pdfNeeded]);
+  const togglePageFlip = useCallback((pageNo: number) => {
+    setFlippedPages((prev) => {
+      const next = new Set(prev);
+      if (next.has(pageNo)) next.delete(pageNo);
+      else next.add(pageNo);
+      return next;
+    });
+  }, []);
+
   // v0.10.64：缩放滚动锚点（视口中心比例制）——CSS zoom 重排后 scrollTop 原值对应的
   // 内容点会漂移（用户实测 PDF 缩放画面向上收缩，阅读模式同病）；zoom 落定后按比例还原
   const zoomAnchorRef = useRef<{ ratio: number; off: number } | null>(null);
@@ -398,7 +456,9 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
       if (anchorKey.startsWith("page:")) {
         el = scroller.querySelector<HTMLElement>(`.paper-page[data-page-no="${anchorKey.slice(5)}"]`);
       } else {
-        el = scroller.querySelector<HTMLElement>(`[data-ref-anchor="${anchorKey}"]`);
+        el = scroller.querySelector<HTMLElement>(`[data-ref-anchor="${anchorKey}"]`)
+          // v0.11.72：笔记 @slug#thm:main 引到论文围栏标签块时，锚点打在 data-block-label 上
+          ?? scroller.querySelector<HTMLElement>(`[data-block-label="${anchorKey}"]`);
       }
       if (el) layout.push({ anchorKey, top: offsetTopIn(el, scroller), cards });
     }
@@ -862,26 +922,64 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
             </div>
           )}
 
-          {doc.pages.map((p, i) => (
-            <div
-              key={i}
-              className="paper-page"
-              data-page-no={p.no}
-            >
-              {/* ref 必须挂内层 body 容器：postProcessPaper 的章节折叠按「直接子节点」找标题，
-                  挂外层 .paper-page 会找不到任何 h1-h6，章节折叠结构永远建不出来 */}
+          {doc.pages.map((p, i) => {
+            const isFlipped = flippedPages.has(p.no);
+            return (
               <div
-                className="paper-page-body md-preview"
-                ref={(el) => {
-                  pageRefs.current[i] = el;
-                }}
-                dangerouslySetInnerHTML={{ __html: p.html }}
-              />
-              <div className="paper-page-foot">
-                <span>— {p.no} —</span>
+                key={i}
+                className={`paper-page paper-flip-page${isFlipped ? " is-flipped" : ""}`}
+                data-page-no={p.no}
+              >
+                <button
+                  type="button"
+                  className="paper-flip-toggle"
+                  aria-label={`第 ${p.no} 页，${isFlipped ? "翻回 Markdown 阅读面" : "翻到 PDF 原稿面"}`}
+                  aria-pressed={isFlipped}
+                  title={isFlipped ? "翻回 Markdown" : "查看此页 PDF 原稿"}
+                  onClick={() => togglePageFlip(p.no)}
+                >
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 6.5 10 3l7 3.5-7 3.4z" />
+                    <path d="m3 10 7 3.4 7-3.4M3 13.5l7 3.4 7-3.4" />
+                  </svg>
+                </button>
+                <div className="paper-flip-stage">
+                  <div className="paper-flip-card">
+                    <div className="paper-flip-face paper-flip-front" aria-hidden={isFlipped}>
+                      {/* ref 必须留在正面 body：postProcessPaper、折叠与被引轨道都依赖这些节点。 */}
+                      <div
+                        className="paper-page-body md-preview"
+                        ref={(el) => {
+                          pageRefs.current[i] = el;
+                        }}
+                        dangerouslySetInnerHTML={{ __html: p.html }}
+                      />
+                      <div className="paper-page-foot"><span>— {p.no} —</span></div>
+                    </div>
+                    <div className="paper-flip-face paper-flip-back" aria-hidden={!isFlipped}>
+                      <div className="paper-flip-back-label">PDF 原稿 · 第 {p.no} 页</div>
+                      {pdfDoc && p.no <= pdfDoc.numPages ? (
+                        <PdfPageBack doc={pdfDoc} pageNo={p.no} active={isFlipped} />
+                      ) : (
+                        <div className="flip-back-message">
+                          {assetError
+                            ? "原稿资源读取失败，请检查文献目录。"
+                            : pdfError
+                              ? "PDF 原稿加载失败，可翻回 Markdown 继续阅读。"
+                              : !pdfRel
+                                ? "未找到此稿对应的 PDF 原稿。"
+                                : p.no > (pdfDoc?.numPages ?? Number.MAX_SAFE_INTEGER)
+                                  ? "PDF 中没有这一页。"
+                                  : "正在加载 PDF 原稿…"}
+                        </div>
+                      )}
+                      <div className="paper-page-foot paper-flip-back-foot"><span>— {p.no} · PDF —</span></div>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           <div className="paper-end">· 全文完 ·</div>
 
           {/* —— v0.10.55 被引卡片栏：轨道窄时（is-narrow）改文首横排由样式层折叠 —— */}

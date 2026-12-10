@@ -554,6 +554,43 @@ body {
   font-size: 0.94em;
   white-space: nowrap;
 }
+/* v0.11.72：块引用 chip——[@thm:main] / [@slug#thm:main] 解析后的可点击引用 */
+.md-thmref {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.94em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.md-thmref.is-bound:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.md-thmref.is-external {
+  border-bottom: 1px dotted var(--accent);
+}
+.md-thmref.is-unresolved {
+  opacity: 0.55;
+  background: transparent;
+  border: 1px dashed var(--hairline);
+  color: var(--ink-secondary);
+  cursor: default;
+}
+/* v0.11.72：高亮块标签 **文字** {#hl:key} ——文字本身即高亮引用目标 */
+strong[data-hl-label] {
+  background: color-mix(in srgb, var(--warn, #d97706) 24%, transparent);
+  padding: 0 3px;
+  border-radius: 3px;
+}
+/* v0.11.72：块引用悬停浮窗（复用 PaperReader .paper-card 骨架） */
+.blockref-card {
+  position: fixed;
+  z-index: 90;
+  max-height: 300px;
+  overflow-y: auto;
+}
 /* v0.11.15：Pandoc 围栏块（定理/定义/证明…，AI 结构化/环境识别产物）结构化渲染 */
 /* v0.11.34：标签页当前/非当前强化区分（用户实测难以辨认）。
    当前=卡片实底 + 顶部 2px 强调条 + 半粗体；非当前=透明底 + 次级灰字，悬停加深。 */
@@ -586,12 +623,25 @@ body {
   background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 .md-fence-label {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--accent);
   margin: 2px 0;
   user-select: none;
+}
+/* v0.11.75：围栏标签气泡（#thm:1 / 裸标签 #cor）——颜色随围栏族（currentColor） */
+.md-fence-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0 6px;
+  margin-left: 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  vertical-align: 1px;
 }
 .md-fence-body > :first-child { margin-top: 0.25em; }
 .md-fence-body > :last-child { margin-bottom: 0.15em; }
@@ -915,6 +965,56 @@ body {
   font-family: var(--paper-font, "Source Serif 4", "Noto Serif SC", serif);
 }
 
+/* v0.11.80 分页阅读逐页翻面：未翻面时由 Markdown 正面决定自然高度，
+   翻到 PDF 面后由背面按原稿长宽比撑高，避免 3D 定位塌陷或短页裁切。 */
+.paper-flip-page { perspective: 1800px; }
+.paper-flip-stage { position: relative; width: 100%; }
+.paper-flip-card { position: relative; width: 100%; transform-style: preserve-3d; transition: transform .48s cubic-bezier(.2, .75, .25, 1); }
+.paper-flip-page.is-flipped .paper-flip-card { transform: rotateY(180deg); }
+.paper-flip-face { width: 100%; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.paper-flip-front { position: relative; }
+/* 翻到 PDF 面后交换文档流角色：背面按原稿长宽比自然撑高，正面转为绝对定位。
+   短 Markdown 页因此不会把整页 PDF 裁成一条，翻回后又恢复正面自然高度。 */
+.paper-flip-page.is-flipped .paper-flip-front { position: absolute; inset: 0; }
+.paper-flip-page.is-flipped .paper-flip-back { position: relative; }
+.paper-flip-back {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-height: 180px;
+  flex-direction: column;
+  overflow: hidden;
+  transform: rotateY(180deg);
+  border: 1px solid var(--paper-hairline);
+  background: var(--paper-card);
+}
+.paper-flip-back .flip-pdf-page { min-height: 0; flex: 1; padding: 28px 0 4px; }
+.paper-flip-back .flip-pdf-page canvas { max-height: 100%; object-fit: contain; }
+.paper-flip-back-label { position: absolute; z-index: 2; top: 7px; left: 10px; color: var(--paper-ink-2); font-size: 10px; }
+.paper-flip-back-foot { flex: none; margin: 0 0 8px; padding-top: 6px; }
+.paper-flip-toggle {
+  position: absolute;
+  z-index: 4;
+  top: 13px;
+  right: 15px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 50% !important;
+  background: color-mix(in srgb, var(--paper-card) 88%, transparent);
+  color: var(--paper-ink-2);
+  cursor: pointer;
+  transition: color .16s ease, background-color .16s ease, transform .24s ease;
+}
+.paper-flip-toggle:hover { background: var(--paper-block-bg); color: var(--paper-accent); }
+.paper-flip-toggle[aria-pressed="true"] { color: var(--paper-accent); transform: rotateY(180deg); }
+.paper-flip-toggle:focus-visible { outline: 2px solid var(--paper-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .paper-flip-card, .paper-flip-toggle { transition: none; }
+}
+
 /* 手写笔记翻牌对照：正面识别稿，背面原图/PDF 同页原稿 */
 .flip-compare {
   --flip-radius: 8px;
@@ -1126,7 +1226,18 @@ a.xref { text-decoration: none; }
   user-select: none;
   margin: 0 -4px;
 }
-.pb-block-title { font-weight: 700; font-variant: small-caps; letter-spacing: 0.02em; }
+.pb-block-title { font-weight: 700; font-variant: small-caps; letter-spacing: 0.02em; font-size: 15px; }
+/* v0.11.75：阅读模式块头标签气泡（#thm:1 / 裸标签 #cor） */
+.pb-block-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--paper-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--paper-accent) 12%, transparent);
+  color: var(--paper-accent);
+}
 .pb-block-sub { color: var(--paper-ink-2); font-size: 0.92em; flex: 1; }
 .pb-block-caret {
   flex: none;
@@ -1223,16 +1334,19 @@ a.xref { text-decoration: none; }
   width: 380px;
   max-height: 320px;
   overflow-y: auto;
-  background: var(--paper-card);
-  color: var(--paper-ink);
-  border: 1px solid var(--paper-hairline);
+  /* v0.11.78：--paper-* 变量只在 .paper-reader 作用域定义——连续阅读（NotionPage）/
+     编辑视图里的悬停浮窗（BlockRefCard 复用本骨架）落在作用域外，变量解析失败导致
+     背景透明与下方文字叠印（用户实测）。一律给应用主题级兜底。 */
+  background: var(--paper-card, var(--bg-card, #fffdf8));
+  color: var(--paper-ink, var(--ink, #1c1a17));
+  border: 1px solid var(--paper-hairline, var(--hairline, rgba(60, 50, 30, 0.14)));
   border-radius: 10px;
   box-shadow: 0 8px 32px rgba(30, 20, 5, 0.22);
   padding: 10px 14px;
 }
 .paper-card-title {
   font-size: 11px;
-  color: var(--paper-ink-2);
+  color: var(--paper-ink-2, var(--ink-secondary, #6b665c));
   border-bottom: 1px solid var(--paper-hairline);
   padding-bottom: 5px;
   margin-bottom: 7px;
@@ -1242,7 +1356,26 @@ a.xref { text-decoration: none; }
 .paper-card-body .katex-display { padding-right: 30px; }
 .paper-card-body img { max-width: 100%; }
 .pc-cite { margin: 4px 0; }
-.pc-cite-no { color: var(--paper-accent); font-weight: 600; margin-right: 4px; }
+.pc-cite-no { color: var(--paper-accent, var(--accent, #8a5a2b)); font-weight: 600; margin-right: 4px; }
+/* v0.11.79：连续阅读把编号并入 display 公式容器，避免独立段落的 margin 把编号推到公式下方。
+   flow-root 防止 KaTeX 的上下 margin 穿透容器；编号相对公式整体垂直居中，右侧位置不变。 */
+.notion-page-body .md-eqline {
+  position: relative;
+  display: flow-root;
+  padding-right: 3.2em;
+}
+.notion-page-body .md-eqline > span.md-eqtag {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  float: none;
+  margin: 0;
+  line-height: 1.2;
+  font-size: 0.92em;
+  color: var(--paper-ink-2, var(--ink-secondary, #6b665c));
+}
+/* 无法安全合并的旧结构仍沿用基础 float/-2.2em 回退，不再使用 v0.11.78 的 -0.6em 独立段偏移。 */
 /* v0.11.57：Zotero 命中浮窗的「拉取到项目」按钮 */
 .pc-pull-btn {
   border: 1px solid var(--accent, #4870ac);
@@ -1401,10 +1534,16 @@ a.xref { text-decoration: none; }
   overflow: hidden;
   background: var(--bg-app);
 }
-.notion-main { grid-column: 2; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-app); }
+.notion-main { position: relative; grid-column: 2; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-app); }
 .notion-editor-host { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
 .notion-sidebar { grid-column: 1; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--bg-sidebar); }
 .notion-sidebar-toggle { position: absolute; z-index: 60; top: 8px; left: 12px; width: 28px; height: 28px; }
+/* v0.11.66：左上角按钮簇（收起侧边栏 + 新建页面）。展开时覆盖在侧边栏红绿灯占位区；
+   收起时标签条由 .is-sidebar-collapsed .notion-tabs 左内边距让位，不再重叠。 */
+.notion-topbar-cluster { position: absolute; z-index: 60; top: 5px; left: 12px; display: flex; gap: 4px; }
+.notion-topbar-cluster .notion-sidebar-toggle { position: static; }
+.notion-newpage-button { left: auto; }
+.notion-app.is-sidebar-collapsed .notion-tabs { padding-left: 74px; }
 .notion-sidebar-top { display: flex; height: 44px; flex: 0 0 44px; align-items: center; padding-right: 8px; }
 .notion-traffic-space { width: 108px; flex: 0 0 108px; }
 .notion-workspace-name { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 5px 6px; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); }
@@ -1418,16 +1557,21 @@ a.xref { text-decoration: none; }
 .notion-sidebar-label { padding: 3px 7px 5px; color: var(--ink-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.015em; }
 .notion-sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 3px; }
 .notion-sidebar-heading .notion-sidebar-label { padding-bottom: 3px; }
-.notion-project-row { display: flex; min-height: 29px; align-items: center; margin: 1px 0; color: var(--ink-secondary); }
+/* v0.11.70：项目行与 Recent 行同距——7px 行内边距 + 8px 图标文字间距，图标与文字跨类别对齐 */
+.notion-project-row { display: flex; min-height: 29px; align-items: center; margin: 1px 0; gap: 8px; padding: 0 7px; color: var(--ink-secondary); }
 .notion-project-row:hover, .notion-project-row.is-active { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
-.notion-project-chevron { display: flex; width: 20px; height: 26px; flex: 0 0 20px; align-items: center; justify-content: center; opacity: 0; }
+/* v0.11.68：图标槽——展开按钮与项目图标同槽叠放：平时只显示图标；悬浮时图标换成 >；展开后 > 旋转向下 */
+.notion-project-icon-slot { position: relative; display: flex; width: 18px; height: 18px; flex: 0 0 18px; align-items: center; justify-content: center; }
+.notion-project-chevron { position: absolute; inset: -4px; display: none; align-items: center; justify-content: center; border-radius: 5px; color: var(--ink-secondary); }
+.notion-project-chevron:hover { background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink); }
 .notion-project-chevron svg { transition: transform 140ms ease; }
-.notion-project-chevron.is-expanded { opacity: 1; }
+.notion-project-chevron.is-expanded { display: flex; }
 .notion-project-chevron.is-expanded svg { transform: rotate(90deg); }
-.notion-project-row:hover .notion-project-chevron, .notion-project-row.is-active .notion-project-chevron { opacity: 1; }
+.notion-project-row:hover .notion-project-chevron { display: flex; }
+.notion-project-row:hover .notion-project-glyph, .notion-project-icon-slot:has(> .notion-project-chevron.is-expanded) > .notion-project-glyph { visibility: hidden; }
 .notion-project-select { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 4px 0; font-size: 13px; text-align: left; }
 .notion-project-glyph { display: inline-flex; width: 18px; height: 18px; flex: 0 0 18px; align-items: center; justify-content: center; color: var(--ink-secondary); font-size: 12px; font-weight: 600; }
-.notion-project-row:hover .notion-project-select > .notion-project-glyph { visibility: hidden; }
+/* v0.11.66：⋯ 更多按钮保持悬浮才出现；v0.11.68 起项目图标改为悬浮时与展开按钮 > 互换（见 .notion-project-icon-slot） */
 .notion-project-more { width: 25px; height: 25px; flex: 0 0 25px; opacity: 0; color: var(--ink-secondary); font-size: 17px; line-height: 1; }
 .notion-project-row:hover .notion-project-more, .notion-project-more:focus-visible { opacity: 1; }
 .notion-row-action { display: inline-flex; min-width: 22px; height: 22px; align-items: center; justify-content: center; color: var(--ink-tertiary); font-size: 13px; }
@@ -1445,6 +1589,11 @@ a.xref { text-decoration: none; }
 .notion-project-tools { display: flex; flex-wrap: wrap; gap: 1px; padding: 6px 5px; }
 .notion-tool-button { display: inline-flex; width: 25px; height: 25px; align-items: center; justify-content: center; color: var(--ink-secondary); }
 .notion-tool-button:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
+/* v0.11.68：项目工具悬浮停靠坞——主栏底部居中的磨砂药丸（由 Sidebar 经 portal 渲染进 .notion-tools-dock） */
+.notion-tools-dock { position: absolute; z-index: 46; bottom: 38px; left: 50%; transform: translateX(-50%); pointer-events: none; }
+.notion-tools-dock:empty { display: none; }
+.notion-project-tools.is-dock { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panel, var(--bg)) 78%, transparent); backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); box-shadow: 0 5px 20px rgba(0, 0, 0, 0.14); pointer-events: auto; }
+.notion-project-tools.is-dock .notion-tool-button { width: 28px; height: 28px; border-radius: 50%; }
 .notion-topbar { position: relative; z-index: 2; border-bottom: 1px solid var(--border); background: var(--bg-app); color: var(--ink-secondary); }
 .notion-topbar.pl-\[78px\] { padding-left: 114px; }
 .notion-topbar-title { overflow: hidden; max-width: 55%; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
@@ -1460,12 +1609,55 @@ a.xref { text-decoration: none; }
 .notion-tab-dirty { color: var(--accent); font-size: 8px; }
 .notion-save-state { color: var(--ink-tertiary); font-size: 10px; white-space: nowrap; }
 .notion-pathbar { position: relative; z-index: 8; display: flex; min-height: 37px; flex: 0 0 37px; align-items: center; gap: 8px; padding: 0 14px 0 22px; color: var(--ink-tertiary); font-size: 12px; }
-.notion-breadcrumb { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; overflow: hidden; white-space: nowrap; }
-.notion-breadcrumb-slash { color: var(--ink-tertiary); }
-.notion-breadcrumb-file { overflow: hidden; color: var(--ink-secondary); text-overflow: ellipsis; }
+/* v0.11.69：可点面包屑——层级加粗、名称前留一字宽（padding 6px≈1ch）、悬浮气泡背景 */
+.notion-breadcrumb { display: flex; min-width: 0; flex: 1; align-items: center; gap: 1px; overflow: hidden; white-space: nowrap; }
+.notion-crumb-group { display: inline-flex; min-width: 0; flex: 0 1 auto; align-items: center; }
+.notion-crumb { min-width: 0; max-width: 240px; overflow: hidden; padding: 2px 6px; border-radius: 6px; color: var(--ink-secondary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.notion-crumb:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
+.notion-crumb.is-current { color: var(--ink); }
+.notion-breadcrumb-slash { padding: 2px 0; color: var(--ink-tertiary); font-weight: 600; }
 .notion-mode-button, .notion-page-menu-button { height: 25px; padding: 0 7px; color: var(--ink-tertiary); font-size: 12px; }
 .notion-mode-button:hover, .notion-page-menu-button:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
 .notion-page-menu-button { width: 27px; padding: 0; font-size: 18px; }
+/* v0.11.80：主模式两档胶囊；左侧只放当前模式的分页/连续或代码/渲染切换。 */
+.notion-view-controls { display: inline-flex; align-items: center; gap: 5px; }
+.notion-context-switch {
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px !important;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  transition: background-color .16s ease, color .16s ease, border-color .16s ease;
+}
+.notion-context-switch:hover { border-color: color-mix(in oklab, var(--ink) 18%, var(--border)); background: color-mix(in oklab, var(--ink) 5%, transparent); color: var(--ink); }
+.notion-mode-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 27px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px !important;
+  background: color-mix(in oklab, var(--ink) 4%, transparent);
+}
+.notion-mode-capsule button {
+  min-width: 40px;
+  height: 21px;
+  padding: 0 9px;
+  border-radius: 999px !important;
+  color: var(--ink-tertiary);
+  font-size: 11px;
+  line-height: 21px;
+  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.notion-mode-capsule button:hover { color: var(--ink); }
+.notion-mode-capsule button.is-active { background: var(--bg-app); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.notion-context-switch:focus-visible, .notion-mode-capsule button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .notion-context-switch, .notion-mode-capsule button { transition: none; }
+}
 .notion-menu { border: 1px solid var(--border); border-radius: 0; background: var(--bg-app); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08); }
 .notion-menu-item { display: block; width: 100%; padding: 5px 10px; color: var(--ink); font-size: 12px; line-height: 1.5; text-align: left; white-space: nowrap; }
 .notion-menu-item:hover { background: color-mix(in oklab, var(--accent) 12%, transparent); }
@@ -1548,6 +1740,19 @@ body :where(button, input, select, textarea, .card, .floating-panel, [role="dial
 .sync-section-heading h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .sync-section-heading span { color: var(--ink-tertiary); font-size: 11px; }
 .sync-direction-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+/* v0.11.66：下拉选择同步对象 + 方式单选 */
+.sync-target-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.sync-target-label { flex: 0 0 auto; color: var(--ink-secondary); font-size: 12px; }
+.sync-target-select { min-width: 240px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--border); background: var(--bg-app); color: var(--ink); font-size: 13px; }
+.sync-mode-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.sync-mode-option { display: flex; min-height: 104px; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 1px solid var(--border); background: color-mix(in oklab, var(--ink) 2%, transparent); cursor: pointer; }
+.sync-mode-option input { position: absolute; opacity: 0; pointer-events: none; }
+.sync-mode-option:hover { border-color: var(--accent); }
+.sync-mode-option.is-active { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 8%, transparent); }
+.sync-mode-option:has(input:disabled) { opacity: 0.45; cursor: default; }
+.sync-mode-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+.sync-mode-desc { font-size: 12px; line-height: 1.55; color: var(--ink-secondary); }
+.sync-mode-option em { font-size: 11px; font-style: normal; color: #c0392b; }
 .sync-direction-card { display: flex; min-height: 116px; flex-direction: column; align-items: flex-start; gap: 7px; padding: 12px; border: 1px solid var(--border); background: color-mix(in oklab, var(--ink) 2%, transparent); text-align: left; }
 .sync-direction-card:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 7%, transparent); }
 .sync-direction-card:disabled { opacity: 0.45; }

@@ -1,6 +1,15 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.0**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.1**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.1（2026-12-08）
+
+### @ 引文点击修复、项目选择弹层重做、列表图标加大
+
+- **修复点 @slug 无反应**：Coordinator 同时遵循 `WKScriptMessageHandlerWithReply` 与 `WKScriptMessageHandler` 时 WebKit 把全部消息优先路由到带 replyHandler 的回调，`rfCite` 落入 rfImage 的校验被静默丢弃——现在在该回调内显式分流 rfCite
+- **项目选择弹层**：速记/问 AI/搜索抽屉的「所属项目」由 Menu（iPhone 上呈 action sheet，行标签被压平、Tabler 图标再次乱码）改为按钮 + 自绘 sheet 列表，图标/名称/对勾渲染可靠
+- **列表图标加大**：首页最近/全部项目、同步列表、项目页标题的图标增大至与文字视觉同尺寸
+- 顺带修复（共享核心）：LLM 短标题输出用【】包裹 + 首行截取 + 提示词回声过滤，不再混入指令残句（桌面 v0.11.66 同一修复）
 
 ## 当前版本：v0.6.0（2026-12-08）
 

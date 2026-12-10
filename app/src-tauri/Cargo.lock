@@ -3100,12 +3100,13 @@ dependencies = [
 
 [[package]]
 name = "researchfusion"
-version = "0.11.65"
+version = "0.11.79"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "image",
  "quick-xml 0.37.5",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

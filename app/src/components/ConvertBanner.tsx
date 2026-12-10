@@ -201,8 +201,9 @@ export default function ConvertBanner() {
     ...(audit ? [{ ts: audit.startedAt, node: <AuditCard key="audit" a={audit} /> }] : []),
   ].sort((x, y) => x.ts - y.ts);
 
+  // v0.11.68：z 提到 AI 悬浮球（z-55）之上，错误气泡的 ✕ 关闭按钮不再被遮挡
   return (
-    <div className="pointer-events-none absolute bottom-3 right-3 z-40 flex w-80 flex-col-reverse gap-1.5">
+    <div className="pointer-events-none absolute bottom-3 right-3 z-[60] flex w-80 flex-col-reverse gap-1.5">
       {items.map((it) => it.node)}
       <style>{`@keyframes rh-marquee { from { margin-left: 0 } to { margin-left: 60% } }`}</style>
     </div>

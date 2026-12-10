@@ -35,7 +35,7 @@ function ImagePageBack({ root, rel, active }: { root: string; rel: string; activ
   return <img className="flip-original-image" src={src} alt={`手写原图第 ${rel.match(/page-(\d+)/)?.[1] ?? ""} 页`} />;
 }
 
-function PdfPageBack({ doc, pageNo, active }: { doc: PDFDocumentProxy; pageNo: number; active: boolean }) {
+export function PdfPageBack({ doc, pageNo, active }: { doc: PDFDocumentProxy; pageNo: number; active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState(false);

@@ -33,53 +33,27 @@ enum QuickTool: String, Identifiable {
 struct ProjectPicker: View {
     @EnvironmentObject private var store: LibraryStore
     @Binding var selection: ResearchProject?
+    @State private var showSheet = false
 
     var body: some View {
-        // v0.5.9：系统 Picker(.menu) 会把行标签压平成纯文本，tabler 图标
-        // 字形（私有区码位）丢失变成乱码；改用 Menu 自绘，按钮与标签内
-        // 完整渲染 SwiftUI 视图，图标与名称都正常显示，并带选中对勾。
-        Menu {
-            Button { selection = nil } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 13))
-                        .frame(width: 19, height: 19)
-                    Text("选择项目")
-                    Spacer()
-                    if selection == nil {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                }
-            }
-            if !store.sortedProjects.isEmpty { Divider() }
-            ForEach(store.sortedProjects) { project in
-                Button { selection = project } label: {
-                    HStack(spacing: 7) {
-                        ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 14)
-                        Text(project.name)
-                        Spacer()
-                        if selection?.id == project.id {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                }
-            }
+        // v0.5.9 曾改用 Menu 自绘，但 iPhone 上 Menu 以 action sheet 形式弹出，
+        // 行标签被压平——tabler 图标（私有区码位）丢字体变乱码（v0.6.1 实测复发）。
+        // 改为按钮 + sheet 自绘列表：与首页同一视图层级，图标/名称渲染完全可靠。
+        Button {
+            showSheet = true
         } label: {
             HStack(spacing: 8) {
                 Text("所属项目")
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let project = selection {
-                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 14)
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 16)
                     Text(project.name)
                         .lineLimit(1)
                 } else {
                     Image(systemName: "folder")
-                        .font(.system(size: 13))
-                        .frame(width: 19, height: 19)
+                        .font(.system(size: 14))
+                        .frame(width: 20, height: 20)
                         .foregroundStyle(.secondary)
                     Text("选择项目")
                         .foregroundStyle(.secondary)
@@ -90,8 +64,75 @@ struct ProjectPicker: View {
             }
             .contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
+        .buttonStyle(.plain)
         .disabled(store.projects.isEmpty)
+        .sheet(isPresented: $showSheet) {
+            ProjectPickerSheet(selection: $selection)
+                .environmentObject(store)
+        }
+    }
+}
+
+/// v0.6.1：项目选择弹层（sheet 内 List 渲染，图标字体不再被系统弹窗压平）。
+private struct ProjectPickerSheet: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: ResearchProject?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button {
+                    selection = nil
+                    dismiss()
+                } label: {
+                    pickerRow(icon: nil, name: "不指定项目", checked: selection == nil)
+                }
+                ForEach(store.sortedProjects) { project in
+                    Button {
+                        selection = project
+                        dismiss()
+                    } label: {
+                        pickerRow(
+                            icon: project.icon,
+                            name: project.name,
+                            checked: selection?.id == project.id
+                        )
+                    }
+                }
+            }
+            .navigationTitle("选择项目")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func pickerRow(icon: String?, name: String, checked: Bool) -> some View {
+        HStack(spacing: 10) {
+            if let icon, TablerIcons.character(icon) != nil {
+                ProjectIconView(icon: icon, fallback: String(name.prefix(1)), size: 18)
+            } else {
+                Image(systemName: "folder")
+                    .font(.system(size: 16))
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(.secondary)
+            }
+            Text(name)
+                .lineLimit(1)
+            Spacer()
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .foregroundStyle(.primary)
     }
 }
 

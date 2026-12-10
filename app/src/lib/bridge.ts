@@ -1034,6 +1034,17 @@ export async function pdfRefReconcile(root: string, rel: string): Promise<string
   return invoke<string>("pdf_ref_reconcile", { root, rel });
 }
 
+/** v0.11.73：给无标签的定理类环境围栏注入 {#kind:no} 标签。
+ * v0.11.79：原文编号优先；无编号用该 kind 的顺序号，候选被占才退 auto-N；旧 auto 键可安全迁移。
+ * rel 为空 = 全库扫描；返回累计统计。 */
+export async function blocksLabelBackfill(
+  root: string,
+  rel?: string,
+): Promise<{ labeled: number; auto_labeled: number; already_labeled: number; collision: number; relabeled: number }> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持块标签回填");
+  return invoke("blocks_label_backfill", { root, rel: rel ?? null });
+}
+
 /** 手动重建分页锚点：md + 同目录同名 .json → 插回 <!-- page N of M -->；返回页数 */
 export async function rebuildPageMarks(root: string, rel: string): Promise<number> {
   if (!isTauri) throw new Error("浏览器演示模式不支持分页重建");
@@ -1327,7 +1338,8 @@ export async function imageDataUrl(root: string, rel: string): Promise<string> {
 /** 手写翻牌对照：原图页列表与 PDF 回退源 */
 export async function noteCompareAssets(root: string, rel: string): Promise<NoteCompareAssets> {
   if (isTauri) return invoke<NoteCompareAssets>("note_compare_assets", { root, rel });
-  return { images: [], pdf: null };
+  // 演示模式提供内置单页 PDF，便于完整走通分页稿的翻面交互。
+  return { images: [], pdf: rel.replace(/\.md$/i, ".pdf") };
 }
 
 /** PDF → data URL（应用内 pdf.js 浏览用） */

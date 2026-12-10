@@ -503,14 +503,15 @@ private struct NotionRow: View {
             // 图标槽位统一：Tabler 字形与 SF 符号同字号、同占位框，标题起始位置才对齐。
             Group {
                 if TablerIcons.character(tablerIcon) != nil {
-                    ProjectIconView(icon: tablerIcon, fallback: "", size: 16)
+                    // v0.6.1：图标与 15pt 标题视觉同大（同点号图标偏小，需略大）
+                    ProjectIconView(icon: tablerIcon, fallback: "", size: 19)
                 } else {
                     Image(systemName: symbol)
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 20, height: 20)
+            .frame(width: 23, height: 23)
 
             Text(title)
                 .font(.system(size: 15, weight: .medium))

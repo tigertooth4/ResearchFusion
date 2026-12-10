@@ -44,7 +44,7 @@ struct ProjectDetailView: View {
                                 .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(.secondary)
                         } else {
-                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 15)
+                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 18)
                         }
                         Text(project.name).font(.headline)
                     }
