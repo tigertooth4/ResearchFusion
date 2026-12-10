@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS: Preferences = {
   editorFont: "system",
   noteFont: "follow",
   editorFontSize: 15,
+  codeWidth: 0,
+  codeLineHeight: 0,
   handwritingEngine: "mineru",
   llmAuditEnabled: true,
   apiKeys: {
@@ -86,6 +88,11 @@ export function applyAppearance(s: Preferences) {
   // v0.11.55：手写笔记正文字体（空串 = 跟随编辑器字体；EditorPane 预览经 --note-font 读取）
   el.style.setProperty("--note-font", noteFontCss(s.noteFont));
   el.style.setProperty("--editor-size", `${s.editorFontSize ?? 15}px`);
+  // v0.11.81：代码模式宽度默认跟随渲染编辑；行距默认与渲染正文的 1.7 一致。
+  const codeWidth = Number(s.codeWidth ?? 0);
+  el.style.setProperty("--code-max-width", Number.isFinite(codeWidth) && codeWidth >= 560 ? `${Math.round(codeWidth)}px` : "100%");
+  const codeLineHeight = Number(s.codeLineHeight ?? 0);
+  el.style.setProperty("--code-line-height", String(Number.isFinite(codeLineHeight) && codeLineHeight >= 1.2 ? codeLineHeight : 1.7));
 }
 
 /** 把 #rrggbb 与白色按 weight 混合，返回 #rrggbb */

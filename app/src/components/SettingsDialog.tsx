@@ -244,6 +244,11 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
     setDraft(next);
     onSave(next);
   };
+  const pickCodeLayout = (patch: Pick<Preferences, "codeWidth"> | Pick<Preferences, "codeLineHeight">) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    onSave(next);
+  };
   // v0.11.55：手写笔记正文字体，同样即选即定
   const pickNoteFont = (fontId: string) => {
     const next = { ...draft, noteFont: fontId };
@@ -610,6 +615,37 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                   当前：{NOTE_FONTS.find((f) => f.id === (draft.noteFont ?? "follow"))?.label ?? "跟随编辑器字体"}
                   {noteFontCss(draft.noteFont) ? "" : "（与编辑器字体一致）"}
                 </p>
+                <div className="mt-3 border-t pt-3" style={{ borderColor: "var(--hairline)" }}>
+                  <p className="mb-2 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+                    Markdown 代码模式：Frontmatter 与正文始终同宽；修改后立即生效并保存
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex items-center justify-between gap-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+                      代码显示宽度
+                      <select
+                        className="rounded-md border bg-transparent px-2 py-1 text-[12px] outline-none"
+                        style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
+                        value={draft.codeWidth ?? 0}
+                        onChange={(event) => pickCodeLayout({ codeWidth: Number(event.target.value) })}
+                      >
+                        <option value={0}>跟随渲染编辑</option>
+                        {[640, 720, 840, 960, 1120, 1280].map((width) => <option key={width} value={width}>{width} px</option>)}
+                      </select>
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+                      代码行间距
+                      <select
+                        className="rounded-md border bg-transparent px-2 py-1 text-[12px] outline-none"
+                        style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
+                        value={draft.codeLineHeight ?? 0}
+                        onChange={(event) => pickCodeLayout({ codeLineHeight: Number(event.target.value) })}
+                      >
+                        <option value={0}>跟随渲染正文</option>
+                        {[1.4, 1.6, 1.8, 2].map((height) => <option key={height} value={height}>{height.toFixed(1)}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                </div>
               </div>
             </section>
           )}

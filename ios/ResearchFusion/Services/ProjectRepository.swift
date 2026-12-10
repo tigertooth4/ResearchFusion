@@ -173,22 +173,43 @@ struct ProjectRepository {
             }
     }
 
-    func readIcon(project: ResearchProject) -> String? {
+    struct ProjectMetadata {
+        let icon: String?
+        let favorite: Bool?
+    }
+
+    /// 桌面与 iOS 共用项目根 `.project-icon.json`；favorite 是后来增加的可选字段。
+    func readMetadata(project: ResearchProject) -> ProjectMetadata? {
         guard let root = try? rootURL(for: project) else { return nil }
         let url = root.appendingPathComponent(Self.iconFileName)
         guard let data = try? Data(contentsOf: url),
-              let value = try? JSONDecoder().decode(ProjectIconPayload.self, from: data) else { return nil }
-        return value.icon
+              let value = try? JSONDecoder().decode(ProjectMetadataPayload.self, from: data) else { return nil }
+        return ProjectMetadata(icon: value.icon, favorite: value.favorite)
+    }
+
+    func readIcon(project: ResearchProject) -> String? {
+        readMetadata(project: project)?.icon
     }
 
     func writeIcon(project: ResearchProject, icon: String?) throws {
         let root = try rootURL(for: project)
-        let data = try JSONEncoder().encode(ProjectIconPayload(icon: icon))
+        let current = readMetadata(project: project)
+        let payload = ProjectMetadataPayload(icon: icon, favorite: current?.favorite ?? project.isFavorite)
+        let data = try JSONEncoder().encode(payload)
         try data.write(to: root.appendingPathComponent(Self.iconFileName), options: .atomic)
     }
 
-    private struct ProjectIconPayload: Codable {
+    func writeFavorite(project: ResearchProject, favorite: Bool) throws {
+        let root = try rootURL(for: project)
+        let current = readMetadata(project: project)
+        let payload = ProjectMetadataPayload(icon: current?.icon ?? project.icon, favorite: favorite)
+        let data = try JSONEncoder().encode(payload)
+        try data.write(to: root.appendingPathComponent(Self.iconFileName), options: .atomic)
+    }
+
+    private struct ProjectMetadataPayload: Codable {
         let icon: String?
+        let favorite: Bool?
     }
 
     func scan(project: ResearchProject) throws -> [FileNode] {
@@ -312,6 +333,47 @@ struct ProjectRepository {
         let url = try safeURL(root: root, relativePath: file.relativePath)
         guard Self.textExtensions.contains(url.pathExtension.lowercased()) else { throw LibraryError.unsupportedFile }
         try content.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// 与桌面 note_compare_assets 同口径定位 Markdown 同目录的原 PDF，供逐页翻面使用。
+    func originalPDF(project: ResearchProject, file: FileNode) -> URL? {
+        guard let root = try? rootURL(for: project),
+              let markdownURL = try? safeURL(root: root, relativePath: file.relativePath) else { return nil }
+        let directory = markdownURL.deletingLastPathComponent()
+        let stem = markdownURL.deletingPathExtension().lastPathComponent
+
+        // Frontmatter 的 image: 若明确指向 PDF，优先级最高。
+        if let text = try? readText(project: project, file: file) {
+            for line in text.split(whereSeparator: \.isNewline).prefix(80) {
+                if line.trimmingCharacters(in: .whitespaces) == "---", line.startIndex != text.startIndex { break }
+                guard let colon = line.firstIndex(of: ":"),
+                      line[..<colon].trimmingCharacters(in: .whitespaces) == "image" else { continue }
+                let value = line[line.index(after: colon)...]
+                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                guard value.lowercased().hasSuffix(".pdf") else { break }
+                let direct = directory.appendingPathComponent(value).standardizedFileURL
+                let fromRoot = (try? safeURL(root: root, relativePath: value)) ?? direct
+                for candidate in [direct, fromRoot] where isDescendant(candidate, of: root) {
+                    var isDirectory: ObjCBool = false
+                    if fileManager.fileExists(atPath: candidate.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                        return candidate
+                    }
+                }
+            }
+        }
+
+        let candidates = ["note.pdf", "\(stem).pdf", "note.scan.pdf", "\(stem).scan.pdf"]
+        for name in candidates {
+            let url = directory.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: url.path) { return url }
+        }
+        guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return nil }
+        return names
+            .filter { $0.lowercased().hasSuffix(".pdf") }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { directory.appendingPathComponent($0) }
+            .first
     }
 
     /// v0.6.0：@引文本地解析——literature/<slug>/ 下的 paper.md（没有则第一个 .md）；不存在返回 nil

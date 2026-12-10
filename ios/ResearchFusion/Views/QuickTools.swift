@@ -47,7 +47,7 @@ struct ProjectPicker: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let project = selection {
-                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 16)
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 16, fallbackSystemImage: project.type.symbol)
                     Text(project.name)
                         .lineLimit(1)
                 } else {
@@ -96,6 +96,7 @@ private struct ProjectPickerSheet: View {
                         pickerRow(
                             icon: project.icon,
                             name: project.name,
+                            systemImage: project.type.symbol,
                             checked: selection?.id == project.id
                         )
                     }
@@ -113,16 +114,14 @@ private struct ProjectPickerSheet: View {
         }
     }
 
-    private func pickerRow(icon: String?, name: String, checked: Bool) -> some View {
+    private func pickerRow(icon: String?, name: String, systemImage: String = "folder", checked: Bool) -> some View {
         HStack(spacing: 10) {
-            if let icon, TablerIcons.character(icon) != nil {
-                ProjectIconView(icon: icon, fallback: String(name.prefix(1)), size: 18)
-            } else {
-                Image(systemName: "folder")
-                    .font(.system(size: 16))
-                    .frame(width: 22, height: 22)
-                    .foregroundStyle(.secondary)
-            }
+            ProjectIconView(
+                icon: icon,
+                fallback: String(name.prefix(1)),
+                size: 18,
+                fallbackSystemImage: systemImage
+            )
             Text(name)
                 .lineLimit(1)
             Spacer()
@@ -151,55 +150,97 @@ struct QuickSearchSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView("搜索整个文库", systemImage: "magnifyingglass", description: Text("输入关键词，跨所有项目搜索 Markdown、BibTeX 等文本文件。"))
-                } else if !isSearching && hits.isEmpty {
-                    ContentUnavailableView("没有找到内容", systemImage: "magnifyingglass", description: Text("试试更短的关键词；中文支持子串匹配。"))
-                } else {
-                    List(hits) { result in
+            VStack(spacing: 0) {
+                // 不在 medium sheet 里使用 .searchable：其焦点/导航栏联动会在部分 iOS 版本卡死。
+                // 普通 TextField 保留相同输入体验，并明确控制清除、提交和键盘收起。
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索库内内容…", text: $text)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { searchDebounced(immediate: true) }
+                    if !text.isEmpty {
                         Button {
-                            store.recordOpen(result.project)
-                            onOpen(DocumentRoute(project: result.project, file: FileNode(
-                                relativePath: result.hit.rel,
-                                name: URL(fileURLWithPath: result.hit.rel).lastPathComponent,
-                                isDirectory: false,
-                                children: nil
-                            )))
-                            dismiss()
+                            text = ""
                         } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 5) {
-                                    ProjectIconView(icon: result.project.icon, fallback: String(result.project.name.prefix(1)), size: 12, tint: .accentColor)
-                                    Text(result.project.name)
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空搜索")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                Group {
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView("搜索整个文库", systemImage: "magnifyingglass", description: Text("输入关键词，跨所有项目搜索 Markdown、BibTeX 等文本文件。"))
+                    } else if isSearching && hits.isEmpty {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在搜索全部项目…").foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if !isSearching && hits.isEmpty {
+                        ContentUnavailableView("没有找到内容", systemImage: "magnifyingglass", description: Text("试试更短的关键词；中文支持子串匹配。"))
+                    } else {
+                        List(hits) { result in
+                            Button {
+                                onOpen(DocumentRoute(project: result.project, file: FileNode(
+                                    relativePath: result.hit.rel,
+                                    name: URL(fileURLWithPath: result.hit.rel).lastPathComponent,
+                                    isDirectory: false,
+                                    children: nil
+                                )))
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 5) {
+                                        ProjectIconView(
+                                            icon: result.project.icon,
+                                            fallback: String(result.project.name.prefix(1)),
+                                            size: 12,
+                                            tint: .accentColor,
+                                            fallbackSystemImage: result.project.type.symbol
+                                        )
+                                        Text(result.project.name)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    Text(result.hit.rel).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                    Text(result.hit.snippet.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: ""))
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
                                 }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                                Text(result.hit.rel).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                Text(result.hit.snippet.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: ""))
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
                             }
                         }
+                        .listStyle(.plain)
                     }
-                    .listStyle(.plain)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索库内内容…")
             .onChange(of: text) { _, _ in searchDebounced() }
-            .alert("搜索失败", isPresented: .constant(errorMessage != nil)) {
+            .onDisappear { searchTask?.cancel() }
+            .alert("搜索失败", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
                 Button("知道了", role: .cancel) { errorMessage = nil }
             } message: { Text(errorMessage ?? "") }
         }
     }
 
-    private func searchDebounced() {
+    private func searchDebounced(immediate: Bool = false) {
         searchTask?.cancel()
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { hits = []; isSearching = false; return }
@@ -207,22 +248,22 @@ struct QuickSearchSheet: View {
         let repository = store.repository
         let projects = store.projects
         searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
-            var collected: [ProjectSearchHit] = []
-            for project in projects {
-                do {
+            do {
+                if !immediate { try await Task.sleep(for: .milliseconds(280)) }
+                try Task.checkCancellation()
+                var collected: [ProjectSearchHit] = []
+                for project in projects {
+                    try Task.checkCancellation()
                     let found = try await SearchService.search(project: project, repository: repository, query: query)
                     collected.append(contentsOf: found.map { ProjectSearchHit(project: project, hit: $0) })
-                } catch is CancellationError {
-                    return
-                } catch {
-                    await MainActor.run { self.errorMessage = error.localizedDescription }
                 }
-            }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
+                try Task.checkCancellation()
                 self.hits = collected
+                self.isSearching = false
+            } catch is CancellationError {
+                return
+            } catch {
+                self.errorMessage = error.localizedDescription
                 self.isSearching = false
             }
         }

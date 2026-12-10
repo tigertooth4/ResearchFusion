@@ -181,12 +181,17 @@ struct ProjectIconView: View {
     let size: CGFloat
     /// 调用方决定颜色（项目页彩色底用 .white，列表行用 .secondary）。
     var tint: Color = .secondary
+    /// 图标资源缺失或旧值无法识别时使用项目类型符号，绝不把项目首字母误当指定图标。
+    var fallbackSystemImage: String? = nil
 
     var body: some View {
         Group {
             if let glyph = TablerIcons.character(icon) {
                 Text(glyph)
                     .font(.custom("tabler-icons", size: size))
+            } else if let fallbackSystemImage {
+                Image(systemName: fallbackSystemImage)
+                    .font(.system(size: size * 0.88, weight: .regular))
             } else {
                 Text(fallback)
                     .font(.system(size: size * 0.82, weight: .semibold))

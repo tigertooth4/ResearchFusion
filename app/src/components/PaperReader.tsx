@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
-import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
+import { citeKeyOfRel } from "../lib/citeKey";
+import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
 import { noteCards, noteCompareAssets, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
@@ -76,6 +77,8 @@ interface Props {
   fontSize?: number;
   /** v0.10.43：应用是否深色外观——阅读模式跟随主题（深色→夜间纸面），手动点 纸/护/夜 后不再跟随 */
   appDark?: boolean;
+  /** Notion 属性区编辑后写回当前 Markdown（仍由 EditorPane 的保存链落盘）。 */
+  onChange?: (markdown: string) => void;
   /** v0.10.55：被引卡片点击 → 打开手写笔记（EditorPane 注入 onOpenFile） */
   onOpenNote?: (rel: string) => void;
   /** v0.11.57：悬停未解析 @slug → 按引用名查 Zotero（本地优先、回退 Web API），命中给「拉取到项目」按钮 */
@@ -170,10 +173,8 @@ function foldKeyOf(el: Element): string {
   return "";
 }
 
-export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteFm, fontSize, appDark, onOpenNote, lookupCite, pullCiteItem }: Props) {
+export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteFm, fontSize, appDark, onChange, onOpenNote, lookupCite, pullCiteItem }: Props) {
   const doc: PaperDoc = useMemo(() => renderPaper(md), [md]);
-  // front matter 卡首行注入文献引用编号（literature/<slug>/ → @slug）
-  const fmHtml = useMemo(() => fmWithCite(doc.fmHtml, citeKeyOfRel(rel)), [doc, rel]);
   const [symbols, setSymbols] = useState<PaperSymbols>(doc.symbols);
   // v0.10.68：@slug 悬停详情查找表（项目文献候选；root 变化时刷新）
   const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(mentionCacheMap ?? new Map());
@@ -898,7 +899,9 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
         {/* zoom 作用在滚动容器上：内容整体等比重排（WebKit/Chromium 原生支持），
             滚动条行程随缩放自动正确；悬浮卡在本容器外不受缩放影响 */}
         <div className="paper-scroll" ref={scrollerRef} style={{ zoom: pageZoom }}>
-          {fmHtml && <div className="paper-fm" dangerouslySetInnerHTML={{ __html: fmHtml }} />}
+          <div className="paper-fm">
+            <FrontMatterEditor markdown={md} citeKey={citeKeyOfRel(rel)} onChange={(next) => onChange?.(next)} />
+          </div>
 
           {/* —— v0.10.55 被引卡片：文件级引用（无坐标）在文首横排 —— */}
           {(noteCardList.some((c) => !c.anchor) || (railNarrow && noteCardList.length > 0)) && (

@@ -15,7 +15,10 @@ import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, co
 import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
-import { citeKeyOfRel, fmWithCite } from "../lib/citeKey";
+import { citeKeyOfRel } from "../lib/citeKey";
+import { splitFrontMatter } from "../lib/frontMatter";
+import FrontMatterEditor from "./FrontMatterEditor";
+import FileTypeIcon from "./FileTypeIcon";
 import { bindBlockRefChips, bumpBlockIndex, findBlockAnchorEl, hlLabelPass, blockRefChipPass, blockRefInsertCtx } from "../lib/blockRefs";
 import { emitOcrDone } from "../lib/proofreadBus";
 import {
@@ -155,52 +158,6 @@ function citeLabel(it: ZoteroItem): string {
   return `${authorLabel(it.creators)}${it.year ? ` ${it.year}` : ""}${lead ? ` ${lead}` : ""}`;
 }
 
-/** YAML front matter 简单解析：每行 `key: value`，值去引号；tags 支持 `[a, b]` 或 `[]`。
- *  citeKey：文献引用编号（literature/<slug> → @slug），作为首行注入属性面板 */
-function renderFrontMatter(src: string, citeKey: string | null): string {
-  const rows: { key: string; value: string }[] = [];
-  let tags: string[] | null = null;
-  let refs: string[] | null = null;
-  for (const line of src.split(/\r?\n/)) {
-    const m = line.match(/^([A-Za-z_一-龥][\w一-龥-]*)\s*:\s*(.*)$/);
-    if (!m) continue;
-    const key = m[1];
-    let value = m[2].trim();
-    if (key === "tags") {
-      const t = value.match(/^\[(.*)\]$/);
-      tags = t ? t[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
-      continue;
-    }
-    if (key === "refs") {
-      // v0.10.54：手写笔记的出站引用（机器维护），同 tags 渲染为 chip
-      const t = value.match(/^\[(.*)\]$/);
-      refs = t ? t[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
-      continue;
-    }
-    value = value.replace(/^["'](.*)["']$/, "$1");
-    if (!value) continue;
-    rows.push({ key, value });
-  }
-  if (rows.length === 0 && (tags === null || tags.length === 0) && (refs === null || refs.length === 0)) return fmWithCite("", citeKey);
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const refChips =
-    refs !== null && refs.length > 0
-      ? `<div class="md-fm-row"><span class="md-fm-key">refs</span><span class="md-fm-tags">${refs.map((r) => `<span class="md-fm-chip">${esc(r)}</span>`).join("")}</span></div>`
-      : "";
-  const chips =
-    tags !== null
-      ? `<div class="md-fm-row"><span class="md-fm-key">tags</span><span class="md-fm-tags">${
-          tags.length ? tags.map((t) => `<span class="md-fm-chip">${esc(t)}</span>`).join("") : '<span class="md-fm-empty">无标签</span>'
-        }</span></div>`
-      : "";
-  return fmWithCite(
-    `<div class="md-fm">${rows
-      .map((r) => `<div class="md-fm-row"><span class="md-fm-key">${esc(r.key)}</span><span class="md-fm-value">${esc(r.value)}</span></div>`)
-      .join("")}${chips}${refChips}</div>`,
-    citeKey,
-  );
-}
-
 /**
  * v0.11.72：块引用 chip 的绑定 + 悬停浮窗 + 点击跳转。
  * 预览渲染（contenteditable）与 NotionPage 共用：
@@ -317,11 +274,9 @@ function BlockRefCard({ card }: { card: { x: number; y: number; title: string; h
   );
 }
 
-/** 渲染模式文档：front matter 属性面板 HTML + 可编辑正文 HTML（页锚点转零宽 span、@引用气泡） */
-function renderPreviewDoc(text: string, rel: string): { fmHtml: string; bodyHtml: string } {
-  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  const fmHtml = fm ? renderFrontMatter(fm[1], citeKeyOfRel(rel)) : fmWithCite("", citeKeyOfRel(rel));
-  const body = fm ? text.slice(fm[0].length) : text;
+/** 渲染模式正文：Frontmatter 由共享 React 属性区编辑，正文仍走可逆 HTML 管线。 */
+function renderPreviewDoc(text: string): { bodyHtml: string } {
+  const body = splitFrontMatter(text).body;
   let html = renderMdHtml(body, { promoteEnv: false });
   html = bodyToEditableHtml(html); // 页锚点注释 → 零宽 span（contenteditable 会丢注释）
   // v0.10.73：公式标签可视化（可逆——编辑回写时由 editableHtmlToBody 按 data-eq-src 还原）：
@@ -353,7 +308,7 @@ function renderPreviewDoc(text: string, rel: string): { fmHtml: string; bodyHtml
     (_all, pre: string, slug: string, label: string) =>
       `${pre}<span class="md-mention">@${slug}${label ?? ""}</span>`,
   );
-  return { fmHtml, bodyHtml: html };
+  return { bodyHtml: html };
 }
 
 /** @ 补全的运行时上下文：组件渲染时注入，模块函数调用时读取（避开闭包陈旧值） */
@@ -761,6 +716,8 @@ interface Props {
   editorFont?: string;
   /** 编辑器字号（px） */
   editorFontSize?: number;
+  /** 代码模式内容宽度；0/缺省 = 跟随当前渲染主题的正文限宽。 */
+  codeWidth?: number;
   /** 是否显示「源码」模式切换（缺省 false） */
   showCodeMode?: boolean;
   /** 目录树联动打开文件的请求（n 递增，重复点同一文件也触发切换；anchor 为 v0.11.72 块引用跳转目标） */
@@ -806,6 +763,12 @@ const cmTheme = EditorView.theme({
   ".cm-content": {
     caretColor: "var(--accent)",
     padding: "16px 0",
+  },
+  ".cm-scroller": {
+    lineHeight: "var(--code-line-height, 1.7)",
+  },
+  ".cm-frontmatter-source": {
+    display: "none",
   },
   ".cm-cursor": { borderLeftColor: "var(--accent)" },
   "&.cm-focused": { outline: "none" },
@@ -1740,6 +1703,34 @@ const mentionPlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
+// 代码模式中，合法 YAML 由上方 Notion 属性区负责显示与编辑；这里只把对应源码行视觉隐藏。
+// 使用 line decoration 而非裁掉文档：所有 CodeMirror 偏移、撤销历史、正文光标与保存内容都不变。
+const frontMatterSourcePlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildFrontMatterSourceDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged) this.decorations = buildFrontMatterSourceDecorations(update.view);
+    }
+  },
+  { decorations: (value) => value.decorations },
+);
+
+function buildFrontMatterSourceDecorations(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  const fm = splitFrontMatter(view.state.doc.toString());
+  if (!fm.present || fm.error) return builder.finish();
+  let pos = 0;
+  while (pos < fm.block.length) {
+    const line = view.state.doc.lineAt(pos);
+    builder.add(line.from, line.from, Decoration.line({ class: "cm-frontmatter-source" }));
+    pos = line.to + 1;
+  }
+  return builder.finish();
+}
+
 // 自定义高亮：标题用强调色，代码/引用/链接按墨色层级
 const highlight = HighlightStyle.define([
   { tag: tags.heading1, fontWeight: "700", fontSize: "1.25em", color: "var(--ink)" },
@@ -1750,6 +1741,10 @@ const highlight = HighlightStyle.define([
   { tag: [tags.emphasis], fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
   { tag: tags.monospace, color: "var(--accent)" },
+  { tag: [tags.keyword, tags.processingInstruction], color: "var(--accent)", fontWeight: "600" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--syntax-string)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--syntax-number)" },
+  { tag: [tags.propertyName, tags.labelName], color: "var(--syntax-property)" },
   { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
   { tag: tags.url, color: "var(--ink-secondary)" },
   { tag: tags.quote, color: "var(--ink-secondary)", fontStyle: "italic" },
@@ -1808,8 +1803,10 @@ function NotionPage({
   onError,
   lookupCite,
   pullCiteItem,
+  onChange,
 }: {
   md: string;
+  onChange: (markdown: string) => void;
   rel: string;
   root: string;
   project: ProjectMeta;
@@ -1852,7 +1849,6 @@ function NotionPage({
       .replace(/(^|\n):{3,}[ \t]*\{[ \t]*\.title[ \t]*\}[ \t]*\n[\s\S]*?(?:\n:{3,}[ \t]*(?=\n|$))/, "$1")
       .replace(/^#\s+.+?\r?\n/m, "")
       .trimStart();
-    const rendered = renderPreviewDoc(md, rel);
     // v0.11.76：公式编号自动标签 + 引用 chip（与分页阅读/编辑预览同一管线）——
     // 孤儿 (N) 行吸收、正文 (N)→(@eq:auto-N)，再转成 (N) 可点 chip 式文字
     const eqTagged = autoEquationRefs(content);
@@ -1900,7 +1896,7 @@ function NotionPage({
         if (tex && !eqPreviews.has(m[3])) eqPreviews.set(m[3], tex);
       }
     }
-    return { title, bodyHtml, fmHtml: rendered.fmHtml, eqPreviews };
+    return { title, bodyHtml, eqPreviews };
   }, [md, rel]);
   useEffect(() => {
     const element = bodyRef.current;
@@ -2008,8 +2004,9 @@ function NotionPage({
           {tablerName(project.icon) ? <TablerIcon icon={project.icon} size={26} /> : (project.icon ?? rel.split("/").pop()?.slice(0, 1).toUpperCase() ?? "R")}
         </button>
         <h1 className="notion-page-title">{page.title}</h1>
-        {page.fmHtml && <div className="notion-properties" dangerouslySetInnerHTML={{ __html: page.fmHtml }} />}
-        <div className="notion-page-divider" />
+        <div className="notion-properties">
+          <FrontMatterEditor markdown={md} citeKey={citeKeyOfRel(rel)} onChange={onChange} />
+        </div>
         <div ref={bodyRef} className="notion-page-body md-preview md-notebody" dangerouslySetInnerHTML={{ __html: page.bodyHtml }} />
       </div>
       <BlockRefCard card={blockRefCard} />
@@ -2018,7 +2015,7 @@ function NotionPage({
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2056,7 +2053,9 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const findQueryRef = useRef("");
   const findOpenRef = useRef(false);
   const findInputRef = useRef<HTMLInputElement>(null);
-  const [previewDoc, setPreviewDoc] = useState<{ fmHtml: string; bodyHtml: string }>({ fmHtml: "", bodyHtml: "" });
+  const [previewDoc, setPreviewDoc] = useState<{ bodyHtml: string }>({ bodyHtml: "" });
+  // 四种视图共享的文首属性数据源；正文输入且 YAML 未变时不触发 React 重渲染。
+  const [fmDoc, setFmDoc] = useState("");
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   previewOnRef.current = previewOn;
   // 论文阅读模式（resomark 风格分页排版）：纯阅读视图，数据源仍是 CodeMirror 文档
@@ -2232,17 +2231,41 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
     view.focus();
   }, []);
+  /** Notion 属性区唯一回写口：只替换文首 YAML，保留正文、光标映射和原自动保存链。 */
+  const applyFrontMatterChange = useCallback((next: string) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    const oldFm = splitFrontMatter(current);
+    const newFm = splitFrontMatter(next);
+    if (oldFm.block === newFm.block) return;
+    view.dispatch({ changes: { from: 0, to: oldFm.block.length, insert: newFm.block } });
+    const updated = view.state.doc.toString();
+    setFmDoc(updated);
+    setNotionMd(updated);
+    setReadMd(updated);
+    setPreviewDoc(renderPreviewDoc(updated));
+  }, []);
+
   // 四态视图统一切换：所有按钮与 ⋯ 菜单都从 CodeMirror 的当前正文刷新目标数据源。
   // 不再让连续/分页各自持有“可能为空或属于上一篇文档”的旧缓存。
   const activateView = useCallback((mode: "continuous" | "paged" | "code" | "preview" | "compare") => {
     const text = viewRef.current?.state.doc.toString() ?? contentRef.current;
+    setFmDoc(text);
+    if (mode === "code") {
+      const view = viewRef.current;
+      const fm = splitFrontMatter(text);
+      if (view && fm.present && !fm.error && view.state.selection.main.head < fm.block.length) {
+        view.dispatch({ selection: { anchor: fm.block.length } });
+      }
+    }
     setNotionOn(mode === "continuous");
     setReadMode(mode === "paged");
     setPreviewOn(mode === "preview");
     setCompareOn(mode === "compare");
     if (mode === "continuous") setNotionMd(text);
     if (mode === "paged" || mode === "compare") setReadMd(text);
-    if (mode === "preview") setPreviewDoc(renderPreviewDoc(text, relRef.current));
+    if (mode === "preview") setPreviewDoc(renderPreviewDoc(text));
   }, []);
 
   useEffect(() => {
@@ -2756,6 +2779,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         }),
         syntaxHighlighting(highlight),
         mentionPlugin,
+        frontMatterSourcePlugin,
         cmTheme,
         EditorView.updateListener.of((u) => {
           // 页锚点指示随光标/内容更新
@@ -2768,12 +2792,14 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           }
           if (!u.docChanged) return;
           contentRef.current = u.state.doc.toString();
+          const docText = u.state.doc.toString();
+          setFmDoc((previous) => splitFrontMatter(previous).block === splitFrontMatter(docText).block ? previous : docText);
           // 渲染模式：输入停顿 400ms 后刷新预览（焦点在渲染面时不刷——避免打断其光标）
           if (previewOnRef.current && !previewFocusedRef.current) {
             if (previewTimer.current) clearTimeout(previewTimer.current);
             const docText = u.state.doc.toString();
             previewTimer.current = setTimeout(() => {
-              setPreviewDoc(renderPreviewDoc(docText, relRef.current));
+              setPreviewDoc(renderPreviewDoc(docText));
             }, 400);
           }
           // 阅读模式：输入停顿 800ms 后刷新排版（重渲染是整篇的，频率放低）
@@ -2801,12 +2827,13 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     (rel: string, text: string) => {
       const view = viewRef.current;
       contentRef.current = text;
+      setFmDoc(text);
       relRef.current = rel;
       atCtx.rel = rel;
       view?.setState(buildState(text));
       // 渲染模式开着时，切文档立即重渲染预览
       if (previewOnRef.current) {
-        setPreviewDoc(renderPreviewDoc(text, rel));
+        setPreviewDoc(renderPreviewDoc(text));
       }
       // 论文阅读模式：切文档即刷新；v0.10.28 起所有 md 默认阅读模式（编辑走 源码/渲染 切换）
       // v0.11.76：文献稿（literature/<slug>/paper.md）默认分页阅读（用户定案），其余 md 连续阅读
@@ -3096,6 +3123,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const isMediaTab =
     !!activeTab && (isImageRel(activeTab.rel) || isPdfRel(activeTab.rel));
   const hostHidden = notionOn || previewOn || fusionActive || isMediaTab || readMode || compareOn;
+  const numericCodeWidth = Number(codeWidth ?? 0);
+  const codeFollowsPreview = !Number.isFinite(numericCodeWidth) || numericCodeWidth < 560;
 
   useEffect(() => {
     if (!pageMenu) return;
@@ -3243,10 +3272,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                               <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
                             </svg>
                           ) : (
-                            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                              <path d="M3.5 1.5h6l3 3v9a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1z" />
-                              <path d="M9.5 1.5v3h3" />
-                            </svg>
+                            <FileTypeIcon fileName={it.name} />
                           )}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-left">{it.name}</span>
@@ -3315,10 +3341,14 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
-          ref={hostRef}
-          className="h-full overflow-hidden"
+          className={`code-mode-layout${codeFollowsPreview ? " md-preview code-mode-theme-width" : ""}`}
           style={hostHidden ? { display: "none" } : undefined}
-        />
+        >
+          <div className="code-fm-panel">
+            <FrontMatterEditor markdown={fmDoc} citeKey={citeKeyOfRel(active)} onChange={applyFrontMatterChange} />
+          </div>
+          <div ref={hostRef} className="code-editor-host" />
+        </div>
         {activeTab && isImageRel(activeTab.rel) && (
           <div className="absolute inset-0" style={{ background: "var(--bg, transparent)" }}>
             <ImageViewer
@@ -3348,12 +3378,12 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
         {!isMediaTab && notionOn && (
           <div className="notion-page-scroll">
-            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} onOpenFile={(rel) => onOpenFile?.(rel)} onInfo={onInfo} onError={onError} lookupCite={lookupCite} pullCiteItem={pullCiteItem} />
+            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} onOpenFile={(rel) => onOpenFile?.(rel)} onInfo={onInfo} onError={onError} lookupCite={lookupCite} pullCiteItem={pullCiteItem} onChange={applyFrontMatterChange} />
           </div>
         )}
         {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (
           <div ref={compareWrapRef} className="h-full">
-            <FlipCompare md={readMd} root={project.root} rel={active} appDark={appDark} />
+            <FlipCompare md={readMd} root={project.root} rel={active} appDark={appDark} onChange={applyFrontMatterChange} />
           </div>
         )}
         {!isMediaTab && readMode && (
@@ -3366,6 +3396,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             rel={active}
             fontSize={editorFontSize}
             appDark={appDark}
+            onChange={applyFrontMatterChange}
             onOpenNote={(noteRel) => onOpenFile?.(noteRel)}
             lookupCite={lookupCite}
             pullCiteItem={pullCiteItem}
@@ -3422,6 +3453,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
               onOpenNote={(rel) => onOpenFile?.(rel)}
               root={project.root}
               baseRel={active}
+              onChange={applyFrontMatterChange}
             />
           </div>
         )}
@@ -3510,9 +3542,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                 fontSize: "var(--editor-size, 13px)",
               }}
             >
-              {previewDoc.fmHtml && (
-                <div dangerouslySetInnerHTML={{ __html: previewDoc.fmHtml }} />
-              )}
+              <FrontMatterEditor className="md-preview preview-fm-theme-width" markdown={fmDoc} citeKey={citeKeyOfRel(active)} onChange={applyFrontMatterChange} />
               <div
                 ref={previewBodyRef}
                 className="md-preview md-live md-notebody outline-none"

@@ -38,6 +38,11 @@ char *rf_note_rename_dated_json(const char *root, const char *md_rel, const char
 /// @引文查 Zotero Web API；返回 {"item": ZoteroItem|null}。
 char *rf_zotero_lookup_json(const char *config_json, const char *slug);
 
+/// 文本落盘；notes/ 下的 Markdown 同步维护 front matter refs，返回 {"content": 实际落盘文本}。
+char *rf_text_save_json(const char *root, const char *rel, const char *content);
+/// 补全定理块标签并迁移旧 exa 键；rel 为空串时处理全项目，否则只处理单个 Markdown。
+char *rf_blocks_label_backfill_json(const char *root, const char *rel);
+
 /// 项目封面：data_url 为 PNG/JPEG data URL；统一裁切并写入项目根 .cover.jpg（旧版 cover.jpg 自动迁移）。
 char *rf_cover_save_base64_json(const char *root, const char *data_url);
 char *rf_cover_clear_json(const char *root);

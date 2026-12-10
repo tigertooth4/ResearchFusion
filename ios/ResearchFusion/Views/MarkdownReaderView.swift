@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import PDFKit
 import UniformTypeIdentifiers
 
 /// 应用启动时预热 WebKit 内容进程，避免首次打开 Markdown 时等待进程冷启动。
@@ -25,11 +26,22 @@ struct MarkdownReaderView: UIViewRepresentable {
     let baseRel: String
     let dark: Bool
     let fontScale: Double
-    /// v0.6.0：点 @引文（正文里的 @slug）→ 交给宿主打开对应文献
+    let paged: Bool
+    let originalPDFURL: URL?
+    /// 点 @引文（正文里的 @slug）→ 交给宿主打开对应文献。
     var onCite: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(source: source, projectRoot: projectRoot, baseRel: baseRel, dark: dark, fontScale: fontScale, onCite: onCite)
+        Coordinator(
+            source: source,
+            projectRoot: projectRoot,
+            baseRel: baseRel,
+            dark: dark,
+            fontScale: fontScale,
+            paged: paged,
+            originalPDFURL: originalPDFURL,
+            onCite: onCite
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -43,6 +55,11 @@ struct MarkdownReaderView: UIViewRepresentable {
             context.coordinator,
             contentWorld: .page,
             name: "rfCite"
+        )
+        configuration.userContentController.addScriptMessageHandler(
+            context.coordinator,
+            contentWorld: .page,
+            name: "rfPDF"
         )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -64,7 +81,9 @@ struct MarkdownReaderView: UIViewRepresentable {
             projectRoot: projectRoot,
             baseRel: baseRel,
             dark: dark,
-            fontScale: fontScale
+            fontScale: fontScale,
+            paged: paged,
+            originalPDFURL: originalPDFURL
         )
     }
 
@@ -77,6 +96,10 @@ struct MarkdownReaderView: UIViewRepresentable {
             forName: "rfCite",
             contentWorld: .page
         )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: "rfPDF",
+            contentWorld: .page
+        )
         webView.navigationDelegate = nil
     }
 
@@ -86,26 +109,47 @@ struct MarkdownReaderView: UIViewRepresentable {
             let baseRel: String
             let dark: Bool
             let fontScale: Double
+            let paged: Bool
         }
 
         weak var webView: WKWebView?
         private var payload: Payload
         private(set) var projectRoot: URL
+        private var originalPDFURL: URL?
         private var isLoaded = false
         private var isRendering = false
         private var needsRender = true
         /// v0.6.0：@引文点击回调（宿主层处理本地打开 / Zotero 拉取）
         var onCite: ((String) -> Void)?
 
-        init(source: String, projectRoot: URL, baseRel: String, dark: Bool, fontScale: Double, onCite: ((String) -> Void)? = nil) {
-            self.payload = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale)
+        init(
+            source: String,
+            projectRoot: URL,
+            baseRel: String,
+            dark: Bool,
+            fontScale: Double,
+            paged: Bool,
+            originalPDFURL: URL?,
+            onCite: ((String) -> Void)? = nil
+        ) {
+            self.payload = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale, paged: paged)
             self.projectRoot = projectRoot.standardizedFileURL
+            self.originalPDFURL = originalPDFURL?.standardizedFileURL
             self.onCite = onCite
         }
 
-        func update(source: String, projectRoot: URL, baseRel: String, dark: Bool, fontScale: Double) {
-            let next = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale)
+        func update(
+            source: String,
+            projectRoot: URL,
+            baseRel: String,
+            dark: Bool,
+            fontScale: Double,
+            paged: Bool,
+            originalPDFURL: URL?
+        ) {
+            let next = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale, paged: paged)
             self.projectRoot = projectRoot.standardizedFileURL
+            self.originalPDFURL = originalPDFURL?.standardizedFileURL
             guard next != payload else { return }
             payload = next
             needsRender = true
@@ -132,6 +176,7 @@ struct MarkdownReaderView: UIViewRepresentable {
                     "baseRel": payload.baseRel,
                     "dark": payload.dark,
                     "fontScale": payload.fontScale,
+                    "paged": payload.paged,
                 ]
                 let argument = JSONSerialization.isValidJSONObject(object)
                     ? (try? JSONSerialization.data(withJSONObject: object))
@@ -169,6 +214,33 @@ struct MarkdownReaderView: UIViewRepresentable {
                 replyHandler(nil, nil)
                 return
             }
+            if message.name == "rfPDF" {
+                guard let body = message.body as? [String: Any],
+                      let requestedRoot = body["root"] as? String,
+                      let relative = body["rel"] as? String,
+                      let pageNumber = (body["page"] as? NSNumber)?.intValue,
+                      requestedRoot == projectRoot.path,
+                      relative == payload.baseRel,
+                      pageNumber > 0,
+                      let pdfURL = originalPDFURL else {
+                    replyHandler("PDF 请求参数不完整，或这篇笔记没有可对应的原 PDF。", nil)
+                    return
+                }
+                let rootPath = projectRoot.path
+                let pdfPath = pdfURL.standardizedFileURL.path
+                guard pdfPath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else {
+                    replyHandler("PDF 路径越出项目目录，已拒绝。", nil)
+                    return
+                }
+                // PDFKit 解码和位图绘制可能较慢，不能占用 WebKit 回调所在的主线程。
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = Self.renderPDFPageDataURL(url: pdfURL, pageNumber: pageNumber)
+                    DispatchQueue.main.async {
+                        replyHandler(result, nil)
+                    }
+                }
+                return
+            }
             guard message.name == "rfImage",
                   let body = message.body as? [String: Any],
                   let requestedRoot = body["root"] as? String,
@@ -199,6 +271,48 @@ struct MarkdownReaderView: UIViewRepresentable {
             } catch {
                 replyHandler("图片读取失败：\(error.localizedDescription)", nil)
             }
+        }
+
+        private static func renderPDFPageDataURL(url: URL, pageNumber: Int) -> String {
+            guard let document = PDFDocument(url: url) else {
+                return "原 PDF 无法打开。"
+            }
+            guard !document.isLocked else {
+                return "原 PDF 已加密，请先在系统中解锁。"
+            }
+            guard pageNumber <= document.pageCount,
+                  let page = document.page(at: pageNumber - 1) else {
+                return "原 PDF 只有 \(document.pageCount) 页，没有第 \(pageNumber) 页。"
+            }
+            let bounds = page.bounds(for: .mediaBox)
+            guard bounds.width > 0, bounds.height > 0 else {
+                return "原 PDF 页面尺寸无效。"
+            }
+            // 长边约 1800 px：兼顾公式可读性、内存与 data URL 传输成本。
+            let scale = min(3.0, max(1.0, 1800.0 / max(bounds.width, bounds.height)))
+            let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = true
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let image = renderer.image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                context.cgContext.saveGState()
+                // UIGraphics 以左上角为原点，PDFKit 以页面左下角为原点。
+                // 只缩放不做 Y 轴翻转会得到上下颠倒的原稿（v0.6.4 实测）。
+                context.cgContext.translateBy(x: 0, y: size.height)
+                context.cgContext.scaleBy(x: scale, y: -scale)
+                page.draw(with: .mediaBox, to: context.cgContext)
+                context.cgContext.restoreGState()
+            }
+            guard let data = image.jpegData(compressionQuality: 0.9) else {
+                return "原 PDF 页面编码失败。"
+            }
+            guard data.count <= 16 * 1024 * 1024 else {
+                return "原 PDF 页面图片过大，未载入阅读器。"
+            }
+            return "data:image/jpeg;base64,\(data.base64EncodedString())"
         }
 
         func webView(

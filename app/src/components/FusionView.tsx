@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef } from "react";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
+import { citeKeyOfRel } from "../lib/citeKey";
+import { splitFrontMatter } from "../lib/frontMatter";
 import type { FusionNote } from "../lib/types";
+import FrontMatterEditor from "./FrontMatterEditor";
 
 /** 与 EditorPane 同款的 @引用气泡正则（渲染文献/笔记正文时高亮） */
 const MENTION_RE = /(^|[^A-Za-z0-9@])@([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
@@ -53,12 +56,13 @@ interface Props {
   root: string;
   /** 文献转存稿的项目相对路径（原文图片相对它解析；笔记图片相对各自笔记路径） */
   baseRel: string;
+  onChange: (markdown: string) => void;
 }
 
 /** 融合视图：文献原文按页分块渲染，我的笔记按 [[p.N]] 锚点插到对应页 */
-export default function FusionView({ text, notes, onOpenNote, root, baseRel }: Props) {
+export default function FusionView({ text, notes, onOpenNote, root, baseRel, onChange }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const pages = useMemo(() => splitPages(text), [text]);
+  const pages = useMemo(() => splitPages(splitFrontMatter(text).body), [text]);
 
   // 原文块图片：相对 baseRel 注水
   useEffect(() => {
@@ -111,6 +115,8 @@ export default function FusionView({ text, notes, onOpenNote, root, baseRel }: P
         我的笔记 <span className="fusion-badge fusion-badge-note">notes/</span> 按页锚点
         <span className="fusion-badge">[[p.N]]</span> 合并呈现，两侧源文件各自独立保存
       </div>
+
+      <FrontMatterEditor markdown={text} citeKey={citeKeyOfRel(baseRel)} onChange={onChange} />
 
       {byPage.loose.length > 0 && (
         <div className="fusion-loose">

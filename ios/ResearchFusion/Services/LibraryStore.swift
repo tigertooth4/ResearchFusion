@@ -19,7 +19,7 @@ final class LibraryStore: ObservableObject {
     private let defaults: UserDefaults
     private let storageKey = "researchfusion.ios.projects.v1"
     private let recentPagesKey = "researchfusion.ios.recentPages.v1"
-    private static let recentPagesLimit = 12
+    private static let recentPagesLimit = 5
     private var searchTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var quickNoteTaskCount = 0
@@ -193,13 +193,18 @@ final class LibraryStore: ObservableObject {
         quickNoteBackgroundTaskID = .invalid
     }
 
-    /// 从项目根同步图标选择；封面文件由项目页按 .cover.jpg 直接读取（旧版 cover.jpg 读取时自动迁移）。
+    /// 从项目根同步图标与最爱；封面文件由项目页按 .cover.jpg 直接读取。
+    /// 旧元数据没有 favorite 字段时保留本机状态，避免升级后清空已有最爱。
     func refreshProjectAppearances() {
         var changed = false
         for index in projects.indices {
-            let icon = repository.readIcon(project: projects[index])
-            if icon != projects[index].icon {
-                projects[index].icon = icon
+            guard let metadata = repository.readMetadata(project: projects[index]) else { continue }
+            if metadata.icon != projects[index].icon {
+                projects[index].icon = metadata.icon
+                changed = true
+            }
+            if let favorite = metadata.favorite, favorite != projects[index].isFavorite {
+                projects[index].isFavorite = favorite
                 changed = true
             }
         }
@@ -219,8 +224,14 @@ final class LibraryStore: ObservableObject {
 
     func toggleFavorite(_ project: ResearchProject) {
         guard let index = projects.firstIndex(of: project) else { return }
-        projects[index].isFavorite.toggle()
-        save()
+        let favorite = !projects[index].isFavorite
+        do {
+            try repository.writeFavorite(project: project, favorite: favorite)
+            projects[index].isFavorite = favorite
+            save()
+        } catch {
+            errorMessage = "最爱状态未能写入项目元数据：\(error.localizedDescription)"
+        }
     }
 
     func renameProject(_ project: ResearchProject, to name: String) {
@@ -440,6 +451,8 @@ final class LibraryStore: ObservableObject {
             lines.append(ProjectSyncLine(projectID: project.id, text: text))
             rebuildIndex(for: project)
         }
+        // 同步可能带回桌面端修改的 .project-icon.json，首页立即采用其中的图标与最爱。
+        refreshProjectAppearances()
         return lines
     }
 
@@ -516,7 +529,7 @@ final class LibraryStore: ObservableObject {
     private func loadRecentPages() {
         guard let data = defaults.data(forKey: recentPagesKey) else { return }
         do {
-            recentPages = try JSONDecoder().decode([RecentPage].self, from: data)
+            recentPages = Array(try JSONDecoder().decode([RecentPage].self, from: data).prefix(Self.recentPagesLimit))
         } catch {
             recentPages = []
         }

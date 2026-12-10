@@ -34,6 +34,7 @@ import {
   pdfRefReconcile,
   pickFolder,
   projCreate,
+  projDelete,
   projExists,
   projRead,
   projWrite,
@@ -54,7 +55,7 @@ import {
 } from "./lib/convertBus";
 import { applyAppearance, loadSettings, saveSettings } from "./lib/settings";
 import { getEditorTheme } from "./lib/editorThemes";
-import { PROJECT_ICON_FILE } from "./lib/projectAppearance";
+import { readProjectFileMetadata, writeProjectFileMetadata } from "./lib/projectAppearance";
 import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
 
 const PROJECTS_KEY = "researchhub.projects.v1";
@@ -229,19 +230,18 @@ export default function App() {
     let dead = false;
     void (async () => {
       const updates = await Promise.all(projects.map(async (project) => {
-        try {
-          const raw = await projRead(project.root, PROJECT_ICON_FILE);
-          const parsed = JSON.parse(raw) as { icon?: string | null };
-          if (parsed.icon === project.icon) return null;
-          return { root: project.root, icon: parsed.icon ?? undefined };
-        } catch {
-          return null;
-        }
+        const parsed = await readProjectFileMetadata(project.root);
+        if (!parsed) return null;
+        const icon = parsed.icon ?? undefined;
+        // 旧元数据没有 favorite：保留本机值；一旦任一端写入布尔值，即随项目同步到另一端。
+        const favorite = typeof parsed.favorite === "boolean" ? parsed.favorite : !!project.favorite;
+        if (icon === project.icon && favorite === !!project.favorite) return null;
+        return { root: project.root, icon, favorite };
       }));
       if (dead || updates.every((item) => item === null)) return;
       setProjects((items) => items.map((item) => {
         const hit = updates.find((update) => update?.root === item.root);
-        return hit ? { ...item, icon: hit.icon } : item;
+        return hit ? { ...item, icon: hit.icon, favorite: hit.favorite } : item;
       }));
     })();
     return () => { dead = true; };
@@ -280,6 +280,15 @@ export default function App() {
     setRefreshTree((n) => n + 1);
     bumpBlockIndex(); // v0.11.72：块引用标签索引随树变化失效
   }, []);
+
+  const removeProjectFromLibrary = useCallback((root: string) => {
+    setProjects((items) => items.filter((item) => item.root !== root));
+    if (activeRoot === root) {
+      setActiveRoot(null);
+      setActiveFile(null);
+      setOpenFileReq(null);
+    }
+  }, [activeRoot]);
 
   // 打开现有项目目录：项目库已设置时从库文件夹开始浏览
   const openProject = useCallback(async () => {
@@ -926,14 +935,30 @@ export default function App() {
           onRenameProject={(root, name) => setProjects((items) => items.map((item) => (item.root === root ? { ...item, name } : item)))}
           onDeleteProject={(root) => {
             if (!window.confirm("从 ResearchFusion 移除这个项目？磁盘文件不会被删除。")) return;
-            setProjects((items) => items.filter((item) => item.root !== root));
-            if (activeRoot === root) {
-              setActiveRoot(null);
-              setActiveFile(null);
-              setOpenFileReq(null);
-            }
+            removeProjectFromLibrary(root);
           }}
-          onToggleFavorite={(root) => setProjects((items) => items.map((item) => (item.root === root ? { ...item, favorite: !item.favorite } : item)))}
+          onDeleteProjectFromDisk={(root) => {
+            const project = projects.find((item) => item.root === root);
+            if (!project) return;
+            const message = `永久删除项目“${project.name}”及其全部磁盘文件？\n\n${root}\n\n此操作无法撤销。若只想移除列表记录，请改用「从列表移除…」。`;
+            if (!window.confirm(message)) return;
+            void projDelete(root).then(() => {
+              removeProjectFromLibrary(root);
+              setInfo(`已删除项目：${project.name}`);
+            }).catch((error) => setError(`删除项目失败：${errText(error)}`));
+          }}
+          onToggleFavorite={(root) => {
+            const project = projects.find((item) => item.root === root);
+            if (!project) return;
+            const favorite = !project.favorite;
+            void writeProjectFileMetadata(
+              root,
+              { favorite },
+              { icon: project.icon ?? null, favorite: !!project.favorite },
+            ).then(() => {
+              setProjects((items) => items.map((item) => (item.root === root ? { ...item, favorite } : item)));
+            }).catch((error) => setError(`保存最爱状态失败：${errText(error)}`));
+          }}
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
           onNewProject={() => setNewProjectOpen(true)}
@@ -965,6 +990,7 @@ export default function App() {
                 editorPalette={previewTheme ? (previewTheme.palette ?? prefs.palettes?.[previewTheme.theme] ?? undefined) : prefs.palettes?.[prefs.editorTheme]}
                 editorFont={prefs.editorFont}
                 editorFontSize={prefs.editorFontSize}
+                codeWidth={prefs.codeWidth}
                 appDark={appDark}
                 showCodeMode={!!prefs.showCodeMode}
                 openFileReq={openFileReq}

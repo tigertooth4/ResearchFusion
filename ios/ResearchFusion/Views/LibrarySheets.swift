@@ -344,7 +344,7 @@ struct ChatsView: View {
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(route.title).font(.headline)
                                             HStack(spacing: 4) {
-                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11)
+                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11, fallbackSystemImage: route.project.type.symbol)
                                                 Text(route.project.name)
                                             }
                                             .font(.caption).foregroundStyle(.secondary)
@@ -363,7 +363,7 @@ struct ChatsView: View {
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(route.file.name.deletingPathExtension).font(.headline)
                                             HStack(spacing: 4) {
-                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11)
+                                                ProjectIconView(icon: route.project.icon, fallback: String(route.project.name.prefix(1)), size: 11, fallbackSystemImage: route.project.type.symbol)
                                                 Text(route.project.name)
                                             }
                                             .font(.caption).foregroundStyle(.secondary)

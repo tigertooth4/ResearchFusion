@@ -188,6 +188,24 @@ struct RenameDatedResponse: Decodable {
     let rel: String?
 }
 
+struct TextSaveResponse: Decodable {
+    let content: String
+}
+
+struct LabelBackfillStats: Decodable {
+    let labeled: Int
+    let autoLabeled: Int
+    let alreadyLabeled: Int
+    let collision: Int
+    let relabeled: Int
+
+    var summary: String {
+        let changed = labeled + relabeled
+        guard changed > 0 else { return "所有定理块标签均已完整，无需修改" }
+        return "已补标签 \(labeled) 处、迁移旧编号 \(relabeled) 处（auto 兜底 \(autoLabeled) 处）"
+    }
+}
+
 struct PaddleOCRResponse: Decodable {
     let md: String?
     let json: String?

@@ -26,7 +26,22 @@ code,
   --radius-panel: 0;
   --radius-control: 0;
   --workspace-inset: 12px;
+  --syntax-string: #9a5b36;
+  --syntax-number: #7357a6;
+  --syntax-property: #39758a;
   color-scheme: light dark;
+}
+:root[data-theme="dark"] {
+  --syntax-string: #d7a57d;
+  --syntax-number: #c1a4e8;
+  --syntax-property: #83c4d4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --syntax-string: #d7a57d;
+    --syntax-number: #c1a4e8;
+    --syntax-property: #83c4d4;
+  }
 }
 
 /* 靛蓝石板（默认） */
@@ -472,43 +487,178 @@ body {
 .md-preview .md-pair-em { font-style: italic; }
 .md-preview .md-pair-strong { font-weight: 700; }
 .md-preview .md-pair-del { text-decoration: line-through; }
-/* YAML front matter → Notion 风格属性面板 */
-.md-fm {
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ink) 3%, transparent);
-  padding: 4px 0;
-  margin: 0 0 1.4em;
+/* YAML Frontmatter → 各 Markdown 视图共享的 Notion 式可编辑属性区。 */
+.fm-properties {
+  --fm-ink: var(--ink);
+  --fm-muted: var(--ink-secondary);
+  --fm-line: var(--border);
+  width: 100%;
+  margin: 0 0 22px;
+  color: var(--fm-ink);
   font-size: 12px;
+  line-height: 1.45;
 }
-.md-fm-row {
+.fm-property-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(132px, 180px) minmax(0, 1fr) 24px;
+  align-items: start;
+  gap: 8px;
+  min-height: 31px;
+}
+.fm-property-name {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  padding: 5px 14px;
+  min-width: 0;
+  min-height: 25px;
+  align-items: center;
+  gap: 8px;
+  margin-left: -6px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--fm-muted);
+  font-weight: 600;
+  transition: background-color 120ms ease;
 }
-.md-fm-row + .md-fm-row { border-top: 1px solid var(--hairline); }
-.md-fm-key {
-  flex: 0 0 84px;
-  color: var(--ink-secondary);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.fm-property-name:hover,
+.fm-property-name:focus-within { background: color-mix(in srgb, var(--fm-ink) 7%, transparent); }
+.fm-property-icon { flex: 0 0 15px; color: var(--fm-muted); }
+.fm-key-input,
+.fm-key-static {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.md-fm-value { color: var(--ink); word-break: break-all; }
-.md-fm-tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.md-fm-chip {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-  border-radius: 999px;
-  padding: 0 8px;
-  font-size: 11px;
-  line-height: 1.7;
+.fm-key-input { padding: 0; border: 0; outline: 0; background: transparent; }
+.fm-property-value { position: relative; min-width: 0; min-height: 25px; padding: 3px 6px; }
+.fm-value-input,
+.fm-value-display {
+  width: 100%;
+  min-width: 0;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fm-ink);
+  font: inherit;
+  line-height: 1.55;
+  text-align: left;
 }
-.md-fm-empty { color: var(--ink-secondary); }
+textarea.fm-value-input { display: block; resize: vertical; }
+.fm-value-input:focus { border-radius: 4px; background: color-mix(in srgb, var(--fm-ink) 4%, transparent); }
+.fm-key-input:focus-visible,
+.fm-value-input:focus-visible,
+.fm-value-display:focus-visible,
+.fm-add-property:focus-visible,
+.fm-property-delete:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fm-value-display { cursor: text; }
+.fm-value-list { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.fm-value-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--fm-ink);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.fm-cite-value { color: var(--accent); }
+.fm-value-empty { color: var(--fm-muted); opacity: .65; }
+.fm-property-delete {
+  width: 23px;
+  height: 23px;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  opacity: 0;
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.fm-property-row:hover .fm-property-delete,
+.fm-property-row:focus-within .fm-property-delete { opacity: 1; }
+.fm-property-delete:hover { background: color-mix(in srgb, var(--fm-ink) 7%, transparent); color: var(--fm-ink); }
+.fm-add-property {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 0 -5px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 12px;
+}
+.fm-add-property:hover { background: color-mix(in srgb, var(--fm-ink) 6%, transparent); color: var(--fm-ink); }
+.fm-body-divider { height: 1px; margin: 15px 0 0; background: var(--fm-line); }
+.fm-value-error,
+.fm-parse-error { display: block; margin-top: 4px; color: #c34b4b; font-size: 11px; line-height: 1.45; }
+.fm-parse-error { padding: 6px 0; }
+.fm-value-input.is-invalid { color: #c34b4b; }
+.code-mode-layout {
+  display: flex;
+  width: 100%;
+  max-width: var(--code-max-width, 100%);
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  flex-direction: column;
+  margin: 0 auto;
+  padding: 0 24px;
+  overflow: hidden;
+}
+.code-fm-panel { flex: 0 0 auto; max-height: 44%; padding-top: 16px; overflow-y: auto; }
+.code-fm-panel .fm-properties { margin-bottom: 0; }
+.code-editor-host { flex: 1; min-height: 0; overflow: hidden; }
+/* 编辑模式专用：叠加 .md-preview 只借用当前主题的正文 max-width（含 ch/em 与媒体查询）。
+   更高优先级仅收回主题的内/外边距等版面规则，不覆盖 max-width；其他阅读视图不受影响。 */
+[data-eth][data-ethp] .preview-fm-theme-width.md-preview {
+  box-sizing: border-box;
+  min-height: 0;
+  margin-top: 0;
+  margin-bottom: 22px;
+  padding-top: 0;
+  padding-bottom: 0;
+  background: transparent;
+  color: var(--fm-ink);
+  text-align: left;
+  word-spacing: normal;
+  letter-spacing: normal;
+}
+.preview-fm-theme-width .fm-property-row,
+.preview-fm-theme-width .fm-add-property {
+  font-family: var(--editor-font);
+  font-size: 12px;
+  line-height: 1.45;
+}
+[data-eth][data-ethp] .code-mode-layout.code-mode-theme-width.md-preview {
+  min-height: 0;
+  margin: 0 auto;
+  padding: 0 24px;
+  background: transparent;
+  text-align: left;
+  word-spacing: normal;
+  letter-spacing: normal;
+}
+.paper-fm .fm-properties { --fm-ink: var(--paper-ink); --fm-muted: var(--paper-ink-2); --fm-line: var(--paper-hairline); }
+@media (max-width: 640px) {
+  .fm-property-row { grid-template-columns: minmax(108px, 132px) minmax(0, 1fr) 22px; gap: 5px; }
+  .code-mode-layout,
+  [data-eth][data-ethp] .code-mode-layout.code-mode-theme-width.md-preview { padding: 0 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fm-property-name { transition: none; }
+}
 /* 活预览揭示态：光标进入公式时显示的 $…$ 源码（等宽 + 虚线框 + 淡强调底） */
 .md-reveal-math {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1185,7 +1335,7 @@ strong[data-hl-label] {
 /* 摘要：比正文略小一档（Abstract / 摘要 开头的段落，阅读/渲染模式通用） */
 .paper-abstract { font-size: 0.88em; line-height: 1.6; color: var(--paper-ink-2, var(--ink-secondary)); }
 .md-preview .paper-abstract { color: var(--ink-secondary); }
-.paper-fm { max-width: 780px; margin: 0 auto 18px; }
+.paper-fm { box-sizing: border-box; max-width: 778px; margin: 0 auto 26px; padding: 0 56px; }
 
 /* —— 公式编号与悬浮引用 —— */
 .eq-block { position: relative; }
@@ -1676,12 +1826,7 @@ a.xref { text-decoration: none; }
 .notion-page-content { width: min(760px, calc(100% - 48px)); margin: 0 auto; padding-top: 34px; }
 .notion-page-icon { display: flex; width: 44px; height: 44px; align-items: center; justify-content: center; margin-bottom: 15px; background: #e8eee5; color: #476149; font-family: Georgia, serif; font-size: 25px; }
 .notion-page-title { margin: 0 0 24px; color: var(--ink); font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif; font-size: clamp(32px, 4vw, 43px); font-weight: 700; line-height: 1.18; letter-spacing: -0.025em; }
-.notion-properties { margin: 0 0 20px; }
-.notion-properties .md-fm { margin: 0; padding: 0; border: 0; background: transparent; }
-.notion-properties .md-fm-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: start; min-height: 30px; padding: 4px 0; border: 0; background: transparent; font-size: 12px; }
-.notion-properties .md-fm-key { color: var(--ink-tertiary); }
-.notion-properties .md-fm-value { color: var(--ink-secondary); }
-.notion-properties .md-fm-chip, .notion-properties .md-cite-chip { border: 0; border-radius: 0; background: color-mix(in oklab, var(--ink) 6%, transparent); }
+.notion-properties { margin: 0; }
 .notion-page-divider { height: 1px; margin: 18px 0 25px; background: var(--border); }
 .notion-page-body { color: var(--ink); font-family: Georgia, "Songti SC", "STSong", serif; font-size: 16px; line-height: 1.85; }
 .notion-page-body > :first-child { margin-top: 0; }
@@ -1717,7 +1862,6 @@ a.xref { text-decoration: none; }
 @media (max-width: 1100px) {
   .notion-page-banner { height: 155px; }
   .notion-page-content { width: calc(100% - 40px); }
-  .notion-properties .md-fm-row { grid-template-columns: 108px minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   .notion-ai-orb, .notion-project-chevron svg, .column-resize-handle::after { transition: none; }

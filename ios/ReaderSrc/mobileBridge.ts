@@ -7,6 +7,8 @@ declare global {
         rfImage?: { postMessage(message: { root: string; rel: string }): Promise<unknown> };
         /** v0.6.0：点 @引文 → 原生层打开对应文献（缺失时从 Zotero 拉取） */
         rfCite?: { postMessage(slug: string): void };
+        /** 原生 PDFKit 按 Markdown 同目录的原稿渲染指定页，返回 JPEG data URL。 */
+        rfPDF?: { postMessage(message: { root: string; rel: string; page: number }): Promise<unknown> };
       };
     };
   }
@@ -18,6 +20,16 @@ export async function imageDataUrl(root: string, rel: string): Promise<string> {
   const result = await handler.postMessage({ root, rel });
   if (typeof result !== "string" || !result.startsWith("data:image/")) {
     throw new Error(typeof result === "string" ? result : "图片读取失败");
+  }
+  return result;
+}
+
+export async function originalPdfPageDataUrl(root: string, rel: string, page: number): Promise<string> {
+  const handler = window.webkit?.messageHandlers?.rfPDF;
+  if (!handler) throw new Error("当前预览没有原生 PDF 渲染桥");
+  const result = await handler.postMessage({ root, rel, page });
+  if (typeof result !== "string" || !result.startsWith("data:image/")) {
+    throw new Error(typeof result === "string" ? result : "PDF 页面读取失败");
   }
   return result;
 }

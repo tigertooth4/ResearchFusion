@@ -9,15 +9,14 @@ import {
   loadImageGenConfig,
   projList,
   projRead,
-  projWrite,
 } from "../lib/bridge";
 import {
   COVER_FILE,
   COVER_PRESETS,
   LEGACY_COVER_FILE,
-  PROJECT_ICON_FILE,
   TABLER_ICONS,
   renderPresetCover,
+  writeProjectFileMetadata,
   tablerName,
   tablerValue,
 } from "../lib/projectAppearance";
@@ -131,7 +130,11 @@ export default function ProjectAppearanceDialog({
     setError(null);
     setBusy(`icon:${name}`);
     try {
-      await projWrite(project.root, PROJECT_ICON_FILE, JSON.stringify({ icon: tablerValue(name) }, null, 2));
+      await writeProjectFileMetadata(
+        project.root,
+        { icon: tablerValue(name) },
+        { icon: project.icon ?? null, favorite: !!project.favorite },
+      );
       onIconChange(tablerValue(name));
       onClose();
     } catch (e) {
@@ -145,7 +148,11 @@ export default function ProjectAppearanceDialog({
     setBusy("icon:clear");
     setError(null);
     try {
-      await projWrite(project.root, PROJECT_ICON_FILE, JSON.stringify({ icon: null }, null, 2));
+      await writeProjectFileMetadata(
+        project.root,
+        { icon: null },
+        { icon: project.icon ?? null, favorite: !!project.favorite },
+      );
       onIconChange(null);
       onClose();
     } catch (e) {

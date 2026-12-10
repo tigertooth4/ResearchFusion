@@ -22,6 +22,8 @@ struct ProjectDetailView: View {
     @State private var showIconPicker = false
     @State private var showCoverPicker = false
     @State private var coverImage: UIImage?
+    @State private var isBackfillingLabels = false
+    @State private var pendingDeleteNode: FileNode?
 
     private var project: ResearchProject? { store.project(id: projectID) }
 
@@ -39,13 +41,12 @@ struct ProjectDetailView: View {
             ToolbarItem(placement: .principal) {
                 if let project {
                     HStack(spacing: 6) {
-                        if project.icon == nil {
-                            Image(systemName: project.type.symbol)
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 18)
-                        }
+                        ProjectIconView(
+                            icon: project.icon,
+                            fallback: String(project.name.prefix(1)),
+                            size: 18,
+                            fallbackSystemImage: project.type.symbol
+                        )
                         Text(project.name).font(.headline)
                     }
                 } else {
@@ -131,6 +132,25 @@ struct ProjectDetailView: View {
         } message: {
             Text("此操作会删除本机文档库中的项目文件夹，且无法撤销。")
         }
+        .alert("删除项目内容？", isPresented: Binding(
+            get: { pendingDeleteNode != nil },
+            set: { if !$0 { pendingDeleteNode = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteNode = nil }
+            Button("删除", role: .destructive) {
+                guard let project, let node = pendingDeleteNode else { return }
+                pendingDeleteNode = nil
+                store.delete(project: project, file: node)
+                store.rebuildIndex(for: project)
+                reload()
+            }
+        } message: {
+            if let node = pendingDeleteNode {
+                Text(node.isDirectory
+                     ? "将永久删除目录“\(node.name)”及其中全部内容：\n\(node.relativePath)"
+                     : "将永久删除文件“\(node.name)”：\n\(node.relativePath)")
+            }
+        }
         .alert("操作未完成", isPresented: Binding(get: { loadError != nil }, set: { if !$0 { loadError = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -214,16 +234,13 @@ struct ProjectDetailView: View {
                 Button {
                     showIconPicker = true
                 } label: {
-                    Group {
-                        if project.icon == nil {
-                            // v0.5.5：未选 Tabler 图标时回退到项目类型符号（与首页一致），
-                            // 保证名称前始终有图标；白字 + 彩色底 + 描边，杜绝白底白框「隐形」。
-                            Image(systemName: project.type.symbol)
-                                .font(.system(size: 18, weight: .regular))
-                        } else {
-                            ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 24, tint: .white)
-                        }
-                    }
+                    ProjectIconView(
+                        icon: project.icon,
+                        fallback: String(project.name.prefix(1)),
+                        size: 24,
+                        tint: .white,
+                        fallbackSystemImage: project.type.symbol
+                    )
                     .foregroundStyle(.white)
                     .frame(width: 38, height: 38)
                     .background(Color.accentColor.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -254,9 +271,13 @@ struct ProjectDetailView: View {
     private func row(_ node: FileNode, project: ResearchProject) -> some View {
         if node.isDirectory {
             Label(node.name, systemImage: node.symbol)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .contextMenu { nodeContextMenu(node, project: project) }
         } else {
             Button {
-                store.recordOpen(project)
+                store.recordPageOpen(project: project, file: node)
                 activeDocument = DocumentRoute(project: project, file: node)
             } label: {
                 Label(node.name, systemImage: node.symbol)
@@ -265,19 +286,28 @@ struct ProjectDetailView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .contextMenu {
-                Button {
-                    activeDocument = DocumentRoute(project: project, file: node)
-                } label: { Label("打开", systemImage: "doc") }
-                if let url = try? store.repository.fileURL(project: project, file: node) {
-                    ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
-                }
-                Divider()
-                Button(role: .destructive) {
-                    store.delete(project: project, file: node)
-                    store.rebuildIndex(for: project)
-                    reload()
-                } label: { Label("删除", systemImage: "trash") }
+            .contextMenu { nodeContextMenu(node, project: project) }
+        }
+    }
+
+    @ViewBuilder
+    private func nodeContextMenu(_ node: FileNode, project: ResearchProject) -> some View {
+        if !node.isDirectory {
+            Button {
+                store.recordPageOpen(project: project, file: node)
+                activeDocument = DocumentRoute(project: project, file: node)
+            } label: { Label("打开", systemImage: "doc") }
+        }
+        if let url = try? store.repository.fileURL(project: project, file: node) {
+            ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+        }
+        // 六个根目录是项目结构约定，不开放删除；其内任意层级子目录和文件均可长按删除。
+        if !node.isDirectory || node.relativePath.contains("/") {
+            Divider()
+            Button(role: .destructive) {
+                pendingDeleteNode = node
+            } label: {
+                Label(node.isDirectory ? "删除目录及其中内容…" : "删除文件…", systemImage: "trash")
             }
         }
     }
@@ -344,6 +374,10 @@ struct ProjectDetailView: View {
                 Button("重建搜索索引") {
                     if let project { store.rebuildIndex(for: project, showNotice: true) }
                 }
+                Button(isBackfillingLabels ? "正在补全定理块标签…" : "补全定理块标签（全库）") {
+                    backfillBlockLabels()
+                }
+                .disabled(isBackfillingLabels)
                 Button("重命名项目") {
                     name = project?.name ?? ""
                     showRename = true
@@ -383,6 +417,27 @@ struct ProjectDetailView: View {
             activeDocument = DocumentRoute(project: project, file: file)
             newFileName = ""
             reload()
+        }
+    }
+
+    private func backfillBlockLabels() {
+        guard let project, !isBackfillingLabels else { return }
+        isBackfillingLabels = true
+        loadError = nil
+        store.notice = "正在按桌面同一算法补全定理块标签…"
+        Task {
+            defer { isBackfillingLabels = false }
+            do {
+                let stats = try await CoreService.backfillBlockLabels(
+                    project: project,
+                    repository: store.repository
+                )
+                store.notice = stats.summary
+                store.rebuildIndex(for: project)
+                reload()
+            } catch {
+                loadError = error.localizedDescription
+            }
         }
     }
 

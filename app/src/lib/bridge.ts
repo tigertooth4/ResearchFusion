@@ -93,6 +93,12 @@ export async function projRemove(root: string, rel: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_remove", { root, rel });
 }
 
+/** 永久删除整个项目目录；仅从列表移除请由调用方直接更新项目记录。 */
+export async function projDelete(root: string): Promise<void> {
+  if (isTauri) return invoke<void>("proj_delete", { root });
+  throw new Error("浏览器演示模式不支持删除项目");
+}
+
 export async function projRename(
   root: string,
   rel: string,

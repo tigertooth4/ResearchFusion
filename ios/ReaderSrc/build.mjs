@@ -41,7 +41,21 @@ for (const file of ["reader.html", "mobile.css"]) {
   fs.copyFileSync(path.join(here, file), path.join(output, file));
 }
 
-const required = ["reader.html", "mobile.css", "reader.bundle.js", "reader.bundle.css"];
+// 项目图标由原生 SwiftUI 与 Reader 共用；每次构建都从桌面唯一资源副本同步，
+// 避免 Reader 重建后漏掉 Tabler 字体/目录而退回项目首字母。
+for (const file of ["tabler-icons.json", "tabler-icons.ttf", "tabler-icons-LICENSE.txt"]) {
+  fs.copyFileSync(path.join(appRoot, "src", "assets", file), path.join(output, file));
+}
+
+const required = [
+  "reader.html",
+  "mobile.css",
+  "reader.bundle.js",
+  "reader.bundle.css",
+  "tabler-icons.json",
+  "tabler-icons.ttf",
+  "tabler-icons-LICENSE.txt",
+];
 for (const file of required) {
   const target = path.join(output, file);
   if (!fs.existsSync(target) || fs.statSync(target).size === 0) {

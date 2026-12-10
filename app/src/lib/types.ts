@@ -78,6 +78,10 @@ export interface Preferences {
   noteFont?: string;
   /** 编辑器字号（px） */
   editorFontSize: number;
+  /** Markdown 代码模式内容宽度（px）；0/缺省 = 与渲染编辑模式同宽。 */
+  codeWidth?: number;
+  /** Markdown 代码模式行距；0/缺省 = 跟随渲染正文（1.7）。 */
+  codeLineHeight?: number;
   /** 是否在三模式切换中显示「源码」（缺省 false：普通笔记默认进渲染模式，文献进阅读模式） */
   showCodeMode?: boolean;
   /** 手写识别引擎：mineru = 本地（默认，免费离线）；minicpm = MiniCPM-OCR 本地；oxr = OXR 云端；paddleocr = PaddleOCR 云端（按量计费） */

@@ -201,7 +201,11 @@ pub mod engine {
                 ));
             }
         }
-        pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key)
+        let result = pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key)?;
+        // 桌面端在转换完成事件中调用同一补标算法；iOS 在共享核心内收尾，避免遗漏。
+        // 转换产物已经落盘，补标的 best-effort 失败不把成功转换改报为失败。
+        let _ = crate::mobile_blocks_label_backfill_work(root, Some(&result.md_path));
+        Ok(result)
     }
 }
 
@@ -278,6 +282,83 @@ pub mod agent {
             mobile_mode,
         )
     }
+}
+
+/// 与桌面 main.rs 相同的递归 Markdown 收集范围；派生索引和构建目录不进入全库补标。
+fn mobile_collect_md_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if matches!(name.as_str(), ".git" | ".researchfusion" | ".research-hub" | "node_modules" | "target" | "build" | "dist") {
+                continue;
+            }
+            mobile_collect_md_files(&path, out);
+        } else if name.ends_with(".md") {
+            out.push(path);
+        }
+    }
+}
+
+/// 单篇或全库补全环境标签；直接调用桌面 engine.rs 的最新实现（含 exa→eg 与编号迁移）。
+pub(crate) fn mobile_blocks_label_backfill_work(
+    root: &str,
+    rel: Option<&str>,
+) -> Result<engine::LabelBackfillStats, String> {
+    let base = proj_abs(root, "")?;
+    let mut files = Vec::new();
+    if let Some(rel) = rel.filter(|rel| !rel.is_empty()) {
+        let path = proj_abs(root, rel)?;
+        if !path.is_file() {
+            return Err(format!("文件不存在：{rel}"));
+        }
+        files.push(path);
+    } else {
+        mobile_collect_md_files(&base, &mut files);
+    }
+    let mut total = engine::LabelBackfillStats::default();
+    for path in files {
+        if path.file_name().map(|name| name.to_string_lossy().ends_with(".raw.md")).unwrap_or(false) {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => continue,
+        };
+        let (new_text, stats) = engine::backfill_block_labels(&text);
+        total.labeled += stats.labeled;
+        total.auto_labeled += stats.auto_labeled;
+        total.already_labeled += stats.already_labeled;
+        total.collision += stats.collision;
+        total.relabeled += stats.relabeled;
+        if new_text != text {
+            std::fs::write(&path, new_text)
+                .map_err(|error| format!("写回失败（{}）：{error}", path.display()))?;
+        }
+    }
+    Ok(total)
+}
+
+fn mobile_is_note_md(rel: &str) -> bool {
+    rel.to_lowercase().ends_with(".md") && (rel.starts_with("notes/") || rel.contains("/notes/"))
+}
+
+/// 与桌面 proj_write 同口径：文本落盘，notes/ Markdown 同步维护 front matter refs。
+/// 返回实际写入内容，便于 Swift 编辑器立即采用机器补全的 refs 行。
+pub(crate) fn mobile_text_save_work(root: &str, rel: &str, content: &str) -> Result<String, String> {
+    let path = proj_abs(root, rel)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let saved = if mobile_is_note_md(rel) {
+        let refs = engine::parse_note_refs(content);
+        engine::inject_fm_refs(content, &refs).unwrap_or_else(|| content.to_string())
+    } else {
+        content.to_string()
+    };
+    std::fs::write(&path, &saved).map_err(|error| format!("写入失败 {rel}: {error}"))?;
+    Ok(saved)
 }
 
 #[derive(Deserialize)]
@@ -679,6 +760,40 @@ pub extern "C" fn rf_zotero_lookup_json(
 }
 
 #[no_mangle]
+pub extern "C" fn rf_text_save_json(
+    root: *const c_char,
+    rel: *const c_char,
+    content: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let content = string_arg(content)?;
+        let saved = mobile_text_save_work(&root, &rel, &content)?;
+        Ok(json!({ "content": saved }))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_blocks_label_backfill_json(
+    root: *const c_char,
+    rel: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let stats = mobile_blocks_label_backfill_work(&root, Some(&rel))?;
+        Ok(json!({
+            "labeled": stats.labeled,
+            "autoLabeled": stats.auto_labeled,
+            "alreadyLabeled": stats.already_labeled,
+            "collision": stats.collision,
+            "relabeled": stats.relabeled,
+        }))
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn rf_cover_save_base64_json(root: *const c_char, data_url: *const c_char) -> *mut c_char {
     ffi_json(|| {
         let root = string_arg(root)?;
@@ -849,5 +964,50 @@ mod mobile_tests {
         );
         assert!(!root.join("notes/扫描 12-08 10-00-00").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mobile_text_save_mirrors_block_refs_into_front_matter() {
+        let root = std::env::temp_dir().join(format!("rf-mobile-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("notes/demo")).unwrap();
+        let source = "---\ntitle: 测试\n---\n\n@DEMO1984 的 [@thm:main] 与 [@cor]，另见 [@other#eg:2]。\n";
+        let saved = mobile_text_save_work(
+            root.to_str().unwrap(),
+            "notes/demo/note.md",
+            source,
+        )
+        .unwrap();
+        assert!(saved.contains("refs: [\"@demo1984\", \"@demo1984#cor:cor\", \"@demo1984#thm:main\", \"@other#eg:2\"]"), "{saved}");
+        assert!(!saved.contains("\"@thm\""), "{saved}");
+        assert_eq!(fs::read_to_string(root.join("notes/demo/note.md")).unwrap(), saved);
+        let twice = mobile_text_save_work(root.to_str().unwrap(), "notes/demo/note.md", &saved).unwrap();
+        assert_eq!(twice, saved, "refs 同步必须幂等");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn mobile_backfill_migrates_legacy_example_and_is_idempotent() {
+        let root = std::env::temp_dir().join(format!("rf-mobile-backfill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("literature/demo")).unwrap();
+        let rel = "literature/demo/paper.md";
+        let source = "Example. First example {#exa}\n\nSee [@exa] and @exa, not exa:1.\n\nDefinitions. 1. A general bracket is\n\nbody\n\nRemark. A closing observation {#rem}\n";
+        fs::write(root.join(rel), source).unwrap();
+        fs::write(root.join("literature/demo/paper.raw.md"), "Theorem 1. Raw snapshot\n").unwrap();
+        let first = mobile_blocks_label_backfill_work(root.to_str().unwrap(), Some(rel)).unwrap();
+        assert!(first.labeled > 0 || first.relabeled > 0);
+        let once = fs::read_to_string(root.join(rel)).unwrap();
+        assert!(once.contains("Example. First example {#eg:1}"), "{once}");
+        assert!(once.contains("Definitions. 1. A general bracket is {#def:1}"), "{once}");
+        assert!(once.contains("{#rem:1}"), "{once}");
+        assert!(once.contains("See [@eg:1] and @eg:1, not exa:1."), "{once}");
+        assert!(!once.contains("{#exa"), "{once}");
+        assert_eq!(fs::read_to_string(root.join("literature/demo/paper.raw.md")).unwrap(), "Theorem 1. Raw snapshot\n");
+        let second = mobile_blocks_label_backfill_work(root.to_str().unwrap(), Some(rel)).unwrap();
+        assert_eq!(second.labeled, 0);
+        assert_eq!(second.relabeled, 0);
+        assert_eq!(fs::read_to_string(root.join(rel)).unwrap(), once);
+        let _ = fs::remove_dir_all(root);
     }
 }

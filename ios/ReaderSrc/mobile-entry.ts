@@ -1,5 +1,8 @@
-import { renderPaper, postProcessPaper, type PaperSymbols } from "../../app/src/lib/paper";
+import { renderPaper, postProcessPaper, type PaperPage, type PaperSymbols } from "../../app/src/lib/paper";
 import { hydrateImages } from "../../app/src/lib/markdownRender";
+import { frontMatterEditText, splitFrontMatter } from "../../app/src/lib/frontMatter";
+import { citeKeyOfRel } from "../../app/src/lib/citeKey";
+import { originalPdfPageDataUrl } from "./mobileBridge";
 
 interface RenderPayload {
   source: string;
@@ -7,6 +10,8 @@ interface RenderPayload {
   baseRel: string;
   dark: boolean;
   fontScale: number;
+  /** 缺省也按页面模式处理，保证旧宿主升级资源后仍遵循桌面默认。 */
+  paged?: boolean;
 }
 
 declare global {
@@ -17,6 +22,11 @@ declare global {
 
 let symbols: PaperSymbols = { targets: new Map(), cites: new Map(), outline: [] };
 let renderTicket = 0;
+let documentIdentity = "";
+let currentPaged = true;
+const flippedPages = new Set<number>();
+const pdfPageCache = new Map<string, string>();
+const pdfPagePending = new Map<string, Promise<void>>();
 
 function showCard(title: string, html: string) {
   const card = document.getElementById("xref-card")!;
@@ -65,8 +75,6 @@ document.addEventListener("click", (event) => {
   const mention = target.closest<HTMLElement>(".md-mention");
   if (mention) {
     event.preventDefault();
-    // v0.6.0：点 @引文 → 交给原生层（本地 literature/<slug>/ 直接打开；
-    // 没有则自动从 Zotero 拉取 PDF→Markdown 后打开）。无原生桥时维持原提示卡。
     const citeHandler = window.webkit?.messageHandlers?.rfCite;
     if (citeHandler) {
       citeHandler.postMessage(mention.dataset.mention ?? "");
@@ -75,6 +83,41 @@ document.addEventListener("click", (event) => {
     showCard("项目引用", `<p>@${mention.dataset.mention ?? ""}</p><p class="muted">可从项目的「从 Zotero 导入」入口补齐文献。</p>`);
   }
 });
+
+function appendFrontMatterRow(section: HTMLElement, key: string, value: unknown) {
+  const row = document.createElement("div");
+  row.className = "md-fm-row";
+  const name = document.createElement("span");
+  name.className = "md-fm-key";
+  name.textContent = key;
+  const content = document.createElement("span");
+  content.className = "md-fm-value";
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const chip = document.createElement("span");
+      chip.className = "md-fm-chip";
+      chip.textContent = frontMatterEditText(item);
+      content.appendChild(chip);
+    }
+  } else {
+    content.textContent = frontMatterEditText(value);
+  }
+  row.append(name, content);
+  section.appendChild(row);
+}
+
+/** iOS 保持静态、安全的 Notion 式属性区；React 属性编辑器不进入 WKWebView。 */
+function mobileFrontMatter(source: string, baseRel: string): HTMLElement | null {
+  const data = splitFrontMatter(source);
+  if (!data.present) return null;
+  const section = document.createElement("section");
+  section.className = "mobile-fm";
+  if (data.error) appendFrontMatterRow(section, "Frontmatter", `解析失败：${data.error}`);
+  for (const field of data.fields) appendFrontMatterRow(section, field.key, field.value);
+  const citeKey = citeKeyOfRel(baseRel);
+  if (citeKey) appendFrontMatterRow(section, "引用", citeKey);
+  return section.childElementCount > 0 ? section : null;
+}
 
 function renderOutline() {
   const outline = document.getElementById("outline-list")!;
@@ -96,7 +139,6 @@ async function hydrateImagesInBackground(
   baseRel: string,
   ticket: number,
 ) {
-  // 正文先上屏，图片逐页注入；避免一次性解码大量 base64 图片阻塞滚动和翻页。
   for (const el of rootEls) {
     if (ticket !== renderTicket) return;
     try {
@@ -108,46 +150,199 @@ async function hydrateImagesInBackground(
   }
 }
 
+function pdfCacheKey(payload: RenderPayload, pageNo: number): string {
+  return `${payload.root}\0${payload.baseRel}\0${pageNo}`;
+}
+
+function showPdfImage(article: HTMLElement, source: string, pageNo: number) {
+  const back = article.querySelector<HTMLElement>(".paper-flip-back");
+  if (!back) return;
+  back.querySelector(".flip-back-message")?.remove();
+  let image = back.querySelector<HTMLImageElement>(".flip-original-pdf");
+  if (!image) {
+    image = document.createElement("img");
+    image.className = "flip-original-pdf";
+    image.draggable = false;
+    back.insertBefore(image, back.querySelector(".paper-page-foot"));
+  }
+  image.src = source;
+  image.alt = `PDF 原稿第 ${pageNo} 页`;
+}
+
+async function ensurePdfPage(article: HTMLElement, payload: RenderPayload, pageNo: number) {
+  const key = pdfCacheKey(payload, pageNo);
+  const cached = pdfPageCache.get(key);
+  if (cached) {
+    showPdfImage(article, cached, pageNo);
+    return;
+  }
+  const pending = pdfPagePending.get(key);
+  if (pending) {
+    // 深色/字号切换可能在新卡片上重渲染，而旧卡片的 PDF 请求尚未完成。
+    // 挂到同一请求完成后，把缓存结果补到新卡片，避免永远停在“正在渲染”。
+    return pending.then(() => {
+      if (!article.isConnected) return;
+      const source = pdfPageCache.get(key);
+      if (source) showPdfImage(article, source, pageNo);
+      else {
+        const currentMessage = article.querySelector<HTMLElement>(".flip-back-message");
+        if (currentMessage) currentMessage.textContent = "PDF 页面读取失败，请翻回 Markdown 后重试。";
+      }
+    });
+  }
+  const message = article.querySelector<HTMLElement>(".flip-back-message");
+  if (message) message.textContent = `正在渲染 PDF 第 ${pageNo} 页…`;
+  const task = (async () => {
+    try {
+      const source = await originalPdfPageDataUrl(payload.root, payload.baseRel, pageNo);
+      pdfPageCache.set(key, source);
+      if (article.isConnected) showPdfImage(article, source, pageNo);
+    } catch (error) {
+      const currentMessage = article.querySelector<HTMLElement>(".flip-back-message");
+      if (currentMessage) {
+        currentMessage.textContent = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      pdfPagePending.delete(key);
+    }
+  })();
+  pdfPagePending.set(key, task);
+  return task;
+}
+
+function updateFlipAccessibility(article: HTMLElement, pageNo: number) {
+  const flipped = article.classList.contains("is-flipped");
+  const button = article.querySelector<HTMLButtonElement>(".paper-flip-toggle");
+  button?.setAttribute("aria-pressed", String(flipped));
+  button?.setAttribute("aria-label", `第 ${pageNo} 页，${flipped ? "翻回 Markdown 阅读面" : "翻到 PDF 原稿面"}`);
+  button?.setAttribute("title", flipped ? "翻回 Markdown" : "查看此页 PDF 原稿");
+  article.querySelector(".paper-flip-front")?.setAttribute("aria-hidden", String(flipped));
+  article.querySelector(".paper-flip-back")?.setAttribute("aria-hidden", String(!flipped));
+}
+
+function togglePageFlip(article: HTMLElement, payload: RenderPayload, pageNo: number) {
+  if (article.classList.toggle("is-flipped")) flippedPages.add(pageNo);
+  else flippedPages.delete(pageNo);
+  updateFlipAccessibility(article, pageNo);
+  if (article.classList.contains("is-flipped")) void ensurePdfPage(article, payload, pageNo);
+}
+
+function createPagedArticle(page: PaperPage, payload: RenderPayload): { article: HTMLElement; body: HTMLElement } {
+  const article = document.createElement("article");
+  article.className = "paper-page paper-flip-page";
+  article.dataset.page = String(page.no);
+  article.dataset.pageNo = String(page.no);
+  if (flippedPages.has(page.no)) article.classList.add("is-flipped");
+
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "paper-flip-toggle";
+  toggle.innerHTML = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5 10 3l7 3.5-7 3.4z"/><path d="m3 10 7 3.4 7-3.4M3 13.5l7 3.4 7-3.4"/></svg>';
+  toggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    togglePageFlip(article, payload, page.no);
+  });
+  article.appendChild(toggle);
+
+  const stage = document.createElement("div");
+  stage.className = "paper-flip-stage";
+  const card = document.createElement("div");
+  card.className = "paper-flip-card";
+  const front = document.createElement("div");
+  front.className = "paper-flip-face paper-flip-front";
+  const body = document.createElement("div");
+  body.className = "paper-page-body md-preview";
+  body.innerHTML = page.html;
+  front.appendChild(body);
+  const frontFoot = document.createElement("footer");
+  frontFoot.className = "paper-page-foot";
+  frontFoot.textContent = `— ${page.no} —`;
+  front.appendChild(frontFoot);
+
+  const back = document.createElement("div");
+  back.className = "paper-flip-face paper-flip-back";
+  const label = document.createElement("div");
+  label.className = "paper-flip-back-label";
+  label.textContent = `PDF 原稿 · 第 ${page.no} 页`;
+  back.appendChild(label);
+  const message = document.createElement("div");
+  message.className = "flip-back-message";
+  message.textContent = "翻到此处后按需加载 PDF 原稿";
+  back.appendChild(message);
+  const backFoot = document.createElement("footer");
+  backFoot.className = "paper-page-foot paper-flip-back-foot";
+  backFoot.textContent = `— ${page.no} · PDF —`;
+  back.appendChild(backFoot);
+
+  card.append(front, back);
+  stage.appendChild(card);
+  article.appendChild(stage);
+  updateFlipAccessibility(article, page.no);
+  return { article, body };
+}
+
 window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
   try {
+    const identity = `${payload.root}\0${payload.baseRel}`;
+    if (identity !== documentIdentity) {
+      documentIdentity = identity;
+      flippedPages.clear();
+      pdfPageCache.clear();
+      pdfPagePending.clear();
+    }
+    const paged = payload.paged !== false;
+    const modeChanged = paged !== currentPaged;
+    currentPaged = paged;
     document.body.dataset.theme = payload.dark ? "dark" : "light";
+    const previousError = document.getElementById("reader-error")!;
+    previousError.hidden = true;
+    previousError.textContent = "";
+    document.getElementById("reader-content")!.dataset.mode = paged ? "paged" : "continuous";
     document.documentElement.style.setProperty("--reader-scale", String(Math.min(1.6, Math.max(0.8, payload.fontScale || 1))));
     closeCard();
-    // 先让加载提示完成一帧绘制，再做同步的 Markdown/KaTeX 排版。
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const doc = renderPaper(payload.source);
     const host = document.getElementById("paper-host")!;
+    host.classList.toggle("is-continuous", !paged);
     const fragment = document.createDocumentFragment();
-    if (doc.fmHtml.trim()) {
-      const fm = document.createElement("section");
-      fm.className = "mobile-fm";
-      fm.innerHTML = doc.fmHtml;
-      fragment.appendChild(fm);
-    }
+    const fm = mobileFrontMatter(payload.source, payload.baseRel);
+    if (fm) fragment.appendChild(fm);
     const rootEls: HTMLElement[] = [];
-    for (const page of doc.pages) {
+    const flippedNow: HTMLElement[] = [];
+
+    if (paged) {
+      for (const page of doc.pages) {
+        const { article, body } = createPagedArticle(page, payload);
+        fragment.appendChild(article);
+        rootEls.push(body);
+        if (flippedPages.has(page.no)) flippedNow.push(article);
+      }
+    } else {
       const article = document.createElement("article");
-      article.className = "paper-page";
-      article.dataset.page = String(page.no);
+      article.className = "paper-page paper-continuous";
       const body = document.createElement("div");
       body.className = "paper-page-body md-preview";
-      body.innerHTML = page.html;
+      body.innerHTML = doc.pages.map((page) => page.html).join("\n");
       article.appendChild(body);
-      const footer = document.createElement("footer");
-      footer.className = "paper-page-foot";
-      footer.textContent = doc.hasPages ? `${page.no} / ${page.total}` : "";
-      article.appendChild(footer);
       fragment.appendChild(article);
       rootEls.push(body);
     }
+
     symbols = postProcessPaper(doc, rootEls);
     renderOutline();
     host.replaceChildren(fragment);
+    const pageInput = document.getElementById("page-input") as HTMLInputElement;
+    pageInput.max = String(Math.max(1, doc.pages.length));
+    document.getElementById("page-form")!.hidden = !paged;
     if (ticket !== renderTicket) return { ok: true };
-    // 首屏可交互优先：图片在后台注水，不再阻塞正文显示。
     document.getElementById("reader-loading")!.hidden = true;
     document.getElementById("reader-content")!.hidden = false;
+    if (modeChanged) window.scrollTo({ top: 0, behavior: "instant" });
+    for (const article of flippedNow) {
+      void ensurePdfPage(article, payload, Number(article.dataset.page));
+    }
     void hydrateImagesInBackground(rootEls, payload.root, payload.baseRel, ticket);
     return { ok: true };
   } catch (error) {

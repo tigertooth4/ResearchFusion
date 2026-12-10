@@ -385,6 +385,55 @@ enum CoreService {
         }.value
     }
 
+    /// 文本保存与桌面 proj_write 同口径；notes/ 笔记会同步块引用到 front matter refs。
+    static func saveText(
+        project: ResearchProject,
+        file: FileNode,
+        repository: ProjectRepository,
+        content: String
+    ) async throws -> String {
+        let root = try repository.rootURL(for: project).path
+        let relativePath = file.relativePath
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try relativePath.withCString { relativePointer in
+                    try content.withCString { contentPointer in
+                        let response: TextSaveResponse = try decode(
+                            rf_text_save_json(rootPointer, relativePointer, contentPointer)
+                        )
+                        return response.content
+                    }
+                }
+            }
+            #else
+            try repository.writeText(project: project, file: file, content: content)
+            return content
+            #endif
+        }.value
+    }
+
+    /// 单篇或全库补标签；relativePath 为 nil 时扫描全项目，使用桌面共享 engine 算法。
+    static func backfillBlockLabels(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        relativePath: String? = nil
+    ) async throws -> LabelBackfillStats {
+        let root = try repository.rootURL(for: project).path
+        let relativePath = relativePath ?? ""
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try relativePath.withCString { relativePointer in
+                    try decode(rf_blocks_label_backfill_json(rootPointer, relativePointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func importZotero(
         project: ResearchProject,
         repository: ProjectRepository,

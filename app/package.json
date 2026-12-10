@@ -1,7 +1,7 @@
 {
   "name": "researchfusion",
   "private": true,
-  "version": "0.11.80",
+  "version": "0.11.84",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -33,24 +33,25 @@
     "pdfjs-dist": "^5.6.205",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "remark-stringify": "^11.0.0",
     "turndown": "^7.2.5",
     "turndown-plugin-gfm": "^1.0.2",
     "unified": "^11.0.5",
-    "remark-parse": "^11.0.0",
-    "remark-math": "^6.0.0",
-    "remark-gfm": "^4.0.1",
-    "remark-stringify": "^11.0.0",
-    "unist-util-visit": "^5.2.0"
+    "unist-util-visit": "^5.2.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@tauri-apps/cli": "^2.5.0",
+    "@types/mdast": "^4.0.4",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.0",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.8.0",
-    "vite": "^7.0.0",
-    "@types/mdast": "^4.0.4"
+    "vite": "^7.0.0"
   }
 }

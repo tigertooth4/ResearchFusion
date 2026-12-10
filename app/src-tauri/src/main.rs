@@ -567,6 +567,19 @@ fn proj_remove(root: String, rel: String) -> Result<(), String> {
     }
 }
 
+/// 项目菜单的显式删除入口。与 proj_remove 分开，避免现有文件操作误删项目根目录。
+#[tauri::command]
+fn proj_delete(root: String) -> Result<(), String> {
+    let path = proj_abs(&root, "")?;
+    if path.parent().is_none() {
+        return Err("不允许删除文件系统根目录".into());
+    }
+    if !path.is_dir() {
+        return Err("项目根目录不是文件夹".into());
+    }
+    fs::remove_dir_all(&path).map_err(|e| format!("删除项目目录失败: {e}"))
+}
+
 // ---------- git ----------
 
 #[tauri::command]
@@ -3515,6 +3528,7 @@ fn main() {
             note_cards,
             proj_mkdir,
             proj_remove,
+            proj_delete,
             proj_rename,
             proj_duplicate,
             reveal_in_finder,
@@ -3600,7 +3614,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{author_slug_part, b64_encode, bib_entry_key, ensure_note_stub, group_by_time_gap, handwriting_import_work, note_apply_orientation_work, note_finish_pdf_work, note_scan_build_work, note_scan_finish_work, parse_page_marker, scan_at_slugs, scan_ref_tokens};
+    use super::{author_slug_part, b64_encode, bib_entry_key, ensure_note_stub, group_by_time_gap, handwriting_import_work, note_apply_orientation_work, note_finish_pdf_work, note_scan_build_work, note_scan_finish_work, parse_page_marker, proj_delete, scan_at_slugs, scan_ref_tokens};
     use crate::imaging;
 
     #[test]
@@ -4015,6 +4029,29 @@ mod tests {
         assert_eq!(assets.images, vec!["notes/demo/page-2.jpg", "notes/demo/page-10.jpg"]);
         assert_eq!(assets.pdf.as_deref(), Some("notes/demo/note.scan.pdf"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn proj_delete_removes_project_directory_only_after_validation() {
+        let base = std::env::temp_dir().join(format!("rf-proj-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("demo-project");
+        let sibling = base.join("keep-project");
+        std::fs::create_dir_all(project.join("notes")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(project.join("notes/note.md"), "delete me").unwrap();
+        std::fs::write(sibling.join("keep.md"), "keep me").unwrap();
+
+        proj_delete(project.to_string_lossy().into_owned()).unwrap();
+        assert!(!project.exists());
+        assert_eq!(std::fs::read_to_string(sibling.join("keep.md")).unwrap(), "keep me");
+        assert!(proj_delete(project.to_string_lossy().into_owned()).is_err(), "不存在目录应报错，不能伪报成功");
+
+        let file_path = base.join("not-a-directory");
+        std::fs::write(&file_path, "keep me").unwrap();
+        assert!(proj_delete(file_path.to_string_lossy().into_owned()).unwrap_err().contains("不是文件夹"));
+        assert!(file_path.exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 }
 

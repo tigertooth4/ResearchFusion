@@ -244,7 +244,7 @@ struct LibrarySyncSheet: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
-                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 18)
+                    ProjectIconView(icon: project.icon, fallback: String(project.name.prefix(1)), size: 18, fallbackSystemImage: project.type.symbol)
                     Text(project.name)
                 }
                 if let result = results[project.id] {
@@ -329,6 +329,7 @@ struct LibrarySyncSheet: View {
                 )
                 results[project.id] = report.summary
                 store.rebuildIndex(for: project)
+                store.refreshProjectAppearances()
             } catch {
                 results[project.id] = error.localizedDescription
             }
@@ -352,6 +353,7 @@ struct LibrarySyncSheet: View {
                 )
                 results[project.id] = report.summary
                 store.rebuildIndex(for: project)
+                store.refreshProjectAppearances()
             } catch {
                 results[project.id] = error.localizedDescription
             }

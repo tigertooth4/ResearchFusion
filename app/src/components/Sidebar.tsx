@@ -30,6 +30,7 @@ import { invalidateMentionCache } from "./PaperReader";
 import { convertFinish, convertProgress, convertStart, emitPdfConverted } from "../lib/convertBus";
 import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
+import FileTypeIcon from "./FileTypeIcon";
 import { tablerName } from "../lib/projectAppearance";
 
 // —— 收藏（按项目根目录持久化到 localStorage） ——
@@ -60,6 +61,7 @@ interface Props {
   onSelect: (root: string) => void;
   onRenameProject: (root: string, name: string) => void;
   onDeleteProject: (root: string) => void;
+  onDeleteProjectFromDisk: (root: string) => void;
   onToggleFavorite: (root: string) => void;
   onEditAppearance: (root: string, tab: "icon" | "cover") => void;
   onOpenProject: () => void;
@@ -111,25 +113,6 @@ function FolderIcon({ open }: { open: boolean }) {
       ) : (
         <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
       )}
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="13"
-      height="13"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M3.5 1.5h6l3 3v9a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1z" />
-      <path d="M9.5 1.5v3h3" />
     </svg>
   );
 }
@@ -206,7 +189,7 @@ function TreeRows({
               title={it.rel}
             >
               <span className="shrink-0 opacity-70" style={{ color: it.kind === "dir" ? "var(--accent)" : undefined }}>
-                {it.kind === "dir" ? <FolderIcon open={!!ctx.open[it.id]} /> : <FileIcon />}
+                {it.kind === "dir" ? <FolderIcon open={!!ctx.open[it.id]} /> : <FileTypeIcon fileName={it.name} />}
               </span>
               {editingThis && ctx.editing?.mode === "rename" ? (
                 <span className="min-w-0 flex-1" onClick={(e) => e.stopPropagation()}>
@@ -263,6 +246,7 @@ export default function Sidebar(props: Props) {
     onSelect,
     onRenameProject,
     onDeleteProject,
+    onDeleteProjectFromDisk,
     onToggleFavorite,
     onEditAppearance,
     onOpenProject,
@@ -285,7 +269,8 @@ export default function Sidebar(props: Props) {
   const tree = activeRoot ? (trees[activeRoot] ?? []) : [];
   const [favAll, setFavAll] = useState<Record<string, string[]>>(loadFavs);
   const favorites = activeRoot ? (favAll[activeRoot] ?? []) : [];
-  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  // 项目树是单项目手风琴：目录与箭头共用唯一的展开根路径，切换项目时旧项目立即恢复右箭头。
+  const [expandedProjectRoot, setExpandedProjectRoot] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; project: ProjectMeta } | null>(null);
   const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -360,7 +345,7 @@ export default function Sidebar(props: Props) {
   }, [activeRoot, refreshTree, showHidden]);
 
   useEffect(() => {
-    const expandedRoots = projects.filter((project) => expandedProjects[project.root]).map((project) => project.root);
+    const expandedRoots = activeRoot && expandedProjectRoot === activeRoot ? [activeRoot] : [];
     if (expandedRoots.length === 0) return;
     let dead = false;
     Promise.all(expandedRoots.map((root) => projList(root, showHidden))).then((results) => {
@@ -372,7 +357,7 @@ export default function Sidebar(props: Props) {
       });
     }).catch((e) => fail(e, "读取项目失败"));
     return () => { dead = true; };
-  }, [expandedProjects, projects, refreshTree, showHidden]);
+  }, [activeRoot, expandedProjectRoot, refreshTree, showHidden]);
 
   // 点击别处关闭右键菜单
   useEffect(() => {
@@ -422,7 +407,7 @@ export default function Sidebar(props: Props) {
     if (newPageSignal > lastPageSignal.current) {
       lastPageSignal.current = newPageSignal;
       if (activeRoot) {
-        setExpandedProjects((prev) => ({ ...prev, [activeRoot]: true }));
+        setExpandedProjectRoot(activeRoot);
         beginEdit("newFile", "");
       }
     }
@@ -797,7 +782,7 @@ export default function Sidebar(props: Props) {
   );
 
   // v0.11.68：工具条改为悬浮停靠坞——渲染到 App 主栏底部的挂载点（仅活动项目展开时可见）
-  const dockVisible = !!activeRoot && !!expandedProjects[activeRoot];
+  const dockVisible = !!activeRoot && expandedProjectRoot === activeRoot;
   const toolsDock = toolsDockEl && dockVisible
     ? createPortal(
         <div className="notion-project-tools is-dock" role="toolbar" aria-label="项目工具">
@@ -879,7 +864,7 @@ export default function Sidebar(props: Props) {
                     onOpenFile(f.rel);
                   }}
                 >
-                  <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}><FileIcon /></span>
+                  <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}><FileTypeIcon fileName={f.rel} /></span>
                   <span className="min-w-0 flex-1 truncate text-left">{f.rel.split("/").pop()}</span>
                   <span className="ml-1 shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
                     {projects.find((p) => p.root === f.root)?.name}
@@ -925,7 +910,7 @@ export default function Sidebar(props: Props) {
           )}
           {visibleProjects.map((project) => {
             const selected = project.root === activeRoot;
-            const expanded = !!expandedProjects[project.root];
+            const expanded = selected && expandedProjectRoot === project.root;
             return (
               <div key={project.root}>
                 <div className={`notion-project-row group ${selected ? "is-active" : ""}`}>
@@ -937,7 +922,7 @@ export default function Sidebar(props: Props) {
                       aria-expanded={expanded}
                       onClick={() => {
                         onSelect(project.root);
-                        setExpandedProjects((current) => ({ ...current, [project.root]: !current[project.root] }));
+                        setExpandedProjectRoot((current) => current === project.root ? null : project.root);
                       }}
                     >
                       <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
@@ -991,6 +976,7 @@ export default function Sidebar(props: Props) {
           <button className="notion-menu-item" onClick={() => { navigator.clipboard.writeText(projectMenu.project.root).then(() => onInfo("已复制项目路径")).catch((e) => onError(String(e))); setProjectMenu(null); }}>复制项目路径</button>
           <div className="my-1 border-t border-[var(--border)]" />
           <button className="notion-menu-item notion-menu-danger" onClick={() => { onDeleteProject(projectMenu.project.root); setProjectMenu(null); }}>从列表移除…</button>
+          <button className="notion-menu-item notion-menu-danger" onClick={() => { onDeleteProjectFromDisk(projectMenu.project.root); setProjectMenu(null); }}>删除项目…</button>
         </div>
       )}
     </aside>

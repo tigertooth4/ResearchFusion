@@ -12,11 +12,15 @@ struct DocumentView: View {
     @State private var savedContent = ""
     @State private var didLoadText = false
     @State private var isEditing = false
+    /// Markdown 编辑侧的子模式：渲染查看当前草稿，或回到源码编辑。
+    @State private var markdownEditMode: MarkdownEditMode = .code
     @State private var fileURL: URL?
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var savedNotice = false
     @State private var fontScale = 1.0
+    /// 与桌面默认一致：Markdown 首次进入使用页面模式。
+    @State private var isPaged = true
     @State private var isConverting = false
     @State private var conversionResult: PDFConvertResult?
     @State private var convertedDocument: DocumentRoute?
@@ -50,7 +54,7 @@ struct DocumentView: View {
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if kind.supportsEditing {
+            if kind.supportsEditing && kind != .markdown {
                 ToolbarItem(placement: .primaryAction) {
                     Button(isEditing ? "完成" : "编辑") {
                         if isEditing { save() }
@@ -76,6 +80,43 @@ struct DocumentView: View {
                 ToolbarItem(placement: .secondaryAction) {
                     ShareLink(item: fileURL) { Label("分享文件", systemImage: "square.and.arrow.up") }
                 }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if kind == .markdown && loadError == nil {
+                HStack(spacing: 10) {
+                    Picker("阅读或编辑", selection: Binding(
+                        get: { isEditing },
+                        set: { editing in
+                            if isEditing && !editing { save() }
+                            isEditing = editing
+                        }
+                    )) {
+                        Text("阅读").tag(false)
+                        Text("编辑").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("阅读或编辑模式")
+
+                    if isEditing {
+                        Picker("渲染或代码", selection: $markdownEditMode) {
+                            Text("渲染").tag(MarkdownEditMode.rendered)
+                            Text("代码").tag(MarkdownEditMode.code)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityLabel("渲染或代码编辑模式")
+                    } else {
+                        Picker("页面或连续", selection: $isPaged) {
+                            Text("页面").tag(true)
+                            Text("连续").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityLabel("页面或连续阅读模式")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(.bar)
             }
         }
         .navigationDestination(item: $convertedDocument) { route in
@@ -139,7 +180,7 @@ struct DocumentView: View {
 
     @ViewBuilder
     private var textDocument: some View {
-        if isEditing {
+        if isEditing && markdownEditMode == .code {
             TextEditor(text: $content)
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
@@ -163,6 +204,9 @@ struct DocumentView: View {
                 baseRel: file.relativePath,
                 dark: colorScheme == .dark,
                 fontScale: fontScale,
+                // 编辑侧的“渲染”是草稿预览，使用连续阅读面；真正的分页/连续仍是阅读侧子模式。
+                paged: isEditing ? false : isPaged,
+                originalPDFURL: store.repository.originalPDF(project: project, file: file),
                 onCite: openCite
             )
             .ignoresSafeArea(edges: .bottom)
@@ -243,13 +287,23 @@ struct DocumentView: View {
     }
 
     private func save() {
-        do {
-            try store.repository.writeText(project: project, file: file, content: content)
-            savedContent = content
-            savedNotice = true
-            store.rebuildIndex(for: project)
-        } catch {
-            loadError = error.localizedDescription
+        let submitted = content
+        Task {
+            do {
+                let saved = try await CoreService.saveText(
+                    project: project,
+                    file: file,
+                    repository: store.repository,
+                    content: submitted
+                )
+                // 共享核心可能为 notes/ 补入 refs；只有用户未继续键入时才替换编辑器文本。
+                if content == submitted { content = saved }
+                savedContent = saved
+                savedNotice = true
+                store.rebuildIndex(for: project)
+            } catch {
+                loadError = error.localizedDescription
+            }
         }
     }
 
@@ -272,6 +326,11 @@ struct DocumentView: View {
             isConverting = false
         }
     }
+}
+
+private enum MarkdownEditMode: Hashable {
+    case rendered
+    case code
 }
 
 private enum DocumentKind {

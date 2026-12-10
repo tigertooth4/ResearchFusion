@@ -13,6 +13,7 @@
 //  - 嵌套区块：外层围栏加长（:::: {.theorem} 包 ::: {.remark}），闭合行只关长度 ≤ 它的层
 //    （Pandoc 同规则，冒号 ≥3 个即可）
 import { renderMdHtml, convertLatexDelims } from "./markdownRender";
+import { splitFrontMatter } from "./frontMatter";
 // v0.11.67：mdast 归一化层（改进方案 P0）——parse 一次成树、规则改写，替代行级状态机
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.17：围栏解析（fenceKind / 开闭判定 / kind 表）唯一事实来源
@@ -56,7 +57,6 @@ export interface PaperPage {
 }
 
 export interface PaperDoc {
-  fmHtml: string;
   pages: PaperPage[];
   symbols: PaperSymbols;
   hasPages: boolean; // 原文是否带分页标记
@@ -67,61 +67,7 @@ export interface PaperDoc {
 // v0.11.76：BLOCK_START_RE / BlockMatch / matchBlockStart / envBlockEnd 迁入 fenceParse.ts
 // （围栏解析唯一事实来源）；paper.ts 不再保留第二份实现。
 
-// ---------- front matter ----------
-
-function parseFrontMatter(text: string): { fmHtml: string; body: string } {
-  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (!fm) return { fmHtml: "", body: text };
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const rows: string[] = [];
-  let lastKey: string | null = null; // 值为空、由后续 `- item` 列表项补全的 key（authors 等）
-  let pending: string[] = [];
-  const flushList = () => {
-    if (lastKey && pending.length) {
-      // v0.10.40：tags 的列表写法（tags:\n  - "a"）同样走 chip，且 chip HTML 不得再被 esc
-      const inner = lastKey === "tags"
-        ? pending.map((t) => `<span class="md-fm-chip">${esc(t)}</span>`).join(" ")
-        : esc(pending.join(", "));
-      rows.push(`<div class="md-fm-row"><span class="md-fm-key">${esc(lastKey)}</span><span class="md-fm-val">${inner}</span></div>`);
-    }
-    lastKey = null;
-    pending = [];
-  };
-  for (const line of fm[1].split(/\r?\n/)) {
-    // 列表续行：`  - "作者"`（Rust 端 authors 输出的格式）
-    const item = line.match(/^\s+-\s*["']?(.*?)["']?\s*$/);
-    if (item && lastKey) {
-      pending.push(item[1]);
-      continue;
-    }
-    const m = line.match(/^([A-Za-z_一-龥][\w一-龥-]*)\s*:\s*(.*)$/);
-    if (!m) {
-      lastKey = null;
-      pending = [];
-      continue;
-    }
-    flushList();
-    lastKey = m[1];
-    let v = m[2].trim().replace(/^["'](.*)["']$/, "$1");
-    if (m[1] === "tags") {
-      // v0.10.40：chip HTML 直接作值插入——此前统一走 esc(v) 把 <span> 转义成字面文本（截图 bug）
-      const t = v.match(/^\[(.*)\]$/);
-      const tags = t ? t[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
-      if (tags.length) {
-        rows.push(`<div class="md-fm-row"><span class="md-fm-key">${esc(m[1])}</span><span class="md-fm-val">${tags.map((t2) => `<span class="md-fm-chip">${esc(t2)}</span>`).join(" ")}</span></div>`);
-        lastKey = null;
-      }
-      // tags 值为空（列表写法 tags: + 后续 - item）时保留 lastKey，由 flushList 补渲染
-      continue;
-    }
-    if (v) {
-      rows.push(`<div class="md-fm-row"><span class="md-fm-key">${esc(m[1])}</span><span class="md-fm-val">${esc(v)}</span></div>`);
-      lastKey = null;
-    }
-  }
-  flushList();
-  return { fmHtml: rows.length ? `<div class="md-fm">${rows.join("")}</div>` : "", body: text.slice(fm[0].length) };
-}
+// Frontmatter 的解析、编辑与序列化统一在 frontMatter.ts；分页正文只取拆分后的 body。
 
 // ---------- 参考文献区解析 ----------
 
@@ -956,7 +902,7 @@ function normalizeCrossPageFences(md: string): string {
 }
 
 export function renderPaper(text: string): PaperDoc {
-  const { fmHtml, body: rawBody } = parseFrontMatter(text);
+  const { body: rawBody } = splitFrontMatter(text);
   const { body: body0, entries } = extractReferences(rawBody);
   // v0.10.80：渲染期不再做公式自动识别（孤儿编号行 / $$ 块首 (N) / 行内编号提升 / 正文 (N)→@eq）。
   // 用户定案精简：没加 {#eq:…} 标签的公式一律原样渲染；编号与引用一律以转换期写进 md 的
@@ -1033,7 +979,7 @@ export function renderPaper(text: string): PaperDoc {
     const lastPage = pages[pages.length - 1];
     if (lastPage) lastPage.html += refsHtml;
   }
-  const doc: PaperDoc = { fmHtml, pages, symbols, hasPages: parts.length > 1 };
+  const doc: PaperDoc = { pages, symbols, hasPages: parts.length > 1 };
   // 标签与 DOM 后处理需要的信息挂在内部字段（postProcessPaper 用）
   (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__labels = labels;
   (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__ctx = ctx;

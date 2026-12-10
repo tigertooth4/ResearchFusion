@@ -4,12 +4,15 @@ import { imageDataUrl, noteCompareAssets, pdfDataUrl } from "../lib/bridge";
 import { hydrateImages } from "../lib/markdownRender";
 import { postProcessPaper, renderPaper } from "../lib/paper";
 import type { NoteCompareAssets } from "../lib/types";
+import FrontMatterEditor from "./FrontMatterEditor";
+import { citeKeyOfRel } from "../lib/citeKey";
 
 interface Props {
   md: string;
   root: string;
   rel: string;
   appDark?: boolean;
+  onChange?: (markdown: string) => void;
 }
 
 function ImagePageBack({ root, rel, active }: { root: string; rel: string; active: boolean }) {
@@ -92,7 +95,7 @@ export function PdfPageBack({ doc, pageNo, active }: { doc: PDFDocumentProxy; pa
   );
 }
 
-export default function FlipCompare({ md, root, rel, appDark }: Props) {
+export default function FlipCompare({ md, root, rel, appDark, onChange }: Props) {
   const doc = useMemo(() => renderPaper(md), [md]);
   const [assets, setAssets] = useState<NoteCompareAssets>({ images: [], pdf: null });
   const [assetError, setAssetError] = useState(false);
@@ -233,8 +236,10 @@ export default function FlipCompare({ md, root, rel, appDark }: Props) {
                 <div className={`flip-card ${isFlipped ? "is-flipped" : ""}`}>
                   <div className="flip-face flip-front paper-page">
                     <div className="flip-face-scroll">
-                      {index === 0 && doc.fmHtml && (
-                        <div className="flip-front-matter" dangerouslySetInnerHTML={{ __html: doc.fmHtml }} />
+                      {index === 0 && (
+                        <div className="flip-front-matter">
+                          <FrontMatterEditor markdown={md} citeKey={citeKeyOfRel(rel)} onChange={(next) => onChange?.(next)} />
+                        </div>
                       )}
                       <div
                         ref={(el) => {

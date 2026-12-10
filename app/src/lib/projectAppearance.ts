@@ -1,4 +1,5 @@
 import catalog from "../assets/tabler-icons.json";
+import { projRead, projWrite } from "./bridge";
 
 export interface TablerIconEntry {
   n: string;
@@ -10,6 +11,32 @@ export const PROJECT_ICON_FILE = ".project-icon.json";
 export const COVER_FILE = ".cover.jpg";
 /** v0.11.64 之前的可见封面名：读取时由后端迁移为 .cover.jpg */
 export const LEGACY_COVER_FILE = "cover.jpg";
+
+/** 项目根目录中的可同步元数据。旧文件没有 favorite 时保留本机原值，完成平滑迁移。 */
+export interface ProjectFileMetadata {
+  icon?: string | null;
+  favorite?: boolean;
+  [key: string]: unknown;
+}
+
+export async function readProjectFileMetadata(root: string): Promise<ProjectFileMetadata | null> {
+  try {
+    const parsed = JSON.parse(await projRead(root, PROJECT_ICON_FILE)) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as ProjectFileMetadata : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 合并写入而不是覆盖整个 JSON，避免更换图标时丢掉最爱，或改写未来的扩展字段。 */
+export async function writeProjectFileMetadata(
+  root: string,
+  patch: Partial<ProjectFileMetadata>,
+  fallback: ProjectFileMetadata = {},
+): Promise<void> {
+  const current = await readProjectFileMetadata(root) ?? fallback;
+  await projWrite(root, PROJECT_ICON_FILE, JSON.stringify({ ...current, ...patch }, null, 2));
+}
 
 export const TABLER_ICONS = (catalog as { icons: TablerIconEntry[] }).icons;
 const codepoints = new Map(TABLER_ICONS.map((icon) => [icon.n, icon.c]));

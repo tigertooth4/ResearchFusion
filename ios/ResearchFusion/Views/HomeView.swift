@@ -301,8 +301,8 @@ struct HomeView: View {
     @ViewBuilder
     private var recentContent: some View {
         let pages = recentPageItems
-        if pages.isEmpty && store.recentProjects.isEmpty {
-            NotionHintRow(text: "打开项目或页面后，可从这里一键返回")
+        if pages.isEmpty {
+            NotionHintRow(text: "最近打开的 5 个文件会保留在这里")
         } else {
             ForEach(pages.prefix(5)) { item in
                 Button {
@@ -318,20 +318,6 @@ struct HomeView: View {
                 .buttonStyle(.plain)
             }
 
-            ForEach(store.recentProjects) { project in
-                NavigationLink(value: project) {
-                    NotionRow(
-                        symbol: project.type.symbol,
-                        title: project.name,
-                        accessory: .chevron,
-                        tablerIcon: project.icon
-                    )
-                }
-                .buttonStyle(.plain)
-                .simultaneousGesture(TapGesture().onEnded {
-                    store.recordOpen(project)
-                })
-            }
         }
     }
 
@@ -501,17 +487,9 @@ private struct NotionRow: View {
     var body: some View {
         HStack(spacing: 9) {
             // 图标槽位统一：Tabler 字形与 SF 符号同字号、同占位框，标题起始位置才对齐。
-            Group {
-                if TablerIcons.character(tablerIcon) != nil {
-                    // v0.6.1：图标与 15pt 标题视觉同大（同点号图标偏小，需略大）
-                    ProjectIconView(icon: tablerIcon, fallback: "", size: 19)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 23, height: 23)
+            // 自定义 Tabler 与项目类型符号共用同一槽位；资源异常时也保持两端一致的类型图标。
+            ProjectIconView(icon: tablerIcon, fallback: "", size: 19, fallbackSystemImage: symbol)
+                .frame(width: 23, height: 23)
 
             Text(title)
                 .font(.system(size: 15, weight: .medium))
