@@ -6,10 +6,21 @@ struct ZoteroLibraryView: View {
     let project: ResearchProject
     let onImport: (ZoteroImportResult) -> Void
 
+    /// v0.6.14：两个来源——在线库（Zotero Web API，有标题/作者等元数据）与
+    /// WebDAV 备份（只有附件 zip，适合条目没同步到 zotero.org 或 API Key 不可用的场景）
+    private enum Source: String, CaseIterable, Identifiable {
+        case api = "在线库"
+        case dav = "WebDAV 备份"
+        var id: String { rawValue }
+    }
+
+    @State private var source: Source = .api
     @State private var items: [ZoteroItem] = []
+    @State private var davItems: [ZoteroDavItem] = []
+    @State private var davLoaded = false
     @State private var query = ""
     @State private var isLoading = false
-    @State private var importingKey: String?
+    @State private var importingID: String?
     @State private var errorMessage: String?
 
     private var filtered: [ZoteroItem] {
@@ -23,64 +34,47 @@ struct ZoteroLibraryView: View {
         }
     }
 
+    private var filteredDav: [ZoteroDavItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return davItems }
+        return davItems.filter { $0.key.lowercased().contains(needle) || $0.path.lowercased().contains(needle) }
+    }
+
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading && items.isEmpty {
-                    ProgressView("正在读取 Zotero 文献库…")
-                } else if let errorMessage, items.isEmpty {
-                    ContentUnavailableView {
-                        Label("无法读取 Zotero", systemImage: "books.vertical")
-                    } description: {
-                        Text(errorMessage)
-                    } actions: {
-                        Button("重试") { Task { await load() } }
+            VStack(spacing: 0) {
+                Picker("来源", selection: $source) {
+                    ForEach(Source.allCases) { item in
+                        Text(item.rawValue).tag(item)
                     }
-                    .padding()
-                } else if filtered.isEmpty {
-                    ContentUnavailableView("没有匹配文献", systemImage: "magnifyingglass")
-                } else {
-                    List(filtered) { item in
-                        Button { Task { await importItem(item) } } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.title).font(.headline).lineLimit(3)
-                                    Text([item.creators, item.year].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                    Label(
-                                        item.pdfKey == nil ? "仅元数据" : "含 PDF 附件",
-                                        systemImage: item.pdfKey == nil ? "doc.text" : "doc.richtext"
-                                    )
-                                    .font(.caption2).foregroundStyle(item.pdfKey == nil ? .secondary : Color.accentColor)
-                                }
-                                Spacer()
-                                if importingKey == item.key {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: item.pdfKey == nil ? "square.and.arrow.down" : "arrow.down.doc")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(importingKey != nil)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Group {
+                    switch source {
+                    case .api: apiContent
+                    case .dav: davContent
                     }
-                    .refreshable { await load() }
                 }
             }
             .navigationTitle("从 Zotero 导入")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "标题、作者、年份或 key")
+            .searchable(text: $query, prompt: source == .api ? "标题、作者、年份或 key" : "附件 key")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(isLoading || importingKey != nil)
+                        .disabled(isLoading || importingID != nil)
                 }
             }
             .task { if items.isEmpty { await load() } }
-            .alert("导入未完成", isPresented: Binding(get: { errorMessage != nil && !items.isEmpty }, set: { if !$0 { errorMessage = nil } })) {
+            .onChange(of: source) { _, newValue in
+                if newValue == .dav && !davLoaded {
+                    Task { await load() }
+                }
+            }
+            .alert("导入未完成", isPresented: Binding(get: { errorMessage != nil && hasContent }, set: { if !$0 { errorMessage = nil } })) {
                 Button("知道了", role: .cancel) { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
@@ -88,11 +82,129 @@ struct ZoteroLibraryView: View {
         }
     }
 
+    private var hasContent: Bool {
+        source == .api ? !items.isEmpty : !davItems.isEmpty
+    }
+
+    // MARK: - 在线库（Zotero Web API）
+
+    @ViewBuilder
+    private var apiContent: some View {
+        if isLoading && items.isEmpty {
+            ProgressView("正在读取 Zotero 文献库…")
+        } else if let errorMessage, items.isEmpty {
+            ContentUnavailableView {
+                Label("无法读取 Zotero", systemImage: "books.vertical")
+            } description: {
+                Text(errorMessage)
+            } actions: {
+                Button("重试") { Task { await load() } }
+            }
+            .padding()
+        } else if filtered.isEmpty {
+            ContentUnavailableView("没有匹配文献", systemImage: "magnifyingglass")
+        } else {
+            List(filtered) { item in
+                Button { Task { await importItem(item) } } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(item.title).font(.headline).lineLimit(3)
+                            Text([item.creators, item.year].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Label(
+                                item.pdfKey == nil ? "仅元数据" : "含 PDF 附件",
+                                systemImage: item.pdfKey == nil ? "doc.text" : "doc.richtext"
+                            )
+                            .font(.caption2).foregroundStyle(item.pdfKey == nil ? .secondary : Color.accentColor)
+                        }
+                        Spacer()
+                        if importingID == item.key {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: item.pdfKey == nil ? "square.and.arrow.down" : "arrow.down.doc")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(importingID != nil)
+            }
+            .refreshable { await load() }
+        }
+    }
+
+    // MARK: - WebDAV 备份（仅附件 zip）
+
+    @ViewBuilder
+    private var davContent: some View {
+        if isLoading && davItems.isEmpty {
+            ProgressView("正在读取 WebDAV 上的 Zotero 备份…")
+        } else if let errorMessage, davItems.isEmpty {
+            ContentUnavailableView {
+                Label("无法读取 WebDAV 备份", systemImage: "externaldrive.badge.icloud")
+            } description: {
+                Text(errorMessage)
+            } actions: {
+                Button("重试") { Task { await load() } }
+            }
+            .padding()
+        } else if filteredDav.isEmpty {
+            ContentUnavailableView("没有匹配附件", systemImage: "magnifyingglass")
+        } else {
+            List {
+                Section {
+                    ForEach(filteredDav) { item in
+                        Button { Task { await importDavItem(item) } } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.zipper")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(item.key).font(.headline.monospaced()).lineLimit(1)
+                                    Text(davSubtitle(item))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                if importingID == item.path {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.down.doc")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(importingID != nil)
+                    }
+                } footer: {
+                    Text("备份里只有附件 zip，没有标题；导入后标题取自 zip 内 PDF 文件名（Zotero 默认命名：作者 - 年份 - 标题）。")
+                }
+            }
+            .refreshable { await load() }
+        }
+    }
+
+    private func davSubtitle(_ item: ZoteroDavItem) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)
+        guard item.mtimeMs > 0 else { return size }
+        let date = Date(timeIntervalSince1970: TimeInterval(item.mtimeMs) / 1000)
+        return "\(size) · \(date.formatted(date: .abbreviated, time: .omitted))"
+    }
+
+    // MARK: - 加载与导入
+
     private func load() async {
         isLoading = true
-        if !items.isEmpty { errorMessage = nil }
+        if hasContent { errorMessage = nil }
         do {
-            items = try await CoreService.zoteroItems(configuration: AppSettings.zoteroConfiguration)
+            switch source {
+            case .api:
+                items = try await CoreService.zoteroItems(configuration: AppSettings.zoteroConfiguration)
+            case .dav:
+                davItems = try await CoreService.zoteroDavItems(configuration: AppSettings.zoteroConfiguration)
+                davLoaded = true
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -101,7 +213,7 @@ struct ZoteroLibraryView: View {
     }
 
     private func importItem(_ item: ZoteroItem) async {
-        importingKey = item.key
+        importingID = item.key
         errorMessage = nil
         do {
             let result = try await CoreService.importZotero(
@@ -116,6 +228,25 @@ struct ZoteroLibraryView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-        importingKey = nil
+        importingID = nil
+    }
+
+    private func importDavItem(_ item: ZoteroDavItem) async {
+        importingID = item.path
+        errorMessage = nil
+        do {
+            let result = try await CoreService.importZoteroDav(
+                project: project,
+                repository: store.repository,
+                configuration: AppSettings.zoteroConfiguration,
+                path: item.path
+            )
+            store.rebuildIndex(for: project)
+            onImport(result)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        importingID = nil
     }
 }

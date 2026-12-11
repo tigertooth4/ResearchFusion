@@ -60,7 +60,22 @@ struct FileNode: Identifiable, Hashable {
     var id: String { relativePath }
 
     var symbol: String {
-        if isDirectory { return "folder" }
+        if isDirectory {
+            // v0.6.16：一级子目录按名称用固定 SF Symbol（与桌面 v0.11.88 的 Lucide 映射一一对应），
+            // 仅 relativePath 不含「/」的顶层目录启用；二级及更深目录、未知一级目录回退文件夹图标。
+            if !relativePath.contains("/") {
+                switch name {
+                case "literature": return "book"            // book-open 翻开的书
+                case "notes": return "notebook"             // notebook-pen 笔记本+笔
+                case "ai-chats": return "message"           // messages-square 对话气泡
+                case "ideas": return "lightbulb"            // lightbulb 灯泡
+                case "computation": return "sum"            // sigma Σ 符号计算
+                case "writing": return "pencil.line"        // pen-line 笔+线
+                default: break
+                }
+            }
+            return "folder"
+        }
         switch name.pathExtension.lowercased() {
         case "pdf": return "doc.richtext"
         case "md", "txt": return "text.alignleft"

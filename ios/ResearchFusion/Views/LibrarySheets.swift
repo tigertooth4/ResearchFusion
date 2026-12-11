@@ -215,7 +215,9 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("关于") {
-                    LabeledContent("版本", value: "ResearchFusion iOS 0.4.1")
+                    // v0.6.15：版本号读自 Bundle（跟随 pbxproj 的 MARKETING_VERSION），
+                    // 替换硬编码的过期「0.4.1」，今后升版本号此处自动更新
+                    LabeledContent("版本", value: "ResearchFusion iOS \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知")")
                     LabeledContent("界面", value: "SwiftUI · iOS 17+")
                 }
             }

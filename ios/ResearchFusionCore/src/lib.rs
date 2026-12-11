@@ -638,6 +638,32 @@ pub extern "C" fn rf_zotero_import_json(
     })
 }
 
+/// v0.6.14：列出 WebDAV 上 Zotero 备份的附件 zip（不经 Zotero Web API）
+#[no_mangle]
+pub extern "C" fn rf_zotero_dav_list_json(config_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: ZoteroRequest = json_arg(config_json)?;
+        let items = zotweb::zotero_dav_list_work(&request.config())?;
+        Ok(json!({ "items": items }))
+    })
+}
+
+/// v0.6.14：从 WebDAV 备份直接导入一条附件 zip（path 来自 rf_zotero_dav_list_json）
+#[no_mangle]
+pub extern "C" fn rf_zotero_dav_import_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    path: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: ZoteroRequest = json_arg(config_json)?;
+        let path = string_arg(path)?;
+        let result = zotweb::zotero_dav_import_work(&request.config(), &root, &path)?;
+        json_value(result)
+    })
+}
+
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn rf_paddle_ocr_doc_json(

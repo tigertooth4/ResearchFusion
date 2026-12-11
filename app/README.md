@@ -9,6 +9,23 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
+## 当前版本：v0.11.88（2026-12-11）
+
+### 侧栏一级子目录语义图标
+
+- 侧栏文件树中，项目的一级子目录按名称映射为 Lucide 图标（24×24 视口、2 描边、渲染 14px，与文件夹图标视觉粗细一致，颜色仍继承主题强调色）：`literature` → book-open（翻开的书）、`notes` → notebook-pen（笔记本+笔）、`ai-chats` → messages-square（对话气泡）、`ideas` → lightbulb（灯泡）、`computation` → sigma（Σ，符号计算）、`writing` → pen-line（笔+线）
+- 仅当 `depth === 0` 且目录名匹配时启用；二级及更深目录（如 `literature/xxx1983`）继续使用原来的开合文件夹图标，未知一级目录也回退文件夹图标
+- 展开/收起不影响这些固定图标（书籍等本身无开合语义）
+- 验证：Rust 未改动（跳过 cargo test）；tsc + vite build 通过
+
+## 当前版本：v0.11.87（2026-12-11）
+
+### 共享层新增 WebDAV Zotero 备份直取（iOS v0.6.14 开放入口）
+
+- **背景**：Zotero 导入的元数据走 api.zotero.org、全文走 WebDAV zip；但条目没同步到 zotero.org、或 API Key 不可用时，在线列表为空。WebDAV 备份（`zotero/<uid>/<key>.zip`，兼容标准 `zotero/<key>.zip`）本身即可作为导入来源
+- **新增**（`zotweb.rs`，桌面与 iOS 共享）：`zotero_dav_list_work` 列出备份里全部附件 zip（key/大小/修改时间，新→旧）；`zotero_dav_import_work` 直接取 zip → 解出 PDF → 按 Zotero 默认文件名「作者 - 年份 - 标题」解析元数据建 `literature/<slug>/` 三件套（paper.md 带 `source: "zotero-webdav:<path>"` 标记，重复导入先查标记直接判 already，不重复下载）；桌面界面本轮不开放入口，iOS v0.6.14 在「从 Zotero 导入」面板提供「WebDAV 备份」选项卡
+- **验证**：新增 3 个单测（两种布局混排列表、文件名三段解析、端到端导入＋重复导入短路），cargo test 全绿
+
 ## 当前版本：v0.11.86（2026-12-11）
 
 ### 修复 Zotero 误填邮箱/用户名导致 400 Invalid user ID
@@ -16,10 +33,6 @@
 - **症状**（iOS 实测截图）：从 Zotero 导入报 `Zotero API HTTP 400 Bad Request（https://api.zotero.org/users/tigertooth4@gmail.com/items?...）: Invalid user ID`——设置里的 Zotero User ID 填成了邮箱，被原样拼进 `/users/{id}` 路径
 - **修复**（`zotweb.rs`，桌面与 iOS 共享同一份实现）：`resolve_user_id` 现在只接受**纯数字**的配置值；留空或误填邮箱/用户名时一律改用 API Key 调 `/keys/{key}` 自动解析出数字 userID，桌面端同样受益
 - **验证**：新增单测 `non_numeric_user_id_falls_back_to_key_resolution`（邮箱配置必须走 `/keys` 解析）；cargo test 全绿。iOS 端同一修复随 v0.6.13 发布（另含封面「更换封面」按钮文字被裁剪修复与设置页提示语更新）
-
-### 项目一级子目录按类型显示 Lucide 图标（v0.11.86）
-
-- **侧栏项目树**：一级子目录按名称映射 Lucide 图标——`literature` → book-open、`notes` → notebook-pen、`ai-chats` → messages-square、`ideas` → lightbulb、`computation` → sigma、`writing` → pen-line；二级及更深目录、未知一级目录继续使用原开合文件夹图标，颜色仍继承主题强调色
 
 ## 当前版本：v0.11.85（2026-12-10）
 

@@ -24,6 +24,10 @@ char *rf_settings_download_json(const char *config_json);
 char *rf_zotero_list_json(const char *config_json);
 char *rf_zotero_import_json(const char *root, const char *config_json, const char *key);
 
+/// v0.6.14：WebDAV 备份直取（不经 Zotero Web API）；path 来自 rf_zotero_dav_list_json 返回项
+char *rf_zotero_dav_list_json(const char *config_json);
+char *rf_zotero_dav_import_json(const char *root, const char *config_json, const char *path);
+
 /// 手写 PaddleOCR：config_json: {"url":"…","token":"…"}；返回 {md,json}。
 char *rf_paddle_ocr_doc_json(const char *root, const char *pdf_rel, const char *config_json);
 

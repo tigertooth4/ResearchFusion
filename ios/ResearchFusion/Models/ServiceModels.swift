@@ -242,6 +242,20 @@ struct ZoteroImportResult: Decodable {
     let error: String?
 }
 
+/// v0.6.14：WebDAV Zotero 备份里的一条附件 zip（不经 Zotero Web API，无标题元数据）
+struct ZoteroDavItem: Decodable, Identifiable, Hashable {
+    let key: String
+    let path: String
+    let size: Int64
+    let mtimeMs: Int64
+    var id: String { path }
+}
+
+struct ZoteroDavListResponse: Decodable {
+    let items: [ZoteroDavItem]?
+    let error: String?
+}
+
 struct PDFConvertResult: Decodable {
     let mdPath: String
     let pages: UInt32

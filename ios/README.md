@@ -1,6 +1,29 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.13**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.16**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.16（2026-12-11）
+
+### 项目一级子目录语义图标
+
+- 项目文件列表中，一级子目录按名称用固定 SF Symbol，与桌面 v0.11.88 的 Lucide 映射一一对应：`literature` → book、`notes` → notebook、`ai-chats` → message、`ideas` → lightbulb、`computation` → sum、`writing` → pencil.line
+- 仅顶层目录（relativePath 不含「/」）且名称匹配时启用；二级及更深目录、未知一级目录回退文件夹图标
+- 验证：LibraryModels.swift Tree-sitter 解析 0 错误；本轮未动 Rust
+
+## 当前版本：v0.6.15（2026-12-11）
+
+### 设置页版本号改读 Bundle
+
+- 设置 → 关于 里的「版本」此前硬编码为「ResearchFusion iOS 0.4.1」，从 v0.4.1 起一直没更新过；改为读取 `CFBundleShortVersionString`（随 pbxproj 的 MARKETING_VERSION 自动更新），今后升版本号设置页自动跟随
+- 验证：LibrarySheets.swift Tree-sitter 解析 0 错误；本轮仅此行改动，未动 Rust
+
+## 当前版本：v0.6.14（2026-12-11）
+
+### Zotero WebDAV 备份直导 + 封面头部移出列表（按钮裁剪与图标缺失根治）
+
+- **新增「WebDAV 备份」来源**：「从 Zotero 导入」面板顶部加来源分段（在线库 / WebDAV 备份）。备份来源列出 WebDAV `zotero/` 目录下全部附件 zip（key、大小、修改时间，新→旧；兼容 `zotero/<key>.zip` 与 `zotero/<uid>/<key>.zip` 两种布局），点一条即下载、解出 PDF 入库——标题/作者/年份按 Zotero 默认文件名「作者 - 年份 - 标题」解析，不依赖 Zotero Web API 与 API Key。条目没同步到 zotero.org 时也能导入。共享 Rust 实现随桌面 v0.11.87 发布
+- **封面「更换封面」按钮与标题图标根治**：上一版在列表行内的修复实测无效（按钮仍被裁、标题旁图标不显示）。本轮把封面＋图标＋标题整个头部**移出 List**——列表行的尺寸提案链（ZStack＋GeometryReader＋行圆角蒙版）会把行内右下角按钮的锚点推出卡片右边界并吞掉图标按钮；普通 VStack 里提案宽度恒受屏幕约束，按钮叠加在封面自身边界内，图标按钮恢复正常布局。头部改为固定在文件列表上方，不随列表滚动
+- **验证**：桌面 cargo test 全绿（新增 WebDAV 备份 3 单测）；iOS core cargo test 全绿；改动 Swift 文件 Tree-sitter 逐进程解析 0 错误；静态断言全过
 
 ## 当前版本：v0.6.13（2026-12-11）
 

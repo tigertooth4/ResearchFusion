@@ -460,6 +460,48 @@ enum CoreService {
         }.value
     }
 
+    /// v0.6.14：列出 WebDAV 上 Zotero 备份的附件 zip（不经 Zotero Web API）
+    static func zoteroDavItems(configuration: ZoteroConfiguration) async throws -> [ZoteroDavItem] {
+        let json = try encode(configuration)
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try json.withCString { pointer in
+                let response: ZoteroDavListResponse = try decode(rf_zotero_dav_list_json(pointer))
+                return response.items ?? []
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// v0.6.14：从 WebDAV 备份直接导入一条附件 zip（path 来自 zoteroDavItems）
+    static func importZoteroDav(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        configuration: ZoteroConfiguration,
+        path: String
+    ) async throws -> ZoteroImportResult {
+        let root = try repository.rootURL(for: project).path
+        let json = try encode(configuration)
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try json.withCString { jsonPointer in
+                    try path.withCString { pathPointer in
+                        let response: ZoteroImportResult = try decode(
+                            rf_zotero_dav_import_json(rootPointer, jsonPointer, pathPointer)
+                        )
+                        return response
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func convertPDF(
         project: ResearchProject,
         file: FileNode,

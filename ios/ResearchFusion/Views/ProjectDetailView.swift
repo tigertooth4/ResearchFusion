@@ -28,7 +28,13 @@ struct ProjectDetailView: View {
     var body: some View {
         Group {
             if let project {
-                fileList(project: project)
+                // v0.6.14：封面＋图标＋标题头部移出 List——insetGrouped 列表行的尺寸提案链
+                // （ZStack＋GeometryReader＋行圆角蒙版）会把行内右下角按钮的锚点推出卡片右边界，
+                // 上一版仅靠行内 frame/overlay 未能根治；普通 VStack 里提案宽度恒受屏幕约束。
+                VStack(spacing: 0) {
+                    appearanceHeader(project: project)
+                    fileList(project: project)
+                }
             } else {
                 ContentUnavailableView("项目不存在", systemImage: "folder.badge.questionmark")
             }
@@ -155,12 +161,7 @@ struct ProjectDetailView: View {
     @ViewBuilder
     private func fileList(project: ResearchProject) -> some View {
         List {
-            Section {
-                appearanceHeader(project: project)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            }
-
+            // v0.6.14：封面/图标/标题头部已移出 List（见 body），这里只保留属性与文件
             Section {
                 HStack(spacing: 12) {
                     Label(project.type.rawValue, systemImage: project.type.symbol)
@@ -199,10 +200,9 @@ struct ProjectDetailView: View {
 
     @ViewBuilder
     private func appearanceHeader(project: ResearchProject) -> some View {
+        // v0.6.14：头部在 List 之外的普通 VStack 里，提案宽度恒等于屏幕安全区宽度，
+        // 封面钉满容器宽度、按钮叠加在封面自身边界内，不存在被行蒙版裁剪的路径
         VStack(spacing: 0) {
-            // v0.6.13：封面宽度钉死在父容器提议宽度（maxWidth: .infinity），
-            // 按钮改为叠加在封面自身边界内——此前 ZStack 里 resizable 图片按理想宽度布局，
-            // insetGrouped 列表行的圆角蒙版会把超出部分裁掉，按钮文字只露一半
             Group {
                 if let coverImage {
                     Image(uiImage: coverImage)
@@ -215,6 +215,7 @@ struct ProjectDetailView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 154)
             .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(alignment: .bottomTrailing) {
                 Button {
                     showCoverPicker = true
@@ -228,6 +229,8 @@ struct ProjectDetailView: View {
                 .buttonStyle(.plain)
                 .padding(10)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
             HStack(spacing: 10) {
                 Button {
                     showIconPicker = true
@@ -254,7 +257,7 @@ struct ProjectDetailView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 20)
             .padding(.top, 10)
             .padding(.bottom, 4)
         }
