@@ -1,6 +1,32 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.8**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.11**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.11（2026-12-11）
+
+### 速记抽屉移除「AI 对话」选项卡
+
+- **需求**：速记里的「AI 对话」选项卡与独立的「问 AI」按钮重复，不需要了
+- **改动**：`QuickNoteSheet` 的分段选择器只留 文字／语音／扫描 三项；删除 `onOpenChat` 回调与 `.chat` 分支，主页（HomeView）与项目页（ProjectDetailView）两处调用点同步精简；项目页随之清掉不再被赋值的 `activeChat`／`pendingChat` 状态与对应导航目的地。独立的「问 AI」入口（主页底部工具条 → AskAISheet → AgentChatView）不受影响
+- **验证**：QuickTools.swift／HomeView.swift／ProjectDetailView.swift Tree-sitter 解析 0 错误；静态断言全过（无 .chat 残留、无 onOpenChat 残留、问 AI 入口完好）。桌面版仍 v0.11.85 未动
+
+## 当前版本：v0.6.10（2026-12-11）
+
+### 主页底部「同步」按钮可选三种同步方向
+
+- **需求**：v0.6.6 把底部「同步」做成一键双向合并，用户要求恢复三种方向选择
+- **改动**：主页底部工具条「同步」（倒数第二）从按钮改为菜单：双向合并（同步全部，立即执行）、以本地为准（同步全部，先弹确认对话框）、以远程为准（同步全部，先弹确认对话框）——与右上角省略号菜单同一条 `runLibrarySync` 链路、同样的镜像确认与 50% 删除阻断
+- **「更多」菜单去重**：同步方向归入「同步」按钮后，「更多」（倒数第一）保留重建全部搜索索引与逐个项目同步
+- **验证**：HomeView.swift Tree-sitter 解析 0 错误；静态断言全过（三方向入口、确认对话框链路、菜单去重）。桌面版仍 v0.11.85 未动
+
+## 当前版本：v0.6.9（2026-12-11）
+
+### 修复语音提问的可选解包编译错误
+
+- **症状**：Xcode 编译 VoiceInputController.swift 报两处 `Value of optional type 'SFSpeechRecognizer?' must be unwrapped`（isAvailable 访问与 beginCapture 传参）
+- **根因**：`SFSpeechRecognizer()` 无参初始化器同样可失败，`SFSpeechRecognizer(locale:) ?? SFSpeechRecognizer()` 整体仍是可选；v0.6.6 的属性声明处未在使用点解包
+- **修复**：`guard let recognizer, recognizer.isAvailable` 一次完成解包与可用性检查，后续 beginCapture 传入非可选值；功能行为不变
+- **验证**：VoiceInputController.swift Tree-sitter 解析 0 错误；静态断言全过。桌面版仍 v0.11.85 未动
 
 ## 当前版本：v0.6.8（2026-12-11）
 

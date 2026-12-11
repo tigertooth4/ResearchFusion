@@ -413,15 +413,15 @@ struct AskAISheet: View {
 
 // MARK: - 速记抽屉
 
+// v0.6.11：去掉「AI 对话」选项卡——主页/项目页已有独立的「问 AI」入口，速记只留文字/语音/扫描。
 private enum QuickNoteMode: String, CaseIterable, Identifiable {
-    case text, voice, scan, chat
+    case text, voice, scan
     var id: String { rawValue }
     var title: String {
         switch self {
         case .text: "文字"
         case .voice: "语音"
         case .scan: "扫描"
-        case .chat: "AI 对话"
         }
     }
 }
@@ -430,14 +430,12 @@ struct QuickNoteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: LibraryStore
     let onOpen: (DocumentRoute) -> Void
-    let onOpenChat: (AgentChatRoute) -> Void
 
     @State private var project: ResearchProject?
 
     /// 从项目页进入时预选所属项目；首页进入时不传，由用户选择。
-    init(initialProject: ResearchProject? = nil, onOpen: @escaping (DocumentRoute) -> Void, onOpenChat: @escaping (AgentChatRoute) -> Void) {
+    init(initialProject: ResearchProject? = nil, onOpen: @escaping (DocumentRoute) -> Void) {
         self.onOpen = onOpen
-        self.onOpenChat = onOpenChat
         _project = State(initialValue: initialProject)
     }
     @State private var mode: QuickNoteMode = .text
@@ -452,16 +450,7 @@ struct QuickNoteSheet: View {
 
     var body: some View {
         NavigationStack {
-            if mode == .chat {
-                AskAIContent(onOpen: onOpenChat)
-                    .navigationTitle("速记 · AI 对话")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                    }
-            } else {
-                noteBody
-            }
+            noteBody
         }
     }
 
@@ -534,8 +523,6 @@ struct QuickNoteSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                     }
-                case .chat:
-                    EmptyView()
                 }
             }
         }
@@ -720,7 +707,6 @@ private extension QuickNoteMode {
         case .text: "text.alignleft"
         case .voice: "mic.fill"
         case .scan: "doc.viewfinder"
-        case .chat: "sparkles"
         }
     }
 }

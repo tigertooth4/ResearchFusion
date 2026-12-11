@@ -15,6 +15,7 @@ final class VoiceInputController: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     /// 优先中文识别；设备无中文模型时退回系统默认区域。
+    /// 可选：无参初始化器同样可失败，设备完全无识别器时为 nil（使用时解包）。
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
 
     /// 点按切换：未录音 → 申请权限并开始；录音中 → 结束并保留最终文本。
@@ -60,7 +61,8 @@ final class VoiceInputController: ObservableObject {
             errorMessage = "麦克风未授权。请在系统「设置 → ResearchFusion」中允许麦克风。"
             return
         }
-        guard recognizer.isAvailable else {
+        // v0.6.9：recognizer 是可选（无参初始化器同样可失败），此处一次完成解包与可用性检查
+        guard let recognizer, recognizer.isAvailable else {
             errorMessage = "当前设备暂不支持语音识别，请稍后再试。"
             return
         }

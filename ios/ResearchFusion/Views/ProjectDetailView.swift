@@ -13,9 +13,7 @@ struct ProjectDetailView: View {
     @State private var name = ""
     @State private var newFileName = ""
     @State private var activeDocument: DocumentRoute?
-    @State private var activeChat: AgentChatRoute?
     @State private var pendingDocument: DocumentRoute?
-    @State private var pendingChat: AgentChatRoute?
     @State private var showQuickNote = false
     @State private var showZotero = false
     @State private var syncPreview: WebDAVSyncPreview?
@@ -57,9 +55,6 @@ struct ProjectDetailView: View {
         .navigationDestination(item: $activeDocument) { route in
             DocumentView(project: route.project, file: route.file)
         }
-        .navigationDestination(item: $activeChat) { route in
-            AgentChatView(route: route)
-        }
         .task(id: project?.relativePath) {
             reload()
             loadAppearance()
@@ -76,10 +71,9 @@ struct ProjectDetailView: View {
         }
         .sheet(isPresented: $showQuickNote, onDismiss: openPendingDestination) {
             if let project {
+                // v0.6.11：速记抽屉不再含 AI 对话选项卡（问 AI 有独立入口）
                 QuickNoteSheet(initialProject: project) { route in
                     pendingDocument = route
-                } onOpenChat: { route in
-                    pendingChat = route
                 }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -317,10 +311,6 @@ struct ProjectDetailView: View {
         if let pendingDocument {
             activeDocument = pendingDocument
             self.pendingDocument = nil
-        }
-        if let pendingChat {
-            activeChat = pendingChat
-            self.pendingChat = nil
         }
     }
 

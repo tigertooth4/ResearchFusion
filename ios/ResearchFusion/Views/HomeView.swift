@@ -195,10 +195,8 @@ struct HomeView: View {
         case .askAI:
             AskAISheet { route in pendingChat = route }
         case .quickNote:
-            QuickNoteSheet(
-                onOpen: { route in pendingDocument = route },
-                onOpenChat: { route in pendingChat = route }
-            )
+            // v0.6.11：速记抽屉不再含 AI 对话选项卡（问 AI 有独立入口）
+            QuickNoteSheet { route in pendingDocument = route }
         }
     }
 
@@ -411,24 +409,26 @@ struct HomeView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(tool.title)
             }
-            // v0.6.6：倒数第二「同步」——一键双向合并全部项目（与右上角菜单同一条链路）
-            Button {
-                runLibrarySync(.merge)
-            } label: {
-                quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
-            }
-            .buttonStyle(.plain)
-            .disabled(store.syncInProgress)
-            .accessibilityLabel("同步全部项目")
-            // v0.6.6：倒数第一「更多」——与右上角省略号菜单同一组动作
+            // v0.6.10：倒数第二「同步」——可选三种同步方向（与右上角菜单同一条链路）；
+            // 双向合并立即执行，两种镜像模式仍先弹确认对话框
             Menu {
+                Button { runLibrarySync(.merge) } label: {
+                    Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
+                }
                 Button { pendingMirror = .mirrorLocal } label: {
                     Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
                 }
                 Button { pendingMirror = .mirrorRemote } label: {
                     Label("以远程为准（同步全部）", systemImage: "arrow.down.to.line")
                 }
-                Divider()
+            } label: {
+                quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
+            }
+            .menuOrder(.fixed)
+            .disabled(store.syncInProgress)
+            .accessibilityLabel("同步全部项目")
+            // v0.6.6：倒数第一「更多」；v0.6.10：三种同步方向归入「同步」按钮，这里保留库级工具
+            Menu {
                 Button { store.rebuildAllIndexes(showNotice: true) } label: {
                     Label("重建全部搜索索引", systemImage: "text.magnifyingglass")
                 }
