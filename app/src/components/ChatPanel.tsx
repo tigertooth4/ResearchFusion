@@ -334,7 +334,8 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                   className="notion-chat-message max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
                   style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--ink)" }}
                 >
-                  {m.text}
+                  {/* v0.11.85：用户气泡同样走 Markdown/KaTeX 渲染，粘贴的 $...$ / $$...$$ 公式直接成稿 */}
+                  <MarkdownView md={m.text} root={root} />
                 </div>
               </div>
             ) : (

@@ -10,6 +10,7 @@ struct AgentChatView: View {
     @State private var loadError: String?
     @State private var decisions: [Int: Bool] = [:]
     @State private var exportedDocument: DocumentRoute?
+    @StateObject private var voiceInput = VoiceInputController()
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -89,6 +90,17 @@ struct AgentChatView: View {
                 .padding(.horizontal, 13)
                 .padding(.vertical, 10)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            // v0.6.6：语音提问——点按开始说话，实时转写进输入框；再点一次结束，确认后发送
+            Button {
+                voiceInput.toggle()
+            } label: {
+                Image(systemName: voiceInput.isRecording ? "stop.circle.fill" : "mic.circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(voiceInput.isRecording ? Color.red : Color.accentColor)
+                    .symbolEffect(.pulse, isActive: voiceInput.isRecording)
+            }
+            .disabled(isSending || session == nil)
+            .accessibilityLabel(voiceInput.isRecording ? "结束语音输入" : "语音提问")
             Button {
                 send()
             } label: {
@@ -101,6 +113,21 @@ struct AgentChatView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(.bar)
+        .onChange(of: voiceInput.transcript) { _, text in
+            // 实时转写直接映到输入框，结束（transcript 停止变化）后可再编辑
+            if voiceInput.isRecording || !text.isEmpty {
+                input = text
+            }
+        }
+        .onChange(of: voiceInput.errorMessage) { _, message in
+            if let message {
+                loadError = message
+                voiceInput.errorMessage = nil
+            }
+        }
+        .onDisappear {
+            if voiceInput.isRecording { voiceInput.stop() }
+        }
     }
 
     @ViewBuilder
@@ -231,24 +258,28 @@ struct AgentChatView: View {
 private struct MessageBubble: View {
     let message: AgentMessage
 
-    private var markdown: AttributedString {
-        (try? AttributedString(markdown: message.content)) ?? AttributedString(message.content)
-    }
+    @Environment(\.colorScheme) private var colorScheme
+    /// Web 渲染完成后由 rfChatHeight 回报；初值为单行估算高度，避免首次布局跳动过大。
+    @State private var contentHeight: CGFloat = 22
 
     var body: some View {
         HStack {
             if message.role == .user { Spacer(minLength: 42) }
-            Text(markdown)
-                .font(.body)
-                .lineSpacing(4)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .foregroundStyle(message.role == .user ? Color.white : Color.primary)
-                .background(
-                    message.role == .user ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 17, style: .continuous)
-                )
+            ChatMarkdownView(
+                source: message.content,
+                dark: colorScheme == .dark,
+                onAccent: message.role == .user,
+                contentHeight: $contentHeight
+            )
+            .frame(height: contentHeight)
+            // v0.6.6：Markdown/KaTeX 由离线 chat 页面渲染（与阅读器同一管线），
+            // 替代原先 AttributedString(markdown:)——后者不认 $...$ / $$...$$。
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                message.role == .user ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+            )
             if message.role == .assistant { Spacer(minLength: 30) }
         }
         .padding(.horizontal, 14)

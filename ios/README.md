@@ -1,6 +1,32 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.5**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.8**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.8（2026-12-11）
+
+### 修复 Xcode 26 编译错误（WebKit API 改名）
+
+- **症状**：Xcode 26 SDK 编译 ChatMarkdownView.swift 报错 `'addScriptMessageHandler(_:contentWorld:name:)' has been renamed to 'add(_:contentWorld:name:)'`；新名字 `add(_:contentWorld:name:)` 仅 iOS 26+ 可用，与本工程部署目标 iOS 17 冲突
+- **修复**：聊天气泡的高度回报通道改用 iOS 8 就有的简单版 `add(_:name:)`（默认 `.page` 内容域，行为与原来完全等价），配对的 `removeScriptMessageHandler(forName:)` 同样退回简单版；新旧 Xcode 均可编译。MarkdownReaderView 的 WithReply 三通道（rfImage/rfCite/rfPDF）在当前 SDK 下无诊断，保持不动
+- **验证**：ChatMarkdownView.swift Tree-sitter 解析 0 错误；静态断言全过。功能与 v0.6.7 完全相同（扫描中文化＋照片备份开关），桌面版仍 v0.11.85 未动
+
+## 当前版本：v0.6.7（2026-12-10）
+
+### 扫描界面中文化与照片备份开关
+
+- **扫描拍照界面按钮中文化**：新增 `Resources/zh-Hans.lproj`（folder reference 入 bundle，含 InfoPlist.strings）并开启 `CFBundleAllowMixedLocalizations`，VisionKit 文档扫描界面的「取消／完成／重拍」等系统按钮跟随 App 的简体中文声明显示中文；扫描功能本身零改动
+- **扫描照片备份到系统相册（可选）**：速记 → 扫描拍摄的照片在进入 OCR 管线之前，先经 PhotoKit 备份一份到系统相册；从相册多选导入的图片已有原件，不会重复备份。备份失败或被拒均不阻塞扫描流程，只用气泡提示
+- **设置项**：设置新增「速记与扫描」分区，「扫描照片备份到系统相册」开关默认开启，可一键关闭；首次备份时系统询问相册（仅添加）权限，文案为「把扫描拍摄的照片备份到系统相册」
+- **验证**：两个改动 Swift 文件（QuickTools.swift、LibrarySheets.swift）Tree-sitter 解析 0 错误；20 项静态断言全过（版本号 ×2、本地化与相册权限键 ×2、lproj 四处登记、备份调用先于 OCR 管线、addOnly 权限链、开关同键）。本轮未改 Rust 与 Reader TypeScript，未重复运行对应测试；Xcode／真机最终编译、扫描界面中文按钮与相册权限弹窗确认仍需在 Mac 完成
+
+## 当前版本：v0.6.6（2026-12-10）
+
+### AI 气泡 LaTeX、语音提问与底部同步／更多按钮
+
+- **问答气泡渲染 LaTeX**：AI 对话中用户与 AI 的气泡都改用离线 chat 页面渲染，与论文阅读器共用同一条 markdownRender／KaTeX 管线（同一构建脚本产出 chat.bundle），`$...$`、`$$...$$`、`\(...\)`、`\[...\]` 与围栏环境（定理／定义等）都能正确成稿，长公式在气泡内横向滚动，深浅色与用户气泡的强调底色均适配；气泡高度由页面实测回报，替代原先不支持公式的 AttributedString(markdown:)
+- **语音提问**：AI 对话输入栏和快捷抽屉「问 AI」都新增麦克风按钮，点按开始说话、实时转写进输入框（部分结果边录边出），再点一次结束后可修改或直接发送。采用 Speech 框架＋AVAudioEngine，优先中文识别；首次使用分别申请语音识别与麦克风权限，拒绝、不可用或识别失败均有明确提示
+- **主页底部工具条加「同步／更多」**：在搜索、问 AI、速记之后，倒数第二为「同步」（一键双向合并全部项目，同步中禁用），倒数第一为「更多」（三个省略号，含以本地为准、以远程为准、重建全部搜索索引、逐个项目同步），与右上角菜单同一条同步链路
+- **验证**：chat 入口 TypeScript 经 esbuild 严格打包通过且离线自检（不得引用任何网络资源）；本轮修改与新增的 4 个 Swift 文件原始源码 Tree-sitter 解析 0 错误，全部 20 个 Swift 文件在兼容既有 Swift 6 写法后解析 0 错误。版本号、权限声明、底部按钮顺序均通过静态断言。本轮未改 Rust，未重复运行 Rust 测试；Xcode／真机最终编译与语音权限弹窗确认仍需在 Mac 完成
 
 ## 当前版本：v0.6.5（2026-12-10）
 

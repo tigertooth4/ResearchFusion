@@ -156,9 +156,10 @@ registerMdastRule({
       const slice = ctx.source.slice(start, end);
       const o = genuineDelimPos(slice, "[");
       if (o === -1) continue;
-      // 开栅栏同行的前文（如 "consider the following \["）拆成前置块（与旧行规则同口径）
-      const ls = slice.lastIndexOf("\n", o) + 1;
-      const before = slice.slice(0, ls);
+      // 开栅栏同行的前文（如 "consider the following \["）拆成前置块（与旧行规则同口径）。
+      // v0.11.85：前文必须切到 \[ 本身（slice.slice(0, o)）；此前误切到行首，
+      // `还有 \[x\] 结束` 这类同行前缀会被整块丢弃（实测用户气泡只剩公式）。
+      const before = slice.slice(0, o);
       const c = genuineDelimPos(slice, "]", o + 2);
       const blocks: RootContent[] = [];
       if (before.trim()) blocks.push(...ctx.parseBlocks(before, start));

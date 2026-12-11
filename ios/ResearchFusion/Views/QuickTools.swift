@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import PDFKit
+import Photos
 import PhotosUI
 import VisionKit
 
@@ -281,6 +282,7 @@ struct AskAIContent: View {
     @State private var input = ""
     @State private var isSending = false
     @State private var errorMessage: String?
+    @StateObject private var voiceInput = VoiceInputController()
 
     var body: some View {
         Form {
@@ -292,10 +294,29 @@ struct AskAIContent: View {
                 Text("AI 可检索、读取该项目文件；写文件必须经过你的审批。")
             }
             Section("问题") {
-                TextField("询问当前研究项目…", text: $input, axis: .vertical)
-                    .lineLimit(2...6)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                HStack(alignment: .top, spacing: 10) {
+                    TextField("询问当前研究项目…", text: $input, axis: .vertical)
+                        .lineLimit(2...6)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    // v0.6.6：语音提问——点按开始说话，实时转写进输入框；再点一次结束
+                    Button {
+                        voiceInput.toggle()
+                    } label: {
+                        Image(systemName: voiceInput.isRecording ? "stop.circle.fill" : "mic.circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(voiceInput.isRecording ? Color.red : Color.accentColor)
+                            .symbolEffect(.pulse, isActive: voiceInput.isRecording)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSending)
+                    .accessibilityLabel(voiceInput.isRecording ? "结束语音输入" : "语音提问")
+                }
+                if voiceInput.isRecording {
+                    Text(voiceInput.transcript.isEmpty ? "正在聆听…" : voiceInput.transcript)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section {
                 Button {
@@ -318,6 +339,20 @@ struct AskAIContent: View {
         .alert("发送失败", isPresented: .constant(errorMessage != nil)) {
             Button("知道了", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
+        .onChange(of: voiceInput.transcript) { _, text in
+            if voiceInput.isRecording || !text.isEmpty {
+                input = text
+            }
+        }
+        .onChange(of: voiceInput.errorMessage) { _, message in
+            if let message {
+                errorMessage = message
+                voiceInput.errorMessage = nil
+            }
+        }
+        .onDisappear {
+            if voiceInput.isRecording { voiceInput.stop() }
+        }
     }
 
     private func send() {
@@ -412,6 +447,8 @@ struct QuickNoteSheet: View {
     @StateObject private var recorder = VoiceRecorder()
     @State private var showScanner = false
     @State private var scanPhotoItems: [PhotosPickerItem] = []
+    /// v0.6.7：设置 → 速记与扫描「扫描照片备份到系统相册」；只备份拍摄所得，相册多选不重复备份
+    @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
 
     var body: some View {
         NavigationStack {
@@ -521,7 +558,7 @@ struct QuickNoteSheet: View {
         } message: { Text(errorMessage ?? "") }
         .fullScreenCover(isPresented: $showScanner) {
             DocumentScannerRepresentable { images in
-                saveScannedImages(images)
+                saveScannedImages(images, fromCamera: true)
             }
             .ignoresSafeArea()
         }
@@ -541,7 +578,8 @@ struct QuickNoteSheet: View {
                 if images.isEmpty {
                     await MainActor.run { errorMessage = "无法读取所选图片。" }
                 } else {
-                    await MainActor.run { saveScannedImages(images) }
+                    // 相册里的图片本身已有原件，fromCamera: false 不重复备份
+                    await MainActor.run { saveScannedImages(images, fromCamera: false) }
                 }
             }
         }
@@ -618,8 +656,13 @@ struct QuickNoteSheet: View {
         }
     }
 
-    private func saveScannedImages(_ images: [UIImage]) {
+    private func saveScannedImages(_ images: [UIImage], fromCamera: Bool) {
         guard let project, !images.isEmpty else { return }
+        // v0.6.7：拍摄所得在进 OCR 管线之前先备份到系统相册（可在设置里关闭）；
+        // 相册多选的图片本身已有原件，不再重复备份。
+        if fromCamera && backupScanToPhotos {
+            backupScannedImagesToPhotos(images)
+        }
         isSaving = true
         do {
             let result = try store.repository.createScannedNote(project: project, stamp: stamp, images: images)
@@ -632,6 +675,41 @@ struct QuickNoteSheet: View {
         } catch {
             isSaving = false
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// v0.6.7：把拍摄所得照片写入系统相册（PhotoKit，addOnly 权限）。
+    /// 失败或被拒都不阻塞扫描流程，只用气泡提示一次。
+    private func backupScannedImagesToPhotos(_ images: [UIImage]) {
+        let run: @Sendable () -> Void = {
+            PHPhotoLibrary.shared().performChanges {
+                for image in images {
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }
+            } completionHandler: { success, error in
+                if !success {
+                    let message = error?.localizedDescription ?? "未知错误"
+                    Task { @MainActor in
+                        self.store.notice = "照片未能备份到系统相册：\(message)"
+                    }
+                }
+            }
+        }
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited:
+            run()
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                if status == .authorized || status == .limited {
+                    run()
+                } else {
+                    Task { @MainActor in
+                        self.store.notice = "未获得相册写入权限，本次未留备份（可在系统设置中开启）。"
+                    }
+                }
+            }
+        default:
+            store.notice = "未获得相册写入权限，本次未留备份（可在系统设置中开启）。"
         }
     }
 }

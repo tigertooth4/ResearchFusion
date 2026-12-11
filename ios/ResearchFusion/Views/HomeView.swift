@@ -406,20 +406,41 @@ struct HomeView: View {
                     pendingChat = nil
                     quickTool = tool
                 } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tool.symbol)
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(height: 20)
-                        Text(tool.title)
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(.primary)
-                    .frame(width: 60, height: 50)
-                    .contentShape(Rectangle())
+                    quickToolLabel(symbol: tool.symbol, title: tool.title)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tool.title)
             }
+            // v0.6.6：倒数第二「同步」——一键双向合并全部项目（与右上角菜单同一条链路）
+            Button {
+                runLibrarySync(.merge)
+            } label: {
+                quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
+            }
+            .buttonStyle(.plain)
+            .disabled(store.syncInProgress)
+            .accessibilityLabel("同步全部项目")
+            // v0.6.6：倒数第一「更多」——与右上角省略号菜单同一组动作
+            Menu {
+                Button { pendingMirror = .mirrorLocal } label: {
+                    Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
+                }
+                Button { pendingMirror = .mirrorRemote } label: {
+                    Label("以远程为准（同步全部）", systemImage: "arrow.down.to.line")
+                }
+                Divider()
+                Button { store.rebuildAllIndexes(showNotice: true) } label: {
+                    Label("重建全部搜索索引", systemImage: "text.magnifyingglass")
+                }
+                Button { showSync = true } label: {
+                    Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
+                }
+            } label: {
+                quickToolLabel(symbol: "ellipsis", title: "更多")
+            }
+            .menuOrder(.fixed)
+            .disabled(store.syncInProgress)
+            .accessibilityLabel("更多功能")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -429,6 +450,19 @@ struct HomeView: View {
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+    }
+
+    private func quickToolLabel(symbol: String, title: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(.primary)
+        .frame(width: 58, height: 50)
+        .contentShape(Rectangle())
     }
 }
 

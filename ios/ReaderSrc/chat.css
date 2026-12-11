@@ -1,0 +1,67 @@
+/* AI 问答气泡样式（v0.6.6）：与桌面 .chat-md 同一套观感，背景由原生气泡提供。 */
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #1c1c1e;
+  overflow-wrap: anywhere;
+  -webkit-text-size-adjust: none;
+}
+body[data-theme="dark"] { color: #f2f2f7; }
+body.on-accent { color: #ffffff; }
+
+#chat-content > :first-child { margin-top: 0; }
+#chat-content > :last-child { margin-bottom: 0; }
+#chat-content p { margin: 0.45em 0; }
+#chat-content h1, #chat-content h2, #chat-content h3, #chat-content h4 {
+  margin: 0.8em 0 0.4em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+#chat-content h1 { font-size: 17px; }
+#chat-content h2 { font-size: 16px; }
+#chat-content h3, #chat-content h4 { font-size: 15px; }
+#chat-content ul, #chat-content ol { margin: 0.4em 0; padding-left: 1.4em; }
+#chat-content li { margin: 0.15em 0; }
+#chat-content code {
+  background: rgba(127, 127, 127, 0.16);
+  border-radius: 4px;
+  padding: 0.1em 0.3em;
+  font-size: 13px;
+}
+body.on-accent #chat-content code { background: rgba(255, 255, 255, 0.22); }
+#chat-content pre {
+  background: rgba(127, 127, 127, 0.14);
+  border-radius: 8px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  margin: 0.5em 0;
+}
+body.on-accent #chat-content pre { background: rgba(255, 255, 255, 0.18); }
+#chat-content pre code { background: none; padding: 0; }
+#chat-content blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.8em;
+  border-left: 3px solid rgba(127, 127, 127, 0.5);
+  opacity: 0.85;
+}
+#chat-content a { color: #0a84ff; }
+body.on-accent #chat-content a { color: #ffffff; text-decoration: underline; }
+#chat-content table { border-collapse: collapse; margin: 0.5em 0; font-size: 14px; }
+#chat-content th, #chat-content td { border: 1px solid rgba(127, 127, 127, 0.4); padding: 3px 8px; }
+/* 长公式在气泡宽度内横向滚动，不撑破气泡 */
+#chat-content .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+#chat-content .katex { font-size: 1.05em; }
+/* 环境围栏（定理/定义等）与正文阅读器一致的简洁卡片 */
+#chat-content .md-fence {
+  margin: 0.5em 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.10);
+}
+body.on-accent #chat-content .md-fence { background: rgba(255, 255, 255, 0.14); }

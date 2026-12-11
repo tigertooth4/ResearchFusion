@@ -24,6 +24,9 @@
 		AA220000000000000000000E /* Views/MarkdownReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220000000000000000000D /* Views/MarkdownReaderView.swift */; };
 		AA2200000000000000000010 /* Resources/Reader in Resources */ = {isa = PBXBuildFile; fileRef = AA220000000000000000000F /* Resources/Reader */; };
 		AA2200000000000000000012 /* Views/QuickTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000011 /* Views/QuickTools.swift */; };
+		AA2200000000000000000015 /* Views/ChatMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000013 /* Views/ChatMarkdownView.swift */; };
+		AA2200000000000000000016 /* Services/VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000014 /* Services/VoiceInputController.swift */; };
+		AA2200000000000000000018 /* Resources/zh-Hans.lproj in Resources */ = {isa = PBXBuildFile; fileRef = AA2200000000000000000017 /* Resources/zh-Hans.lproj */; };
 		AF20D9ECB197068E72C3D485 /* Views/HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C6D1AC2E6EE5B6B4A961364 /* Views/HomeView.swift */; };
 		B53D54AC9B3CE66ED586B649 /* ResearchFusionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2F0B8DC202D18E24543364 /* ResearchFusionApp.swift */; };
 		DC673C98D976A1BAA2B6230C /* Services/LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BA439AD18C890F697F736C5 /* Services/LibraryStore.swift */; };
@@ -51,6 +54,9 @@
 		AA220000000000000000000D /* Views/MarkdownReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MarkdownReaderView.swift; sourceTree = "<group>"; };
 		AA220000000000000000000F /* Resources/Reader */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/Reader; sourceTree = "<group>"; };
 		AA2200000000000000000011 /* Views/QuickTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/QuickTools.swift; sourceTree = "<group>"; };
+		AA2200000000000000000013 /* Views/ChatMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ChatMarkdownView.swift; sourceTree = "<group>"; };
+		AA2200000000000000000014 /* Services/VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/VoiceInputController.swift; sourceTree = "<group>"; };
+		AA2200000000000000000017 /* Resources/zh-Hans.lproj */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "Resources/zh-Hans.lproj"; sourceTree = "<group>"; };
 		B8D341DDE0C73A08A5D88611 /* Resources/Assets.xcassets/AppIcon.appiconset/Contents.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Resources/Assets.xcassets/AppIcon.appiconset/Contents.json; sourceTree = "<group>"; };
 		BCFCD8E9EA23302BE84AB65D /* Resources/Assets.xcassets/AccentColor.colorset/Contents.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Resources/Assets.xcassets/AccentColor.colorset/Contents.json; sourceTree = "<group>"; };
 		D9C20CB68B05CF90056E0AF3 /* Models/LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/LibraryModels.swift; sourceTree = "<group>"; };
@@ -114,7 +120,10 @@
 				AA220000000000000000000B /* Views/ZoteroLibraryView.swift */,
 				AA220000000000000000000D /* Views/MarkdownReaderView.swift */,
 				AA2200000000000000000011 /* Views/QuickTools.swift */,
+				AA2200000000000000000013 /* Views/ChatMarkdownView.swift */,
+				AA2200000000000000000014 /* Services/VoiceInputController.swift */,
 				AA220000000000000000000F /* Resources/Reader */,
+				AA2200000000000000000017 /* Resources/zh-Hans.lproj */,
 			);
 			path = ResearchFusion;
 			sourceTree = "<group>";
@@ -180,6 +189,7 @@
 			files = (
 				AA11CE55E7C0DE0000000002 /* Resources/Assets.xcassets in Resources */,
 				AA2200000000000000000010 /* Resources/Reader in Resources */,
+				AA2200000000000000000018 /* Resources/zh-Hans.lproj in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +218,8 @@
 				AA220000000000000000000C /* Views/ZoteroLibraryView.swift in Sources */,
 				AA220000000000000000000E /* Views/MarkdownReaderView.swift in Sources */,
 				AA2200000000000000000012 /* Views/QuickTools.swift in Sources */,
+				AA2200000000000000000015 /* Views/ChatMarkdownView.swift in Sources */,
+				AA2200000000000000000016 /* Services/VoiceInputController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,9 +236,12 @@
 				DEVELOPMENT_TEAM = 5747JZ2XBT;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleAllowMixedLocalizations = YES;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描文档需要使用相机";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记需要使用麦克风";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记和语音提问需要使用麦克风";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把扫描拍摄的照片备份到系统相册";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "语音提问需要将录音识别为文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
@@ -237,7 +252,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.6.5;
+				MARKETING_VERSION = 0.6.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.researchfusion.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -258,9 +273,12 @@
 				DEVELOPMENT_TEAM = 5747JZ2XBT;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleAllowMixedLocalizations = YES;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描文档需要使用相机";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记需要使用麦克风";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "语音速记和语音提问需要使用麦克风";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把扫描拍摄的照片备份到系统相册";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "语音提问需要将录音识别为文字";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
@@ -271,7 +289,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.6.5;
+				MARKETING_VERSION = 0.6.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.researchfusion.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

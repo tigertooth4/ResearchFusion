@@ -49,6 +49,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: LibraryStore
     @AppStorage("rf.appearance") private var appearance = "system"
+    /// v0.6.7：扫描拍摄的照片是否备份一份到系统相册（QuickNoteSheet 读取同一键）。
+    @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
     @State private var webdavURL = AppSettings.webdavURL
     @State private var webdavUser = AppSettings.webdavUser
     @State private var webdavPassword = AppSettings.webdavPassword
@@ -81,6 +83,13 @@ struct SettingsView: View {
                         Text("深色").tag("dark")
                     }
                     .pickerStyle(.segmented)
+                }
+                Section {
+                    Toggle("扫描照片备份到系统相册", isOn: $backupScanToPhotos)
+                } header: {
+                    Text("速记与扫描")
+                } footer: {
+                    Text("开启后，扫描拍摄的照片会在 OCR 之前备份一份到系统相册；首次备份时会询问相册写入权限。从相册多选导入的图片已有原件，不会重复备份。")
                 }
                 Section {
                     TextField("WebDAV 地址", text: $webdavURL)

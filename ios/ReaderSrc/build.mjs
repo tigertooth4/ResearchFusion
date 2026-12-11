@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, "../../app");
@@ -10,34 +11,54 @@ const esbuild = require("esbuild");
 const output = path.resolve(here, "../ResearchFusion/Resources/Reader");
 fs.mkdirSync(output, { recursive: true });
 
-await esbuild.build({
-  entryPoints: [path.join(here, "mobile-entry.ts")],
-  outfile: path.join(output, "reader.bundle.js"),
-  bundle: true,
-  minify: true,
-  format: "iife",
-  target: ["safari16"],
-  assetNames: "fonts/[name]-[hash]",
-  loader: {
-    ".woff": "file",
-    ".woff2": "file",
-    ".ttf": "file",
+// FUSE 挂载上 esbuild 并行写几十个小字体文件会偶发 resource temporarily unavailable，
+// 两个 bundle 都先在本地临时目录构建，再逐个拷贝到 Resources/Reader。
+const bridgePlugin = {
+  name: "mobile-image-bridge",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/bridge$/ }, (args) => {
+      if (args.importer.endsWith("markdownRender.ts")) {
+        return { path: path.join(here, "mobileBridge.ts") };
+      }
+      return undefined;
+    });
   },
-  plugins: [{
-    name: "mobile-image-bridge",
-    setup(build) {
-      build.onResolve({ filter: /^\.\/bridge$/ }, (args) => {
-        if (args.importer.endsWith("markdownRender.ts")) {
-          return { path: path.join(here, "mobileBridge.ts") };
-        }
-        return undefined;
-      });
-    },
-  }],
-  logLevel: "info",
-});
+};
 
-for (const file of ["reader.html", "mobile.css"]) {
+async function buildToStaging(entry, bundleName) {
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "rf-reader-build-"));
+  await esbuild.build({
+    entryPoints: [path.join(here, entry)],
+    outfile: path.join(staging, bundleName),
+    bundle: true,
+    minify: true,
+    format: "iife",
+    target: ["safari16"],
+    assetNames: "fonts/[name]-[hash]",
+    loader: {
+      ".woff": "file",
+      ".woff2": "file",
+      ".ttf": "file",
+    },
+    plugins: [bridgePlugin],
+    logLevel: "info",
+  });
+  for (const entryFile of fs.readdirSync(staging, { recursive: true, withFileTypes: true })) {
+    if (!entryFile.isFile()) continue;
+    const source = path.join(entryFile.parentPath ?? entryFile.path, entryFile.name);
+    const target = path.join(output, path.relative(staging, source));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(source, target);
+  }
+  fs.rmSync(staging, { recursive: true, force: true });
+}
+
+await buildToStaging("mobile-entry.ts", "reader.bundle.js");
+// v0.6.6：AI 问答气泡的独立小页面（复用同一 markdownRender 管线，KaTeX 离线可用；
+// 字体与 reader 同哈希同名，重复拷贝内容一致）。
+await buildToStaging("chat-entry.ts", "chat.bundle.js");
+
+for (const file of ["reader.html", "mobile.css", "chat.html", "chat.css"]) {
   fs.copyFileSync(path.join(here, file), path.join(output, file));
 }
 
@@ -52,6 +73,10 @@ const required = [
   "mobile.css",
   "reader.bundle.js",
   "reader.bundle.css",
+  "chat.html",
+  "chat.css",
+  "chat.bundle.js",
+  "chat.bundle.css",
   "tabler-icons.json",
   "tabler-icons.ttf",
   "tabler-icons-LICENSE.txt",
@@ -62,8 +87,10 @@ for (const file of required) {
     throw new Error(`阅读器资源缺失：${file}`);
   }
 }
-const html = fs.readFileSync(path.join(output, "reader.html"), "utf8");
-if (/src=["']https?:|href=["']https?:/.test(html)) {
-  throw new Error("离线阅读器不得引用网络脚本、样式或字体");
+for (const page of ["reader.html", "chat.html"]) {
+  const html = fs.readFileSync(path.join(output, page), "utf8");
+  if (/src=["']https?:|href=["']https?:/.test(html)) {
+    throw new Error(`离线页面 ${page} 不得引用网络脚本、样式或字体`);
+  }
 }
 console.log(`离线阅读器已生成：${output}`);

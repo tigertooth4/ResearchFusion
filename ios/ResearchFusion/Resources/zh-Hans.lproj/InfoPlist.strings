@@ -1,0 +1,2 @@
+/* v0.6.7：声明 App 提供简体中文本地化资源，使 VisionKit 扫描界面等系统控件显示中文按钮。 */
+"CFBundleDisplayName" = "ResearchFusion";
