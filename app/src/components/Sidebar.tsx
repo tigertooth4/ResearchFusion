@@ -93,6 +93,66 @@ interface Props {
 
 // —— 树图标（文件夹开合两态 + 文件） ——
 
+/** 一级子目录按名称对应的 Lucide 图标（文献/笔记/AI 对话/灵感/计算/写作） */
+const TOP_DIR_ICONS: Record<string, React.ReactNode> = {
+  literature: (
+    <>
+      <path d="M12 7v14" />
+      <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+    </>
+  ),
+  notes: (
+    <>
+      <path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4" />
+      <path d="M2 6h4" />
+      <path d="M2 10h4" />
+      <path d="M2 14h4" />
+      <path d="M2 18h4" />
+      <path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
+    </>
+  ),
+  "ai-chats": (
+    <>
+      <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z" />
+      <path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1" />
+    </>
+  ),
+  ideas: (
+    <>
+      <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+      <path d="M9 18h6" />
+      <path d="M10 22h4" />
+    </>
+  ),
+  computation: (
+    <path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2" />
+  ),
+  writing: (
+    <>
+      <path d="M12 20h9" />
+      <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />
+    </>
+  ),
+};
+
+function TopDirIcon({ name }: { name: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      {TOP_DIR_ICONS[name]}
+    </svg>
+  );
+}
+
 function FolderIcon({ open }: { open: boolean }) {
   return (
     <svg
@@ -189,7 +249,11 @@ function TreeRows({
               title={it.rel}
             >
               <span className="shrink-0 opacity-70" style={{ color: it.kind === "dir" ? "var(--accent)" : undefined }}>
-                {it.kind === "dir" ? <FolderIcon open={!!ctx.open[it.id]} /> : <FileTypeIcon fileName={it.name} />}
+                {it.kind === "dir"
+                  ? (depth === 0 && TOP_DIR_ICONS[it.name]
+                      ? <TopDirIcon name={it.name} />
+                      : <FolderIcon open={!!ctx.open[it.id]} />)
+                  : <FileTypeIcon fileName={it.name} />}
               </span>
               {editingThis && ctx.editing?.mode === "rename" ? (
                 <span className="min-w-0 flex-1" onClick={(e) => e.stopPropagation()}>

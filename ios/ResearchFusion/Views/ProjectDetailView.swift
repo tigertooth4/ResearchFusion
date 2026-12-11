@@ -200,18 +200,22 @@ struct ProjectDetailView: View {
     @ViewBuilder
     private func appearanceHeader(project: ResearchProject) -> some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let coverImage {
-                        Image(uiImage: coverImage)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        CoverStyleArtwork(preset: .defaultCover, compact: true)
-                    }
+            // v0.6.13：封面宽度钉死在父容器提议宽度（maxWidth: .infinity），
+            // 按钮改为叠加在封面自身边界内——此前 ZStack 里 resizable 图片按理想宽度布局，
+            // insetGrouped 列表行的圆角蒙版会把超出部分裁掉，按钮文字只露一半
+            Group {
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    CoverStyleArtwork(preset: .defaultCover, compact: true)
                 }
-                .frame(height: 154)
-                .clipped()
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 154)
+            .clipped()
+            .overlay(alignment: .bottomTrailing) {
                 Button {
                     showCoverPicker = true
                 } label: {
@@ -348,14 +352,19 @@ struct ProjectDetailView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("速记")
 
+            // v0.6.12：明示这里的同步仅作用于当前项目（「同步全部」在主页底部工具条）
             Menu {
-                Button("双向合并（不传播删除）") { synchronize() }
-                Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
-                Button("以远端为准（先预览）") { previewMirror(.mirrorRemote) }
+                Section {
+                    Button("双向合并（不传播删除）") { synchronize() }
+                    Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
+                    Button("以远端为准（先预览）") { previewMirror(.mirrorRemote) }
+                } header: {
+                    Text("仅同步当前项目；同步全部项目请回到主页使用「同步」按钮")
+                }
             } label: {
-                barLabel("同步", symbol: "arrow.triangle.2.circlepath")
+                barLabel("同步本项目", symbol: "arrow.triangle.2.circlepath")
             }
-            .accessibilityLabel("同步")
+            .accessibilityLabel("同步当前项目")
 
             Menu {
                 Button("从 Zotero 导入") { showZotero = true }

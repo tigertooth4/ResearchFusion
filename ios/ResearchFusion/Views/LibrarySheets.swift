@@ -164,10 +164,11 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Zotero Web") {
-                    TextField("User ID（可留空自动解析）", text: $zoteroUserID)
+                    // v0.6.13：强调要填数字 userID；误填邮箱/用户名时核心会自动改用 API Key 解析
+                    TextField("User ID（数字，留空则自动解析）", text: $zoteroUserID)
                         .keyboardType(.numberPad)
                     SecureField("Zotero API Key", text: $zoteroKey)
-                    Text("元数据来自 api.zotero.org；PDF 附件沿用上方 WebDAV，按 zotero/<uid>/<附件 key>.zip 读取。")
+                    Text("User ID 是 zotero.org → Settings → Feeds/API 页面里的纯数字编号；留空或误填邮箱时会用 API Key 自动解析。元数据来自 api.zotero.org；PDF 附件沿用上方 WebDAV，按 zotero/<uid>/<附件 key>.zip 读取。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("AI Agent") {

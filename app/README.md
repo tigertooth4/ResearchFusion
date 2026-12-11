@@ -9,6 +9,18 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
+## 当前版本：v0.11.86（2026-12-11）
+
+### 修复 Zotero 误填邮箱/用户名导致 400 Invalid user ID
+
+- **症状**（iOS 实测截图）：从 Zotero 导入报 `Zotero API HTTP 400 Bad Request（https://api.zotero.org/users/tigertooth4@gmail.com/items?...）: Invalid user ID`——设置里的 Zotero User ID 填成了邮箱，被原样拼进 `/users/{id}` 路径
+- **修复**（`zotweb.rs`，桌面与 iOS 共享同一份实现）：`resolve_user_id` 现在只接受**纯数字**的配置值；留空或误填邮箱/用户名时一律改用 API Key 调 `/keys/{key}` 自动解析出数字 userID，桌面端同样受益
+- **验证**：新增单测 `non_numeric_user_id_falls_back_to_key_resolution`（邮箱配置必须走 `/keys` 解析）；cargo test 全绿。iOS 端同一修复随 v0.6.13 发布（另含封面「更换封面」按钮文字被裁剪修复与设置页提示语更新）
+
+### 项目一级子目录按类型显示 Lucide 图标（v0.11.86）
+
+- **侧栏项目树**：一级子目录按名称映射 Lucide 图标——`literature` → book-open、`notes` → notebook-pen、`ai-chats` → messages-square、`ideas` → lightbulb、`computation` → sigma、`writing` → pen-line；二级及更深目录、未知一级目录继续使用原开合文件夹图标，颜色仍继承主题强调色
+
 ## 当前版本：v0.11.85（2026-12-10）
 
 ### AI 问答用户气泡支持 LaTeX

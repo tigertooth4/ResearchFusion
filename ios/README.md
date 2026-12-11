@@ -1,6 +1,22 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.11**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.13**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.13（2026-12-11）
+
+### 修复 Zotero 导入 400 Invalid user ID + 封面「更换封面」按钮文字被裁剪
+
+- **Zotero 导入**（用户截图：`users/tigertooth4@gmail.com/items → 400 Invalid user ID`）：设置里的 User ID 填成邮箱被原样拼进 API 路径。修复在桌面 `zotweb.rs`（iOS 核心构建时共享同一文件）：`resolve_user_id` 只接受纯数字配置，留空或误填邮箱/用户名一律改用 API Key 调 `/keys/{key}` 自动解析数字 userID；桌面 v0.11.86 同修复并新增单测。设置页提示语同步改为「User ID（数字，留空则自动解析）」并说明误填会自动回退
+- **封面按钮**：项目页封面右下角「更换封面」胶囊文字只露一半——ZStack 中 resizable 图片按理想宽度布局，insetGrouped 列表行的圆角蒙版裁掉超出部分。改为封面 `.frame(maxWidth: .infinity)` 钉死父容器宽度，按钮以 `.overlay(alignment: .bottomTrailing)` 叠加在封面自身边界内，任何行宽/裁剪下都完整显示
+- **验证**：ProjectDetailView.swift／LibrarySheets.swift Tree-sitter 解析 0 错误；桌面 cargo test 全绿（含新单测 non_numeric_user_id_falls_back_to_key_resolution）；静态断言全过
+
+## 当前版本：v0.6.12（2026-12-11）
+
+### 项目页同步按钮标明「仅同步本项目」
+
+- **需求**：进入项目后的「同步」按钮需要说明它只同步当前项目，与主页的「同步全部」区分开
+- **改动**：ProjectDetailView 底部工具栏「同步」按钮文字改为「同步本项目」；菜单顶部加一行说明「仅同步当前项目；同步全部项目请回到主页使用『同步』按钮」（Section header，不可点），三种同步方向与预览确认链路不变；无障碍标签同步改为「同步当前项目」
+- **验证**：ProjectDetailView.swift Tree-sitter 解析 0 错误；静态断言全过（按钮文案、范围说明、三方向链路不变、主页「同步全部」不受影响）。桌面版仍 v0.11.85 未动
 
 ## 当前版本：v0.6.11（2026-12-11）
 

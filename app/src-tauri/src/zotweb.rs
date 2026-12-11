@@ -33,7 +33,10 @@ fn api_client() -> Result<reqwest::blocking::Client, String> {
 
 fn resolve_user_id(cfg: &ZotWebConfig, client: &reqwest::blocking::Client) -> Result<String, String> {
     let uid = cfg.user_id.trim().to_string();
-    if !uid.is_empty() {
+    // v0.11.86：Zotero API 的 /users/{id} 只接受数字 userID。
+    // 设置里误填邮箱或用户名（如 tigertooth4@gmail.com）时服务端返回 400 Invalid user ID，
+    // 此时与留空一样，改用 API Key 调 /keys/{key} 自动解析出数字 userID。
+    if !uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit()) {
         return Ok(uid);
     }
     let key = cfg.api_key.trim();
@@ -578,6 +581,25 @@ mod tests {
         assert_eq!(it.creators, "Smith, Alice; Young, Bob");
         assert_eq!(it.pdf_key.as_deref(), Some("ATT1"));
         assert!(it.pdf_name.as_deref().unwrap().contains("Optimal"));
+    }
+
+    #[test]
+    fn non_numeric_user_id_falls_back_to_key_resolution() {
+        // v0.11.86：误填邮箱/用户名时必须走 /keys 解析，而不是把邮箱拼进 /users/{id}
+        let srv = MockServer::start(vec![
+            ("/keys/SECRET", KEYS_JSON.as_bytes().to_vec(), "application/json"),
+            ("/users/12345/items?format=json&itemType=attachment", ATTACHMENTS_JSON.as_bytes().to_vec(), "application/json"),
+            ("/users/12345/items?format=json&itemType=-attachment", TOPLEVEL_JSON.as_bytes().to_vec(), "application/json"),
+        ]);
+        let cfg = ZotWebConfig {
+            api_key: "SECRET".into(),
+            user_id: "tigertooth4@gmail.com".into(),
+            webdav: DavConfig { url: "http://unused".into(), user: "u".into(), pass: "p".into() },
+            api_base: srv.url(),
+        };
+        let items = zotero_web_list_work(&cfg).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, "ITEM1");
     }
 
     #[test]
