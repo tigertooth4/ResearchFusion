@@ -66,7 +66,7 @@ struct FileNode: Identifiable, Hashable {
             if !relativePath.contains("/") {
                 switch name {
                 case "literature": return "book"            // book-open 翻开的书
-                case "notes": return "notebook"             // notebook-pen 笔记本+笔
+                case "notes": return "note.text"          // notebook-pen 笔记本+笔（notebook 符号不存在，实测零宽）
                 case "ai-chats": return "message"           // messages-square 对话气泡
                 case "ideas": return "lightbulb"            // lightbulb 灯泡
                 case "computation": return "sum"            // sigma Σ 符号计算

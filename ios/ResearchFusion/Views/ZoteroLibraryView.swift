@@ -37,7 +37,11 @@ struct ZoteroLibraryView: View {
     private var filteredDav: [ZoteroDavItem] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return davItems }
-        return davItems.filter { $0.key.lowercased().contains(needle) || $0.path.lowercased().contains(needle) }
+        return davItems.filter {
+            $0.key.lowercased().contains(needle)
+                || $0.path.lowercased().contains(needle)
+                || ($0.pdfName?.lowercased().contains(needle) ?? false)
+        }
     }
 
     var body: some View {
@@ -160,7 +164,13 @@ struct ZoteroLibraryView: View {
                                 Image(systemName: "doc.zipper")
                                     .foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.key).font(.headline.monospaced()).lineLimit(1)
+                                    // v0.6.18：探到 zip 内 PDF 文件名就直接显示「作者 - 年份 - 标题」，
+                                    // 探不到才回退等宽字体的附件 key
+                                    if item.pdfName != nil {
+                                        Text(item.displayTitle).font(.headline).lineLimit(1)
+                                    } else {
+                                        Text(item.key).font(.headline.monospaced()).lineLimit(1)
+                                    }
                                     Text(davSubtitle(item))
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
@@ -178,7 +188,7 @@ struct ZoteroLibraryView: View {
                         .disabled(importingID != nil)
                     }
                 } footer: {
-                    Text("备份里只有附件 zip，没有标题；导入后标题取自 zip 内 PDF 文件名（Zotero 默认命名：作者 - 年份 - 标题）。")
+                    Text("标题取自 zip 内 PDF 文件名（Zotero 默认命名：作者 - 年份 - 标题）；只读文件末尾几 KB，不下载整个附件。个别条目仍显示附件密钥，是服务器不支持范围读取。")
                 }
             }
             .refreshable { await load() }
@@ -187,9 +197,11 @@ struct ZoteroLibraryView: View {
 
     private func davSubtitle(_ item: ZoteroDavItem) -> String {
         let size = ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)
-        guard item.mtimeMs > 0 else { return size }
+        // v0.6.18：已显示文件名时副标题带上 key 备查，否则保持 大小 · 日期
+        let prefix = item.pdfName != nil ? "\(item.key) · " : ""
+        guard item.mtimeMs > 0 else { return "\(prefix)\(size)" }
         let date = Date(timeIntervalSince1970: TimeInterval(item.mtimeMs) / 1000)
-        return "\(size) · \(date.formatted(date: .abbreviated, time: .omitted))"
+        return "\(prefix)\(size) · \(date.formatted(date: .abbreviated, time: .omitted))"
     }
 
     // MARK: - 加载与导入

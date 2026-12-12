@@ -248,7 +248,19 @@ struct ZoteroDavItem: Decodable, Identifiable, Hashable {
     let path: String
     let size: Int64
     let mtimeMs: Int64
+    /// v0.6.18：列表时经 Range 请求探得的 zip 内 PDF 文件名（探不到为 nil，界面回退显示 key）
+    let pdfName: String?
     var id: String { path }
+    /// 列表主标题：有 PDF 文件名则去扩展名显示（Zotero 默认命名即「作者 - 年份 - 标题」），否则回退附件 key
+    var displayTitle: String {
+        if let pdfName {
+            var stem = pdfName
+            if stem.lowercased().hasSuffix(".pdf") { stem = String(stem.dropLast(4)) }
+            let trimmed = stem.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return key
+    }
 }
 
 struct ZoteroDavListResponse: Decodable {

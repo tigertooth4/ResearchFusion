@@ -1,6 +1,23 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.16**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.6.18**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+
+## 当前版本：v0.6.18（2026-12-11）
+
+### 「从 Zotero 导入 → WebDAV 备份」列表直接显示论文标题
+
+- **背景**：WebDAV 备份里只有按附件密钥命名的 zip（如 `ABCD1234.zip`），标题等元数据只在 Zotero 数据库里——此前列表只能显示密钥+大小+日期，看起来像「一个个文件夹」
+- **改进**：列表时对每个 zip 发一个 HTTP Range 小请求（只读文件末尾 16 KB），从 zip 中央目录取出里面 PDF 的文件名——Zotero 默认命名即「作者 - 年份 - 标题」，列表主标题直接显示它，副标题变为「密钥 · 大小 · 日期」；搜索框也能按标题过滤
+- 探测最多覆盖最近 400 条、6 路并发，不下载整个附件；服务器不支持范围读取或解析失败的条目自动回退显示密钥，不影响导入
+- 共享 Rust 核心（桌面 v0.11.90 同步此改动，桌面界面未开放入口）；新增 2 个单测（尾部窗口解析、端到端 Range 丰富化），iOS core 243 全绿
+
+## 当前版本：v0.6.17（2026-12-11）
+
+### 项目页整页超出屏幕左右边界修复 + notes 目录图标修正
+
+- 修复：设置了自定义封面照片的项目，封面、`更换封面` 按钮、图标标题行乃至整个文件列表全部超出屏幕左右边界。根因：`Image.resizable().scaledToFill()` 会按自身宽高比回报一个比提案更宽的尺寸，v0.6.14 把封面移出 List 后，普通 VStack 尊重子视图选择的宽度，整页被撑宽。修复：封面高度框架外再套一层 `frame(minWidth: 0, maxWidth: .infinity)`——内容比提案宽时该框架取提案宽度，把封面布局宽度钉回屏幕内（画面裁剪行为不变）
+- 修正：`notes` 一级目录的 SF Symbol 由 `notebook`（符号不存在，实测零宽导致该行文字左移一个图标位）改为 `note.text`
+- 验证：两个 Swift 文件 Tree-sitter 解析 0 错误；本轮未动 Rust
 
 ## 当前版本：v0.6.16（2026-12-11）
 

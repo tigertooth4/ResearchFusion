@@ -288,8 +288,10 @@ fn fetch_pdf_via_webdav(cfg: &ZotWebConfig, uid: &str, att_key: &str) -> Result<
 
 // ---------- v0.11.87 / iOS v0.6.14：WebDAV 备份直取（不经 Zotero Web API） ----------
 // 场景：条目没同步到 zotero.org（只有坚果云 WebDAV 附件备份），或 API Key 不可用。
-// WebDAV 备份里只有附件 zip，没有标题等元数据——列表只能给出 key/大小/修改时间；
+// WebDAV 备份里只有附件 zip，没有标题等元数据；
 // 标题、作者、年份在导入时从 zip 内 PDF 文件名解析（Zotero 默认命名：作者 - 年份 - 标题.pdf）。
+// v0.11.90 / iOS v0.6.18：列表时经 HTTP Range 读每个 zip 末尾的中央目录，
+// 直接拿到 zip 内 PDF 文件名——列表即可显示「作者 - 年份 - 标题」，不再只有 key。
 
 /// WebDAV 备份里的一条附件 zip
 #[derive(serde::Serialize, Clone, Debug)]
@@ -301,6 +303,9 @@ pub(crate) struct ZotDavItem {
     pub path: String,
     pub size: u64,
     pub mtime_ms: i64,
+    /// zip 内首个 PDF 的文件名（v0.11.90：列表时 Range 探得；服务器不支持 Range 或解析失败为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_name: Option<String>,
 }
 
 fn push_zip_item(out: &mut Vec<ZotDavItem>, dir: &str, e: &crate::dav::DavEntry) {
@@ -313,11 +318,12 @@ fn push_zip_item(out: &mut Vec<ZotDavItem>, dir: &str, e: &crate::dav::DavEntry)
         return;
     }
     let path = if dir.is_empty() { e.href.clone() } else { format!("{dir}/{}", e.href) };
-    out.push(ZotDavItem { key, path, size: e.size, mtime_ms: e.mtime_ms });
+    out.push(ZotDavItem { key, path, size: e.size, mtime_ms: e.mtime_ms, pdf_name: None });
 }
 
 /// 列出 WebDAV 上 Zotero 备份的全部附件 zip（按修改时间新→旧）。
 /// 兼容两种布局：标准 zotero/<key>.zip 与本应用约定的 zotero/<uid>/<key>.zip。
+/// 列表后经 Range 请求逐个探 zip 内 PDF 文件名填入 pdf_name（探不到不影响列表本身）。
 /// 桌面界面暂未开放此入口（iOS FFI 使用），故标 allow(dead_code) 的只有桌面侧无调用时的告警。
 #[allow(dead_code)]
 pub(crate) fn zotero_dav_list_work(cfg: &ZotWebConfig) -> Result<Vec<ZotDavItem>, String> {
@@ -337,7 +343,76 @@ pub(crate) fn zotero_dav_list_work(cfg: &ZotWebConfig) -> Result<Vec<ZotDavItem>
         }
     }
     out.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+    enrich_pdf_names(&dav, &mut out);
     Ok(out)
+}
+
+/// v0.11.90 / iOS v0.6.18：从 zip 文件末尾窗口解析中央目录，返回第一个 .pdf 成员的文件名。
+/// tail 是文件最后 tail.len() 字节，total 是文件总大小；中央目录必须完整落在窗口内
+/// （Zotero 附件 zip 是单文件 zip，中央目录只有几十~几百字节，16KB 窗口绰绰有余），
+/// 落在窗口外或结构异常一律返回 None（调用方回退为不显示文件名）。
+fn zip_pdf_name_from_tail(tail: &[u8], total: u64) -> Option<String> {
+    // EOCD 记录：签名 PK\x05\x06 + 固定 22 字节（尾部可带注释，故从后往前找签名）
+    let eocd = tail.windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let rec = tail.get(eocd..eocd + 22)?;
+    let cd_size = u32::from_le_bytes(rec[12..16].try_into().ok()?) as u64;
+    let cd_off = u32::from_le_bytes(rec[16..20].try_into().ok()?) as u64;
+    let base = total.checked_sub(tail.len() as u64)?;
+    if cd_off < base || cd_off.checked_add(cd_size)? > total || cd_size == 0 {
+        return None;
+    }
+    let mut p = (cd_off - base) as usize;
+    let end = (cd_off + cd_size - base) as usize;
+    while p + 46 <= end {
+        if tail.get(p..p + 4) != Some(b"PK\x01\x02".as_slice()) {
+            return None;
+        }
+        let name_len = u16::from_le_bytes(tail.get(p + 28..p + 30)?.try_into().ok()?) as usize;
+        let extra_len = u16::from_le_bytes(tail.get(p + 30..p + 32)?.try_into().ok()?) as usize;
+        let comment_len = u16::from_le_bytes(tail.get(p + 32..p + 34)?.try_into().ok()?) as usize;
+        let raw = tail.get(p + 46..p + 46 + name_len)?;
+        let name = String::from_utf8_lossy(raw).to_string();
+        if name.to_lowercase().ends_with(".pdf") {
+            return Some(name);
+        }
+        p += 46 + name_len + extra_len + comment_len;
+    }
+    None
+}
+
+/// v0.11.90 / iOS v0.6.18：列表每条 zip 发一个 Range 小请求（末尾 16KB）探 PDF 文件名，
+/// 6 路并发；单条失败/服务器不支持 Range 只影响该条（pdf_name 留 None，界面回退显示 key）。
+/// 只丰富最近 400 条（列表按修改时间新→旧排序），约束总请求数。
+fn enrich_pdf_names(dav: &DavClient, items: &mut [ZotDavItem]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    const TAIL: u64 = 16 * 1024;
+    const CAP: usize = 400;
+    let n = items.len().min(CAP);
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    {
+        let items_ref: &[ZotDavItem] = items;
+        std::thread::scope(|s| {
+            for _ in 0..6.min(n) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let it = &items_ref[i];
+                    if let Ok(Some(tail)) = dav.get_tail(&it.path, TAIL) {
+                        if let Some(name) = zip_pdf_name_from_tail(&tail, it.size) {
+                            found.lock().unwrap().push((i, name));
+                        }
+                    }
+                });
+            }
+        });
+    }
+    for (i, name) in found.into_inner().unwrap() {
+        items[i].pdf_name = Some(name);
+    }
 }
 
 /// Zotero 默认附件命名「作者 - 年份 - 标题」三段解析；不满足则整段当标题。
@@ -692,10 +767,17 @@ mod tests {
         fn start(
             handlers: Vec<(&'static str, Vec<u8>, &'static str)>,
         ) -> Self {
+            Self::start_full(handlers.into_iter().map(|(p, b, c)| (p, b, c, 200)).collect())
+        }
+
+        /// 带状态码的版本（v0.11.90：Range 探测需要 206/404 应答）；前缀 "" 表示接受任意请求
+        fn start_full(
+            handlers: Vec<(&'static str, Vec<u8>, &'static str, u16)>,
+        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let join = std::thread::spawn(move || {
-                for (prefix, body, ctype) in handlers {
+                for (prefix, body, ctype, status) in handlers {
                     let (mut sock, _) = listener.accept().unwrap();
                     let mut buf = vec![0u8; 65536];
                     let n = sock.read(&mut buf).unwrap();
@@ -706,7 +788,7 @@ mod tests {
                         "请求行 {line} 不匹配预期前缀 {prefix}\n请求：{req}"
                     );
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     sock.write_all(resp.as_bytes()).unwrap();
@@ -899,9 +981,14 @@ mod tests {
     #[test]
     fn dav_list_handles_both_layouts() {
         // 两种布局混排：zotero/<uid>/<key>.zip（子目录）与标准 zotero/<key>.zip（顶层）
-        let srv = MockServer::start(vec![
-            ("/zotero", DAV_TOP_XML.as_bytes().to_vec(), "application/xml"),
-            ("/zotero/12345", DAV_SUB_XML.as_bytes().to_vec(), "application/xml"),
+        // 末尾三个 catch-all 404：v0.11.90 起列表会对每条 zip 发 Range 探测请求，
+        // 服务器不支持时该条回退为无文件名（探测请求并发，先后不定，故用空前缀接受任意请求）
+        let srv = MockServer::start_full(vec![
+            ("/zotero", DAV_TOP_XML.as_bytes().to_vec(), "application/xml", 200),
+            ("/zotero/12345", DAV_SUB_XML.as_bytes().to_vec(), "application/xml", 200),
+            ("", Vec::new(), "text/plain", 404),
+            ("", Vec::new(), "text/plain", 404),
+            ("", Vec::new(), "text/plain", 404),
         ]);
         let cfg = ZotWebConfig {
             api_key: String::new(),
@@ -918,13 +1005,16 @@ mod tests {
         assert_eq!(items[1].path, "zotero/12345/ATT2.zip");
         assert_eq!(items[2].key, "ATT1");
         assert_eq!(items[2].size, 1234);
+        // Range 探测被 404 回绝 → 全部回退为无文件名
+        assert!(items.iter().all(|it| it.pdf_name.is_none()));
     }
 
     fn zip_with_named_pdf(name: &str, pdf_bytes: &[u8]) -> Vec<u8> {
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut w = zip::ZipWriter::new(&mut cursor);
-            w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            // Stored 不压缩：尾部窗口解析测试需要文件真实足够长（deflate 会把填充内容压没）
+            w.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
             w.write_all(pdf_bytes).unwrap();
             w.finish().unwrap();
         }
@@ -983,6 +1073,95 @@ mod tests {
         assert_eq!(
             parse_zotero_pdf_name("Smith - draft - Something"),
             (String::new(), String::new(), "Smith - draft - Something".to_string())
+        );
+    }
+
+    // ---------- v0.11.90 / iOS v0.6.18：Range 探 zip 内 PDF 文件名 ----------
+
+    #[test]
+    fn zip_tail_peek_reads_pdf_name() {
+        // PDF 内容填充到 5KB，保证 zip 总长远超 2KB 探测窗口
+        let pdf_body = {
+            let mut v = b"%PDF-1.4 fake".to_vec();
+            v.resize(5000, b'0');
+            v
+        };
+        let bytes = zip_with_named_pdf("Smith - 2026 - Optimal Transport.pdf", &pdf_body);
+        let total = bytes.len() as u64;
+        assert!(total > 4096);
+        // 整文件作窗口
+        assert_eq!(
+            zip_pdf_name_from_tail(&bytes, total).as_deref(),
+            Some("Smith - 2026 - Optimal Transport.pdf")
+        );
+        // 只取末尾 2KB（中央目录仍在窗口内）
+        let tail = &bytes[bytes.len() - 2048..];
+        assert_eq!(
+            zip_pdf_name_from_tail(tail, total).as_deref(),
+            Some("Smith - 2026 - Optimal Transport.pdf")
+        );
+        // 窗口只够盖住 EOCD、盖不住中央目录 → None（不硬解）
+        let tiny = &bytes[bytes.len() - 30..];
+        assert_eq!(zip_pdf_name_from_tail(tiny, total), None);
+
+        // 多成员 zip：跳过非 PDF 成员
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut cursor);
+            w.start_file("notes.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(b"hi").unwrap();
+            w.start_file("Young - 2025 - Ricci Flow.pdf", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(b"%PDF-1.4 y").unwrap();
+            w.finish().unwrap();
+        }
+        let multi = cursor.into_inner();
+        let mtotal = multi.len() as u64;
+        assert_eq!(
+            zip_pdf_name_from_tail(&multi, mtotal).as_deref(),
+            Some("Young - 2025 - Ricci Flow.pdf")
+        );
+
+        // 无 PDF 成员 → None
+        let nopdf = zip_with_named_pdf("readme.txt", b"hi");
+        let ntotal = nopdf.len() as u64;
+        assert_eq!(zip_pdf_name_from_tail(&nopdf, ntotal), None);
+    }
+
+    #[test]
+    fn dav_list_enriches_pdf_name_via_range() {
+        // 端到端：PROPFIND 列表 + Range 206 探测 → pdf_name 填上 zip 内 PDF 文件名
+        let zip_bytes = zip_with_named_pdf("Smith - 2026 - Optimal Transport.pdf", b"%PDF-1.4 fake");
+        let size = zip_bytes.len() as u64;
+        let tail_len = 16384usize.min(zip_bytes.len());
+        let tail = zip_bytes[zip_bytes.len() - tail_len..].to_vec();
+        let top_xml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/zotero/</d:href>
+    <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+  </d:response>
+  <d:response><d:href>/zotero/ATT9.zip</d:href>
+    <d:propstat><d:prop><d:resourcetype/><d:getcontentlength>{size}</d:getcontentlength>
+    <d:getlastmodified>Thu, 10 Dec 2026 10:00:00 GMT</d:getlastmodified></d:prop></d:propstat>
+  </d:response>
+</d:multistatus>"#
+        );
+        let srv = MockServer::start_full(vec![
+            ("/zotero", top_xml.into_bytes(), "application/xml", 200),
+            ("/zotero/ATT9.zip", tail, "application/zip", 206),
+        ]);
+        let cfg = ZotWebConfig {
+            api_key: String::new(),
+            user_id: String::new(),
+            webdav: DavConfig { url: srv.url(), user: "u".into(), pass: "p".into() },
+            api_base: "http://unused".into(),
+        };
+        let items = zotero_dav_list_work(&cfg).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, "ATT9");
+        assert_eq!(
+            items[0].pdf_name.as_deref(),
+            Some("Smith - 2026 - Optimal Transport.pdf")
         );
     }
 }

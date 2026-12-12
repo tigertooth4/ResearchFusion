@@ -926,6 +926,8 @@ export default function App() {
           projects={projects}
           activeRoot={activeRoot}
           collapsed={sidebarCollapsed}
+          // v0.11.89：悬浮停靠坞常驻后，其「新建文件」需先把收起的侧栏展开
+          onRevealSidebar={() => setSidebarCollapsed(false)}
           onSelect={(root) => {
             setOpenFileReq(null);
             setActiveFile(null);

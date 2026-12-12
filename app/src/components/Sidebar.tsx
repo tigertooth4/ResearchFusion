@@ -58,6 +58,8 @@ interface Props {
   projects: ProjectMeta[];
   activeRoot: string | null;
   collapsed: boolean;
+  /** v0.11.89：悬浮停靠坞常驻后，「新建文件」需要先把折叠的侧栏展开（内联输入在树里） */
+  onRevealSidebar: () => void;
   onSelect: (root: string) => void;
   onRenameProject: (root: string, name: string) => void;
   onDeleteProject: (root: string) => void;
@@ -303,6 +305,7 @@ export default function Sidebar(props: Props) {
     projects,
     activeRoot,
     collapsed,
+    onRevealSidebar,
     onSelect,
     onRenameProject,
     onDeleteProject,
@@ -841,8 +844,10 @@ export default function Sidebar(props: Props) {
     </div>
   );
 
-  // v0.11.68：工具条改为悬浮停靠坞——渲染到 App 主栏底部的挂载点（仅活动项目展开时可见）
-  const dockVisible = !!activeRoot && expandedProjectRoot === activeRoot;
+  // v0.11.68：工具条改为悬浮停靠坞——渲染到 App 主栏底部的挂载点。
+  // v0.11.89：停靠坞常驻——只要有活动项目就显示，不再要求项目行处于展开状态
+  //（此前折叠/未展开项目行时整条工具栏消失，用户找不到入口）。
+  const dockVisible = !!activeRoot;
   const toolsDock = toolsDockEl && dockVisible
     ? createPortal(
         <div className="notion-project-tools is-dock" role="toolbar" aria-label="项目工具">
@@ -884,7 +889,13 @@ export default function Sidebar(props: Props) {
           }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
           </button>
-          <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => beginEdit("newFile", "")}>
+          <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => {
+            // v0.11.89：停靠坞常驻后，项目行可能折叠、侧栏也可能已收起——
+            // 内联输入框在树里，先展开侧栏与活动项目再落输入框，否则看不到正在输入的文件名
+            onRevealSidebar();
+            if (activeRoot) setExpandedProjectRoot(activeRoot);
+            beginEdit("newFile", "");
+          }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" /><path d="M9 15h6M12 12v6" /></svg>
           </button>
           {moreItems.map((item) => (

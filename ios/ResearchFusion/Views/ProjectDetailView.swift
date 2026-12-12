@@ -214,6 +214,10 @@ struct ProjectDetailView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 154)
+            // v0.6.17：自定义封面照片经 scaledToFill 会按理想宽高比回报一个比提案更宽的尺寸，
+            // VStack 被迫撑宽、整页（含 List）超出屏幕左右边界；minWidth: 0 的弹性框架在
+            // 内容比提案宽时改取提案宽度，把封面的布局宽度钉回屏幕内（画面仍由 clipped 裁剪）
+            .frame(minWidth: 0, maxWidth: .infinity)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(alignment: .bottomTrailing) {

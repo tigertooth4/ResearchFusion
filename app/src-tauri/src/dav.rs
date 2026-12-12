@@ -147,6 +147,24 @@ impl DavClient {
         Ok(bytes)
     }
 
+    /// v0.11.90 / iOS v0.6.18：只取文件末尾 len 字节（HTTP Range: bytes=-N）。
+    /// 服务器回 206 时返回应答体（文件不足 len 时是整个文件）；服务器无视 Range 回 200
+    /// （应答体会是整个文件）时立即断开连接返回 Ok(None)，绝不整文件下载——
+    /// 调用方据此回退到「探不到」而非付出全量流量。
+    pub fn get_tail(&self, path: &str, len: u64) -> Result<Option<Vec<u8>>, String> {
+        let resp = self.send(self.client.get(self.url(path)).header("Range", format!("bytes=-{len}")))?;
+        let status = resp.status();
+        self.log_line(format!("GET {path} (tail {len}) → {status}"));
+        if status.as_u16() == 200 {
+            return Ok(None);
+        }
+        if status.as_u16() != 206 {
+            return Err(format!("WebDAV GET {path} HTTP {status}"));
+        }
+        let bytes = resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("WebDAV GET 读流失败：{e}"))?;
+        Ok(Some(bytes))
+    }
+
     pub fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
         let resp = self.send(self.client.put(self.url(path)).body(data.to_vec()))?;
         let status = resp.status();
