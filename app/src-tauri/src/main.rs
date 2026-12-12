@@ -661,6 +661,9 @@ pub struct ZoteroItem {
     item_type: String,
     pdf_key: Option<String>,   // PDF 附件 item key（storage 目录名）
     pdf_name: Option<String>,  // 文件名（storage: 后的部分）
+    // v0.6.19（iOS 先受益）：期刊/会议/书名与 DOI——API 返回里现成，此前解析时丢弃了
+    publication_title: String,
+    doi: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -831,6 +834,9 @@ fn zotero_list(zotero_dir: String) -> Result<Vec<ZoteroItem>, String> {
                 item_type: r.get(2)?,
                 pdf_key,
                 pdf_name,
+                // 桌面本地库路径：期刊/DOI 未随查询带出（桌面列表也不展示），留空
+                publication_title: String::new(),
+                doi: String::new(),
             })
         })
         .map_err(|e| format!("Zotero 查询失败：{e}"))?;
@@ -930,6 +936,9 @@ fn zot_lookup_match(conn: &rusqlite::Connection, want: &str) -> Result<Option<Zo
                 item_type: itype,
                 pdf_key,
                 pdf_name,
+                // 桌面本地库路径：期刊/DOI 留空（见 zotero_list 同注）
+                publication_title: String::new(),
+                doi: String::new(),
             }));
         }
     }

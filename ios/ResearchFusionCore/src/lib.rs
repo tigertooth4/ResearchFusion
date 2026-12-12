@@ -80,6 +80,9 @@ pub struct ZoteroItem {
     item_type: String,
     pdf_key: Option<String>,
     pdf_name: Option<String>,
+    // v0.6.19：列表补充期刊/会议/书名与 DOI（与桌面 main.rs 的 ZoteroItem 保持一致）
+    publication_title: String,
+    doi: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -392,6 +395,12 @@ struct ZoteroRequest {
     webdav_user: String,
     #[serde(default)]
     webdav_pass: String,
+    /// v0.6.20：在线库列表条件请求缓存文件路径；空串 = 不缓存（行为同旧版）
+    #[serde(default)]
+    cache_path: String,
+    /// v0.6.21：连接诊断日志文件路径；空串 = 不记录
+    #[serde(default)]
+    log_path: String,
 }
 
 impl ZoteroRequest {
@@ -404,6 +413,15 @@ impl ZoteroRequest {
             self.webdav_pass,
         )
     }
+}
+
+/// v0.6.21：安装连接日志路径（空串 = 关闭）。日志含每次请求的 URL/状态/耗时/重试，不含 Key。
+fn install_zotero_log(log_path: &str) {
+    zotweb::set_log_path(if log_path.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(log_path))
+    });
 }
 
 #[derive(Deserialize)]
@@ -618,7 +636,16 @@ pub extern "C" fn rf_settings_download_json(config_json: *const c_char) -> *mut 
 pub extern "C" fn rf_zotero_list_json(config_json: *const c_char) -> *mut c_char {
     ffi_json(|| {
         let request: ZoteroRequest = json_arg(config_json)?;
-        let items = zotweb::zotero_web_list_work(&request.config())?;
+        // v0.6.20：传了缓存路径就走条件请求（304 时秒开）；空路径保持全量拉取
+        let cache_path = request.cache_path.clone();
+        let log_path = request.log_path.clone();
+        install_zotero_log(&log_path);
+        let cfg = request.config();
+        let items = if cache_path.is_empty() {
+            zotweb::zotero_web_list_work(&cfg)?
+        } else {
+            zotweb::zotero_web_list_cached_work(&cfg, std::path::Path::new(&cache_path))?
+        };
         Ok(json!({ "items": items }))
     })
 }
@@ -780,6 +807,7 @@ pub extern "C" fn rf_zotero_lookup_json(
     ffi_json(|| {
         let request: ZoteroRequest = json_arg(config_json)?;
         let slug = string_arg(slug)?;
+        install_zotero_log(&request.log_path);
         let item = zotweb::zotero_web_lookup_work(&request.config(), &slug)?;
         Ok(json!({ "item": item }))
     })

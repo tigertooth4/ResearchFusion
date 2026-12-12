@@ -9,6 +9,33 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
+## 当前版本：v0.11.93（2026-12-12）
+
+### 共享层：Zotero 在线库 400 修复 + 两段式缓存（配合 iOS v0.6.23）
+
+- **修复 HTTP 400「Invalid itemType '-note'」**：顶层条目查询原来拼 `itemType=-attachment || -note`，Zotero 服务器不接受 `||` 连接的多个否定类型；改为只带 `-attachment`，笔记等带 parentItem 的子条目由客户端剔除，列表结果不变
+- **两段式缓存落盘**：全量抓取附件路完成后先落 `complete=false` 半成品缓存，顶层路成功再补全——顶层路中途失败重试不必重下大附件表（iOS 缓存路径使用，桌面全量路径同样不再向服务器发非法查询）
+- Rust 343 项测试全绿（新增：单否定查询+笔记剔除、顶层失败落半成品、半成品恢复）
+
+## 当前版本：v0.11.92（2026-12-12）
+
+### 共享层：Zotero 大库抓取提速——分页 4 路并行 + ?since= 增量同步（配合 iOS v0.6.22）
+
+- **分页并行化**：全量拉取首页拿到 `Total-Results` 后，剩余页按官方并发上限 4 路并行（桌面「Zotero 在线库」全量列表直接受益）；服务器不给该头自动退回串行
+- **`?since=` 增量同步设施**（iOS 缓存路径使用）：只拉上次版本后修改的条目 + `/deleted` 删除清单，本地按键合并，增量失败自动回退全量
+- **传输瘦身**：两路列表请求加 `include=data`，裁掉未使用的 meta/links 字段
+- 桌面 UI 无变化；Rust 340 项测试全绿
+
+## 当前版本：v0.11.91（2026-12-12）
+
+### 共享层：Zotero Web API 条件请求缓存 + 限流退避 + 中文错误引导（配合 iOS v0.6.19/v0.6.20）
+
+- `ZoteroItem` 新增 `publication_title` / `doi` 两字段（桌面本地 sqlite 快照不含这两列，构造点填空串，桌面界面不展示）
+- `zotweb.rs` 新增 `journal_of`：出处按 publicationTitle → proceedingsTitle → bookTitle 回退
+- `zot_get_raw` 底层重构：支持 `If-Modified-Since-Version` 条件请求头；遇 429 按 `Retry-After` 退避重试（≤2 次、单次封顶 8 秒）；新增 `zotero_web_list_cached_work`（304 用缓存、200 回写，桌面暂不走缓存路径，iOS 在线库使用）
+- `zot_err` 统一 Web API 错误文案：403 提示前往 zotero.org → Settings → Feeds/API 创建/检查只读 Key，429 提示稍后再试——桌面「补全缺失引用」走 Web API 时直接受益
+- 验证：cargo test 335 全绿（本轮仅版本号变动，沿用该结果）；tsc + vite build 通过
+
 ## 当前版本：v0.11.90（2026-12-11）
 
 ### 共享层：WebDAV Zotero 备份列表 Range 探测附件文件名

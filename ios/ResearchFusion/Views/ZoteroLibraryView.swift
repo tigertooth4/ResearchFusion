@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ZoteroLibraryView: View {
     @Environment(\.dismiss) private var dismiss
@@ -22,6 +23,8 @@ struct ZoteroLibraryView: View {
     @State private var isLoading = false
     @State private var importingID: String?
     @State private var errorMessage: String?
+    /// v0.6.21：「复制连接日志」按钮的已复制反馈
+    @State private var logCopied = false
 
     private var filtered: [ZoteroItem] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -30,7 +33,10 @@ struct ZoteroLibraryView: View {
             $0.title.lowercased().contains(needle) ||
             $0.creators.lowercased().contains(needle) ||
             $0.year.contains(needle) ||
-            $0.key.lowercased().contains(needle)
+            $0.key.lowercased().contains(needle) ||
+            // v0.6.19：期刊名与 DOI 纳入搜索
+            ($0.publicationTitle?.lowercased().contains(needle) ?? false) ||
+            ($0.doi?.lowercased().contains(needle) ?? false)
         }
     }
 
@@ -64,7 +70,7 @@ struct ZoteroLibraryView: View {
             }
             .navigationTitle("从 Zotero 导入")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: source == .api ? "标题、作者、年份或 key" : "附件 key")
+            .searchable(text: $query, prompt: source == .api ? "标题、作者、期刊、DOI 或 key" : "附件 key")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
@@ -100,9 +106,20 @@ struct ZoteroLibraryView: View {
             ContentUnavailableView {
                 Label("无法读取 Zotero", systemImage: "books.vertical")
             } description: {
-                Text(errorMessage)
+                VStack(spacing: 8) {
+                    Text(errorMessage)
+                    // v0.6.20：认证类错误给出创建/检查 API Key 的具体指引
+                    if errorMessage.contains("403") || errorMessage.contains("API Key 为空") {
+                        Text("请前往 zotero.org → Settings → Feeds/API 创建（或检查）一个只读 API Key，填到本应用 设置 → 通用 的 Zotero 区；User ID 留空会自动解析。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             } actions: {
                 Button("重试") { Task { await load() } }
+                // v0.6.21：一键复制连接诊断日志（每次请求的状态/耗时/重试），便于排障
+                Button(logCopied ? "已复制 ✓" : "复制连接日志") { copyApiLog() }
+                    .disabled(logCopied)
             }
             .padding()
         } else if filtered.isEmpty {
@@ -113,8 +130,17 @@ struct ZoteroLibraryView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(item.title).font(.headline).lineLimit(3)
-                            Text([item.creators, item.year].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            // v0.6.19：副标题拆两行——作者一行，期刊/会议/书名 · 年份一行
+                            if !item.creators.isEmpty {
+                                Text(item.creators)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            let venue = [item.publicationTitle ?? "", item.year]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                            if !venue.isEmpty {
+                                Text(venue)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                             Label(
                                 item.pdfKey == nil ? "仅元数据" : "含 PDF 附件",
                                 systemImage: item.pdfKey == nil ? "doc.text" : "doc.richtext"
@@ -222,6 +248,24 @@ struct ZoteroLibraryView: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    /// v0.6.21：把错误摘要 + 连接日志尾部（最近约 16KB）复制到剪贴板，便于发回排障
+    private func copyApiLog() {
+        var text = "错误：\(errorMessage ?? "未知")\n\n连接日志（最近部分）：\n"
+        let path = CoreService.zoteroApiLogPath()
+        if let data = FileManager.default.contents(atPath: path), !data.isEmpty {
+            let tail = data.count > 16 * 1024 ? data.suffix(16 * 1024) : data[...]
+            text += String(decoding: tail, as: UTF8.self)
+        } else {
+            text += "（暂无日志——日志自本次版本起记录，请先点「重试」触发一次连接）"
+        }
+        UIPasteboard.general.string = text
+        logCopied = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            logCopied = false
+        }
     }
 
     private func importItem(_ item: ZoteroItem) async {

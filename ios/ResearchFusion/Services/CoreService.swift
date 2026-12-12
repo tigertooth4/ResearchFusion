@@ -292,7 +292,9 @@ enum CoreService {
     }
 
     static func zoteroItems(configuration: ZoteroConfiguration) async throws -> [ZoteroItem] {
-        let json = try encode(configuration)
+        // v0.6.20：附上限速缓存文件路径——核心用 If-Modified-Since-Version 条件请求，
+        // 库未变化（304）直接用缓存构建，大库秒开；v0.6.21：再附连接日志路径
+        let json = try injectZoteroExtras(into: encode(configuration), cache: true)
         return try await Task.detached(priority: .userInitiated) {
             #if canImport(ResearchFusionCore)
             return try json.withCString { pointer in
@@ -305,9 +307,38 @@ enum CoreService {
         }.value
     }
 
+    /// 往 Zotero 请求 payload 注入缓存路径（仅列表）与连接日志路径
+    private static func injectZoteroExtras(into json: String, cache: Bool) throws -> String {
+        guard let data = json.data(using: .utf8),
+              var payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return json
+        }
+        if cache {
+            payload["cachePath"] = zoteroListCachePath()
+        }
+        payload["logPath"] = zoteroApiLogPath()
+        guard let merged = try? JSONSerialization.data(withJSONObject: payload),
+              let text = String(data: merged, encoding: .utf8) else {
+            return json
+        }
+        return text
+    }
+
+    /// v0.6.20：在线库列表缓存文件（Application Support 下；损坏或读取失败时核心自动回退全量拉取）
+    private static func zoteroListCachePath() -> String {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("zotero-list-cache.json").path
+    }
+
+    /// v0.6.21：Zotero 连接诊断日志（每次请求的 URL/状态/耗时/重试，不含 API Key；超 512KB 自动截断）
+    static func zoteroApiLogPath() -> String {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("zotero-api.log").path
+    }
+
     /// v0.6.0：@引文查 Zotero（Web API，与桌面悬停查询同口径）；未命中返回 nil
     static func zoteroLookup(configuration: ZoteroConfiguration, slug: String) async throws -> ZoteroItem? {
-        let json = try encode(configuration)
+        let json = try injectZoteroExtras(into: encode(configuration), cache: false)
         return try await Task.detached(priority: .userInitiated) {
             #if canImport(ResearchFusionCore)
             return try json.withCString { configPointer in

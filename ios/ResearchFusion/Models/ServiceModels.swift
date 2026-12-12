@@ -225,6 +225,10 @@ struct ZoteroItem: Decodable, Identifiable, Hashable {
     let itemType: String
     let pdfKey: String?
     let pdfName: String?
+    /// v0.6.19：期刊/会议/书名（期刊论文取 publicationTitle，会议退 proceedingsTitle，书章退 bookTitle）
+    let publicationTitle: String?
+    /// v0.6.19：DOI，列表可搜索
+    let doi: String?
     var id: String { key }
 }
 
