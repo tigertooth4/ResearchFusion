@@ -3,7 +3,7 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.6.4，复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.7.0，iPhone/iPad 同一 App；iPad 宽屏启用桌面构型——可收起侧栏＋详情列＋悬浮工具条；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 

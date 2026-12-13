@@ -7,8 +7,18 @@ struct DocumentRoute: Identifiable, Hashable {
     var id: String { "\(project.id.uuidString)::\(file.relativePath)" }
 }
 
+/// v0.7.0 iPad 侧栏选中项。项目用 UUID 承载——重命名/换图标后选中态仍稳定命中；
+/// 最近页面用「项目 ID＋相对路径」解析，避免整份 FileNode 漂移导致选中失效。
+private enum PadSelection: Hashable {
+    case home
+    case project(UUID)
+    case page(projectID: UUID, rel: String)
+}
+
 struct HomeView: View {
     @EnvironmentObject private var store: LibraryStore
+    /// v0.7.0：宽屏（iPad / iPhone Plus 横屏）使用桌面构型，窄屏保持原 Notion 单栏。
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("rf.home.recentExpanded") private var recentExpanded = true
     @AppStorage("rf.home.favoritesExpanded") private var favoritesExpanded = true
     @AppStorage("rf.home.projectsExpanded") private var projectsExpanded = true
@@ -28,6 +38,15 @@ struct HomeView: View {
     @State private var renameText = ""
     @State private var iconProject: ResearchProject?
 
+    // MARK: - iPad 桌面构型状态（v0.7.0）
+
+    /// 侧栏收起/展开：.detailOnly = 收起（与桌面版侧边栏折叠一致）。
+    @State private var padColumnVisibility: NavigationSplitViewVisibility = .all
+    /// 侧栏当前选中项；nil 时详情列显示首页欢迎区。
+    @State private var padSelection: PadSelection? = .home
+    /// 侧栏项目筛选（对应桌面侧栏的搜索过滤）。
+    @State private var padProjectFilter = ""
+
     private struct RecentPageItem: Identifiable {
         let project: ResearchProject
         let file: FileNode
@@ -41,23 +60,14 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            content
-                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-                .navigationBarHidden(true)
-                .navigationDestination(for: ResearchProject.self) { project in
-                    ProjectDetailView(projectID: project.id)
-                }
-                .navigationDestination(item: $activeDocument) { route in
-                    DocumentView(project: route.project, file: route.file)
-                }
-                .navigationDestination(item: $activeChat) { route in
-                    AgentChatView(route: route)
-                }
-                .overlay(alignment: .bottom) {
-                    quickToolsBar
-                        .padding(.bottom, 10)
-                }
+        // v0.7.0：iPad 使用桌面构型（可收起侧栏＋详情列＋底部悬浮工具条），
+        // iPhone 保持原有 Notion 式单栏。两套布局共享下方全部 sheet / 弹窗 / 气泡状态。
+        Group {
+            if horizontalSizeClass == .regular {
+                padLayout
+            } else {
+                phoneLayout
+            }
         }
         .sheet(isPresented: $showNewProject) {
             NewProjectSheet()
@@ -175,6 +185,328 @@ struct HomeView: View {
             get: { store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )
+    }
+
+    // MARK: - iPhone 布局（v0.7.0 起独立为 phoneLayout，内容与原实现完全一致）
+
+    private var phoneLayout: some View {
+        NavigationStack {
+            content
+                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                .navigationBarHidden(true)
+                .navigationDestination(for: ResearchProject.self) { project in
+                    ProjectDetailView(projectID: project.id)
+                }
+                .navigationDestination(item: $activeDocument) { route in
+                    DocumentView(project: route.project, file: route.file)
+                }
+                .navigationDestination(item: $activeChat) { route in
+                    AgentChatView(route: route)
+                }
+                .overlay(alignment: .bottom) {
+                    quickToolsBar
+                        .padding(.bottom, 10)
+                }
+        }
+    }
+
+    // MARK: - iPad 桌面构型（v0.7.0）
+
+    /// 左侧可收起侧栏（最近 / 最爱 / 全部项目）＋右侧详情列＋底部悬浮工具条。
+    /// 侧栏收起方式与桌面版一致：工具条按钮、详情列工具条按钮或 ⌘\ 快捷键；
+    /// 也支持 iPadOS 标准的左缘轻扫手势与分栏控制器。
+    private var padLayout: some View {
+        NavigationSplitView(columnVisibility: $padColumnVisibility) {
+            padSidebar
+                .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 380)
+                .navigationTitle("ResearchFusion")
+        } detail: {
+            padDetail
+        }
+        .overlay(alignment: .bottom) {
+            quickToolsBar
+                .padding(.bottom, 12)
+        }
+        .onChange(of: padSelection) { _, selection in
+            // 与 iPhone 点进项目同一行为：记入最近打开的项目。
+            if case .project(let id) = selection, let project = store.project(id: id) {
+                store.recordOpen(project)
+            }
+        }
+    }
+
+    /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，底部抽屉的全部
+    /// 库级操作（新建 / 导入 / 设置 / 对话 / 同步）集中在侧栏顶部两个按钮。
+    private var padSidebar: some View {
+        List(selection: $padSelection) {
+            Section {
+                Label("首页", systemImage: "house")
+                    .tag(PadSelection.home)
+            }
+            Section("最近") {
+                let pages = recentPageItems
+                if pages.isEmpty {
+                    Text("最近打开的 5 个文件会保留在这里")
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(pages.prefix(5)) { item in
+                        Label(item.file.name.deletingPathExtension, systemImage: item.file.symbol)
+                            .tag(PadSelection.page(projectID: item.project.id, rel: item.file.relativePath))
+                    }
+                }
+            }
+            Section("最爱") {
+                let favorites = filteredProjects(store.favoriteProjects)
+                if favorites.isEmpty {
+                    Text("长按项目，可将常用项目加入最爱")
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(favorites) { project in
+                        padProjectRow(project)
+                            .tag(PadSelection.project(project.id))
+                    }
+                }
+            }
+            Section("全部项目") {
+                let projects = filteredProjects(store.sortedProjects)
+                if projects.isEmpty {
+                    Text(padProjectFilter.isEmpty ? "还没有项目" : "没有匹配的项目")
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(projects) { project in
+                        padProjectRow(project)
+                            .tag(PadSelection.project(project.id))
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        // v0.7.1：移除系统默认加在侧栏的收起按钮——详情列已有我们自己的收起按钮（⌘\），
+        // 只留那一个（iOS 17 起官方 API toolbar(removing: .sidebarToggle)）。
+        .toolbar(removing: .sidebarToggle)
+        .searchable(text: $padProjectFilter, prompt: "筛选项目")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Menu {
+                    Button { showSettings = true } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                    Divider()
+                    Button { showNewProject = true } label: {
+                        Label("新建项目", systemImage: "plus")
+                    }
+                    Button { showImporter = true } label: {
+                        Label("导入项目文件夹", systemImage: "square.and.arrow.down")
+                    }
+                    Button { showChats = true } label: {
+                        Label("对话", systemImage: "bubble.left.and.bubble.right")
+                    }
+                } label: {
+                    BrandMark()
+                        .contentShape(Circle())
+                }
+                // v0.7.1：去掉系统给侧栏工具条按钮加的胶囊外框，只留 RF 圆形标本身。
+                .buttonStyle(.plain)
+                .menuOrder(.fixed)
+                .accessibilityLabel("ResearchFusion 菜单")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button { runLibrarySync(.merge) } label: {
+                        Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
+                    }
+                    Button { pendingMirror = .mirrorLocal } label: {
+                        Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
+                    }
+                    Button { pendingMirror = .mirrorRemote } label: {
+                        Label("以远端为准（同步全部）", systemImage: "arrow.down.to.line")
+                    }
+                    Divider()
+                    Button { store.rebuildAllIndexes(showNotice: true) } label: {
+                        Label("重建全部搜索索引", systemImage: "text.magnifyingglass")
+                    }
+                    Button { showSync = true } label: {
+                        Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .menuOrder(.fixed)
+                .disabled(store.syncInProgress)
+                .accessibilityLabel("更多功能")
+            }
+        }
+    }
+
+    /// 详情列：按侧栏选中项显示首页欢迎区 / 项目详情 / 最近文件；
+    /// 搜索、问 AI、速记等底部工具的结果继续以导航推送方式叠放。
+    private var padDetail: some View {
+        NavigationStack {
+            let selection = padSelection ?? .home
+            Group {
+                switch selection {
+                case .home:
+                    padHome
+                case .project(let id):
+                    if let project = store.project(id: id) {
+                        ProjectDetailView(projectID: project.id)
+                    } else {
+                        ContentUnavailableView(
+                            "项目不存在",
+                            systemImage: "folder.badge.questionmark",
+                            description: Text("该项目可能已被移除或重命名。")
+                        )
+                    }
+                case .page(let projectID, let rel):
+                    if let item = recentPageItems.first(where: {
+                        $0.project.id == projectID && $0.file.relativePath == rel
+                    }) {
+                        DocumentView(project: item.project, file: item.file)
+                    } else {
+                        ContentUnavailableView(
+                            "页面不存在",
+                            systemImage: "doc.questionmark",
+                            description: Text("文件可能已被移动或删除，请从侧栏重新选择。")
+                        )
+                    }
+                }
+            }
+            .navigationDestination(item: $activeDocument) { route in
+                DocumentView(project: route.project, file: route.file)
+            }
+            .navigationDestination(item: $activeChat) { route in
+                AgentChatView(route: route)
+            }
+            .toolbar {
+                // 收起/展开侧栏：按钮常驻详情列（⌘\），与桌面版侧边栏折叠同一语义。
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: togglePadSidebar) {
+                        Image(systemName: padColumnVisibility == .detailOnly ? "sidebar.left" : "sidebar.right")
+                    }
+                    .keyboardShortcut("\\", modifiers: [.command])
+                    .accessibilityLabel(padColumnVisibility == .detailOnly ? "展开侧栏" : "收起侧栏")
+                }
+            }
+        }
+    }
+
+    /// iPad 首页欢迎区：品牌标识、新建/导入入口与最近文件网格
+    /// （侧栏「最近」的宽屏大卡片形态，点开即进入详情列阅读）。
+    private var padHome: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 14) {
+                    BrandMark()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("ResearchFusion")
+                            .font(.system(size: 26, weight: .bold))
+                        Text("数学科研 / 教学 / 自学工作台")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 10) {
+                    Button { showNewProject = true } label: {
+                        Label("新建项目", systemImage: "plus")
+                    }
+                    Button { showImporter = true } label: {
+                        Label("导入项目文件夹", systemImage: "square.and.arrow.down")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .buttonStyle(.bordered)
+
+                if !recentPageItems.isEmpty {
+                    Text("最近打开")
+                        .font(.system(size: 18, weight: .semibold))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
+                        ForEach(recentPageItems) { item in
+                            Button {
+                                padSelection = .page(projectID: item.project.id, rel: item.file.relativePath)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: item.file.symbol)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(Color.accentColor)
+                                        Text(item.file.name.deletingPathExtension)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    Text(item.project.name)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(28)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    /// 侧栏项目行：Tabler 图标＋名称＋最爱星标，长按菜单与 iPhone 首页一致。
+    private func padProjectRow(_ project: ResearchProject) -> some View {
+        HStack(spacing: 9) {
+            ProjectIconView(
+                icon: project.icon,
+                fallback: String(project.name.prefix(1)),
+                size: 17,
+                fallbackSystemImage: project.type.symbol
+            )
+            .frame(width: 22, height: 22)
+            Text(project.name)
+                .lineLimit(1)
+            if project.isFavorite {
+                Spacer(minLength: 4)
+                Image(systemName: "star.fill")
+                    .font(.caption)
+                    .foregroundStyle(.yellow)
+            }
+        }
+        .contextMenu {
+            Button { store.toggleFavorite(project) } label: {
+                Label(
+                    project.isFavorite ? "取消最爱" : "加入最爱",
+                    systemImage: project.isFavorite ? "star.slash" : "star"
+                )
+            }
+            Divider()
+            Button {
+                renameText = project.name
+                projectToRename = project
+            } label: {
+                Label("重命名项目", systemImage: "pencil")
+            }
+            Button {
+                iconProject = project
+            } label: {
+                Label("更换图标", systemImage: "square.grid.2x2")
+            }
+        }
+    }
+
+    private func filteredProjects(_ projects: [ResearchProject]) -> [ResearchProject] {
+        let query = padProjectFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return query.isEmpty ? projects : projects.filter { $0.name.lowercased().contains(query) }
+    }
+
+    private func togglePadSidebar() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            padColumnVisibility = padColumnVisibility == .detailOnly ? .all : .detailOnly
+        }
     }
 
     /// 首页右上角菜单的整库同步：按所选模式同步全部项目，气泡通知汇总结果。
