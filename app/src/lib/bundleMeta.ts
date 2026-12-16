@@ -19,6 +19,91 @@ export interface DirectoryViewState {
   order?: string[];
 }
 
+// —— v0.12.7：具名视图（AppFlowy 借鉴）——
+// .rfviews.json 是桌面专用的具名视图注册表 {version, active, views[]}；
+// 兼容策略：.rfview.json 永远只写「当前激活视图」的 iOS 形状（view/sort/order），
+// iOS 与旧版桌面照常读写它；具名列表 / 激活指针 / 列表栏配置只进 .rfviews.json，
+// 旧版与 iOS 见到未知文件直接忽略，互不干扰。
+
+/** 列表栏配置：hidden=隐藏的栏 id；order=中间三栏（related/date/authors）的显示顺序 */
+export interface ColsSpec {
+  hidden?: string[];
+  order?: string[];
+}
+
+export interface NamedView {
+  id: string;
+  name: string;
+  view: ViewMode;
+  sort: SortSpec;
+  order: string[];
+  cols?: ColsSpec;
+}
+
+export interface NamedViewsFile {
+  version: number;
+  active: string;
+  views: NamedView[];
+}
+
+export const DEFAULT_VIEW_ID = "default";
+
+export function defaultNamedView(): NamedView {
+  return { id: DEFAULT_VIEW_ID, name: "默认", view: "list", sort: { key: "manual", dir: "asc" }, order: [] };
+}
+
+export function namedViewsRelForDir(dirRel: string): string {
+  return dirRel ? `${dirRel}/.rfviews.json` : ".rfviews.json";
+}
+
+function normalizeNamedViews(json: Record<string, unknown> | null): NamedViewsFile | null {
+  if (!json) return null;
+  const rawViews = json.views;
+  if (!Array.isArray(rawViews) || rawViews.length === 0) return null;
+  const views: NamedView[] = [];
+  for (const rv of rawViews as unknown[]) {
+    if (!rv || typeof rv !== "object") continue;
+    const v = rv as Record<string, unknown>;
+    if (typeof v.id !== "string" || !v.id) continue;
+    const sort = v.sort && typeof v.sort === "object" ? (v.sort as Record<string, unknown>) : null;
+    const key = sort?.key;
+    const cols = v.cols && typeof v.cols === "object" ? (v.cols as Record<string, unknown>) : null;
+    views.push({
+      id: v.id,
+      name: typeof v.name === "string" && v.name.trim() ? v.name.trim() : "视图",
+      view: v.view === "cards" || v.view === "list" ? v.view : "list",
+      sort: key === "manual" || key === "name" || key === "related" || key === "date" || key === "authors"
+        ? { key, dir: sort?.dir === "desc" ? "desc" : "asc" }
+        : { key: "manual", dir: "asc" },
+      order: Array.isArray(v.order) ? v.order.filter((x): x is string => typeof x === "string") : [],
+      cols: cols
+        ? {
+            hidden: Array.isArray(cols.hidden) ? cols.hidden.filter((x): x is string => typeof x === "string") : [],
+            order: Array.isArray(cols.order) ? cols.order.filter((x): x is string => typeof x === "string") : [],
+          }
+        : undefined,
+    });
+  }
+  if (views.length === 0) return null;
+  if (!views.some((v) => v.id === DEFAULT_VIEW_ID)) views.unshift(defaultNamedView());
+  const active = typeof json.active === "string" && views.some((v) => v.id === json.active)
+    ? json.active
+    : DEFAULT_VIEW_ID;
+  return { version: 1, active, views };
+}
+
+export async function readNamedViews(root: string, dirRel: string): Promise<NamedViewsFile | null> {
+  try {
+    return normalizeNamedViews(safeJson(await projRead(root, namedViewsRelForDir(dirRel))));
+  } catch {
+    return null;
+  }
+}
+
+export async function writeNamedViews(root: string, dirRel: string, file: NamedViewsFile): Promise<void> {
+  await projWrite(root, namedViewsRelForDir(dirRel), `${JSON.stringify({ version: 1, active: file.active, views: file.views }, null, 2)}\n`);
+}
+
 export interface BundleMetaFile {
   version?: number;
   kind?: BundleKind | string;
@@ -178,7 +263,7 @@ function dateLabel(ms: number, approximate: boolean): { label: string; title: st
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   return {
-    label: `${approximate ? "~" : ""}${yyyy}-${mm}-${dd}`,
+    label: `${yyyy}-${mm}-${dd}`,
     title: approximate ? "未记录导入时间，按最早文件时间近似显示" : "导入日期",
   };
 }

@@ -957,9 +957,16 @@ export default function App() {
           toolsDockEl={toolsDockEl}
           recentFiles={recentFiles}
           onOpenGallery={(rel) => setGalleryDir(rel)}
-          onOpenAi={() => {
-            setChatCollapsed(false);
-            setChatFocusSignal((n) => n + 1);
+          aiOpen={!chatCollapsed}
+          onToggleAi={() => {
+            // v0.12.8：停靠坞 AI 按钮为开关式——展开时聚焦输入框，收起由同一状态驱动，
+            // 面板自带的收起按钮也走这里的 chatCollapsed，两处状态始终一致
+            if (chatCollapsed) {
+              setChatCollapsed(false);
+              setChatFocusSignal((n) => n + 1);
+            } else {
+              setChatCollapsed(true);
+            }
           }}
         />
 

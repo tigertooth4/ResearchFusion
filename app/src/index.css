@@ -1756,6 +1756,9 @@ a.xref { text-decoration: none; }
 .notion-project-tools { display: flex; flex-wrap: wrap; gap: 1px; padding: 6px 5px; }
 .notion-tool-button { display: inline-flex; width: 25px; height: 25px; align-items: center; justify-content: center; color: var(--ink-secondary); }
 .notion-tool-button:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
+/* v0.12.8：停靠坞 AI 按钮开关态——灰底 + 反白图标（固定灰值，深浅主题下都清晰） */
+.notion-tool-button.is-active { background: #7d7d7d; color: #fff; }
+.notion-tool-button.is-active:hover { background: #6b6b6b; color: #fff; }
 /* v0.12.2：磁吸四边停靠坞——挂载点铺满主工作区（pointer-events 全交给孩子药丸），
    药丸由 Sidebar 以绝对定位放在其中，可拖任意位置、近边磁吸居中 */
 .notion-tools-dock { position: absolute; inset: 0; z-index: 46; pointer-events: none; }
@@ -2028,13 +2031,20 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
 .rf-gallery-card:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+/* 悬浮位移只给普通卡片：翻卡两面自带 rotateY（背面 180°），
+   若 hover 的 transform 覆盖到面元素上，背面会丢掉自身旋转变成背向用户而消失 */
+.rf-gallery-card:not(.rf-flip-face):hover {
   transform: translateY(-1px);
 }
 /* 翻页卡片（v0.12.4：按用户要求改回 3D 旋转翻面——v0.11.99 的交叉淡入淡出被
    用户评为「闪两下就翻了，不直观」。v0.11.99 弃用 preserve-3d 是因为那时翻面
    由 hover 驱动，WebKit 在 preserve-3d 上下文里对 hover/过渡会反复重启动画；
-   现在是点击切换 .is-flipped 类（flipNext 有 flippingRef 锁，不会重入），
-   与 hover 无关，preserve-3d 安全。背面加 pointer-events:none 兜底 hit-test。
+   现在是点击切换 .is-flipped 类（flipNext 有 flippingRef 锁，不会重入）。
+   v0.12.6 教训：光点击驱动还不够——两面仍是 .rf-gallery-card，hover 悬浮位移
+   （translateY(-1px)）在 preserve-3d 上下文里会让 WebKit 反复重启父级 rotateY
+   过渡，表现为点一下后鼠标停在卡片上就不停翻；移开鼠标才停。翻卡器内禁用面的
+   transform 过渡与悬浮位移（见下方 .rf-flip .rf-gallery-card 守卫）。
    v0.12.6：用户要求每次点击只翻 180°——旋转角改由内联 transform 累计（spin×180°），
    不再用「转到 180° 再转回 0°」的两段翻面，.is-flipped 仅保留给指针命中断。 */
 .rf-flip { position: relative; min-height: 190px; perspective: 900px; }
@@ -2052,6 +2062,12 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
   -webkit-backface-visibility: hidden;
 }
 .rf-flip-back { transform: rotateY(180deg); }
+/* v0.12.6 修复「翻面后鼠标停留卡片消失」：旧守卫 .rf-flip .rf-gallery-card:hover
+   { transform: none } 特指度高于 .rf-flip-back 的 rotateY(180deg)，悬停时把背面
+   自己的旋转一并抹掉，背面立刻变成背向用户而不可见（移开恢复 → 移入又消失/闪烁）。
+   现在悬浮位移只作用于非翻卡面（见上方 :not(.rf-flip-face)），面元素只保留
+   边框/阴影的 hover 反馈，transform 过渡也从面上去掉，避免 WebKit 重启父级旋转。 */
+.rf-flip .rf-gallery-card { transition: border-color 140ms ease, box-shadow 140ms ease; }
 /* 不可见面的 hit-test 兜底：WebKit 对 backface-visibility 面的 pointer 命中
    不完全可靠，翻面期间/之后显式禁掉背面（未翻面时）或正面（已翻面时）的指针事件 */
 .rf-flip:not(.is-flipped) .rf-flip-back { pointer-events: none; }
@@ -2062,6 +2078,37 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 /* v0.12.4：列表模式栏宽拖拽柄——悬停在表头栏右缘（跨在列间隙上），拖动时左右两栏一增一减 */
 .rf-col-resize { position: absolute; top: -3px; bottom: -3px; right: -6px; width: 11px; cursor: col-resize; z-index: 5; touch-action: none; border-radius: 3px; }
 .rf-col-resize:hover, .rf-col-resize.is-dragging { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+/* v0.12.7：具名视图页签（AppFlowy 借鉴）——画廊工具条下方的一排目录视图页签 */
+.rf-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rf-view-tab:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.rf-view-tab.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.rf-view-tab-x {
+  border: none;
+  background: none;
+  padding: 0 1px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ink-tertiary);
+  opacity: 0;
+  cursor: pointer;
+}
+.rf-view-tab:hover .rf-view-tab-x { opacity: 1; }
+.rf-view-tab-x:hover { color: #c2410c; }
 /* v0.12.3：Markdown 封面缩略图——卡片封面仅 112px 高，套正文排版（h1=2.6em≈40px）标题必然
    被裁。缩到 8.5px 基准、标题 9~11.5px，让标题与首段都能露出（与用户「至少 title 要显示出来」）。
    与 .md-preview 同特异性（0,1,1），本段在其后定义故覆盖生效。 */

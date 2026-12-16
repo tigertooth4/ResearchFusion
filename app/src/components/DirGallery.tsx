@@ -14,13 +14,19 @@ import { bundleNodes, kindForRel, type BundleFacet, type BundleNode } from "../l
 import {
   computeRelatedNotes,
   loadBundleExtra,
+  readNamedViews,
   readViewState,
   stampImportedMetadata,
+  writeNamedViews,
   writeViewState,
+  DEFAULT_VIEW_ID,
   type BundleExtra,
+  type ColsSpec,
+  type NamedView,
   type SortKey,
   type ViewMode,
 } from "../lib/bundleMeta";
+import { FAVS_CHANGED_EVENT, loadFavs, notifyFavsChanged, saveFavs, toggleFavIn } from "../lib/favorites";
 import { renderMdHtml, hydrateImages } from "../lib/markdownRender";
 import { splitFrontMatter } from "../lib/frontMatter";
 import type { FsItem, PdfEngine } from "../lib/types";
@@ -32,6 +38,11 @@ const VIEW_KEY = "researchfusion.galleryView"; // 无 .rfview.json 时的全局�
 
 function loadGlobalView(): ViewMode {
   return localStorage.getItem(VIEW_KEY) === "cards" ? "cards" : "list";
+}
+
+/** 无 .rfviews.json 时的初始视图（id=default，视图模式取全局回退） */
+function defaultViewFor(fallback: ViewMode): NamedView {
+  return { id: DEFAULT_VIEW_ID, name: "默认", view: fallback, sort: { key: "manual", dir: "asc" }, order: [] };
 }
 
 interface Props {
@@ -229,6 +240,22 @@ const EllipsisIcon = () => (
   </svg>
 );
 
+/** v0.12.7：「可见属性」面板的眼睛图标 */
+const EyeIcon = () => (
+  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const EyeOffIcon = () => (
+  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68" />
+    <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 8 10 8a9.74 9.74 0 0 0 5.39-1.61" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  </svg>
+);
+
 /** v0.12.3：lucide-layers 翻卡图标（替代原来的上下箭头） */
 const LayersIcon = () => (
   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -259,6 +286,10 @@ export default function DirGallery(props: Props) {
   const [view, setView] = useState<ViewMode>(() => loadGlobalView());
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "manual", dir: "asc" });
   const [manualOrder, setManualOrder] = useState<string[]>([]);
+  // v0.12.7：具名视图（AppFlowy 借鉴）——每个目录一组页签，各自记忆 view/sort/order/栏配置。
+  // .rfviews.json 存全量列表+激活指针；.rfview.json 仍只写激活视图的 iOS 形状（旧版/iOS 兼容）。
+  const [namedViews, setNamedViews] = useState<NamedView[]>([]);
+  const [activeViewId, setActiveViewId] = useState<string>(DEFAULT_VIEW_ID);
   const [extras, setExtras] = useState<Record<string, BundleExtra>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; node: BundleNode } | null>(null);
   const [drawerNode, setDrawerNode] = useState<BundleNode | null>(null);
@@ -271,66 +302,115 @@ export default function DirGallery(props: Props) {
 
   // v0.12.4：列表模式各栏宽度可拖拽调整（px 定宽六栏：拖动柄 | 名称 | 关联 | 日期 | 作者 | 操作，
   // 拖的是栏间分界，左右两栏一增一减保持总宽不变；宽度持久化到 localStorage）
-  const LIST_COLS_KEY = "researchfusion.dirGallery.listCols";
-  const LIST_COLS_MIN = [24, 120, 56, 70, 80, 32];
-  const LIST_COLS_DEFAULT = [24, 280, 96, 116, 220, 32];
-  const loadListCols = (): number[] => {
+  // v0.12.7：栏宽改按「栏 id」键存（colW.v2）——栏可隐藏/排序后位置索引不再稳定；
+  // 旧数组格式（listCols）首次启动迁移一次。固定两端：handle 24px 与 ops 32px 不可拖。
+  const COLW_KEY = "researchfusion.dirGallery.colW.v2";
+  const LEGACY_COLW_KEY = "researchfusion.dirGallery.listCols";
+  const COL_MIN: Record<string, number> = { name: 120, related: 56, date: 70, authors: 80 };
+  const COL_DEFAULT: Record<string, number> = { name: 280, related: 96, date: 116, authors: 220 };
+  const MIDDLE_COLS = ["related", "date", "authors"]; // 可隐藏、可排序的中间三栏
+  const loadColW = (): Record<string, number> => {
+    const fallback = { ...COL_DEFAULT };
     try {
-      const raw = localStorage.getItem(LIST_COLS_KEY);
+      const raw = localStorage.getItem(COLW_KEY);
       if (raw) {
         const p = JSON.parse(raw) as unknown;
-        if (Array.isArray(p) && p.length === 6 && p.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) {
-          return (p as number[]).map((n, i) => Math.max(n, LIST_COLS_MIN[i]));
+        if (p && typeof p === "object" && !Array.isArray(p)) {
+          const out = { ...fallback };
+          for (const id of Object.keys(COL_DEFAULT)) {
+            const n = (p as Record<string, unknown>)[id];
+            if (typeof n === "number" && Number.isFinite(n) && n > 0) out[id] = Math.max(n, COL_MIN[id]);
+          }
+          return out;
+        }
+      }
+      const legacy = localStorage.getItem(LEGACY_COLW_KEY);
+      if (legacy) {
+        const a = JSON.parse(legacy) as unknown;
+        if (Array.isArray(a) && a.length === 6 && a.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) {
+          // 旧数组序：handle24 / name280 / related96 / date116 / authors220 / ops32
+          const ids = ["name", "related", "date", "authors"];
+          const out = { ...fallback };
+          ids.forEach((id, i) => { out[id] = Math.max(a[i + 1] as number, COL_MIN[id]); });
+          return out;
         }
       }
     } catch { /* 坏数据忽略 */ }
-    return [...LIST_COLS_DEFAULT];
+    return fallback;
   };
-  const [listCols, setListCols] = useState<number[]>(loadListCols);
-  const listColsRef = useRef(listCols);
-  listColsRef.current = listCols;
-  const [colDragIndex, setColDragIndex] = useState<number | null>(null);
-  const colDragRef = useRef<{ index: number; startX: number; start: number[] } | null>(null);
-  const listGrid = listCols.map((w) => `${w}px`).join(" ");
-  const onColHandleDown = (e: ReactPointerEvent<HTMLSpanElement>, index: number) => {
+  const [colW, setColW] = useState<Record<string, number>>(loadColW);
+  const colWRef = useRef(colW);
+  colWRef.current = colW;
+  const [colDragId, setColDragId] = useState<string | null>(null);
+  const colDragRef = useRef<{ idA: string; idB: string; startX: number; startA: number; startB: number } | null>(null);
+
+  // v0.12.7：栏隐藏/排序配置（存进具名视图，见 namedViews）
+  const [cols, setCols] = useState<ColsSpec>({});
+  // 「可见属性」面板开关（列表模式工具条上的齿轮按钮）
+  const [colsPanelOpen, setColsPanelOpen] = useState(false);
+  // v0.12.7：标题栏 ☆ 收藏当前目录（与侧栏「收藏页面」同一份 localStorage，事件同步）
+  const [favList, setFavList] = useState<string[]>(() => loadFavs()[root] ?? []);
+  useEffect(() => {
+    const reload = () => setFavList(loadFavs()[root] ?? []);
+    reload();
+    window.addEventListener(FAVS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(FAVS_CHANGED_EVENT, reload);
+  }, [root]);
+  const toggleDirFav = () => {
+    if (!dirRel) return;
+    const all = toggleFavIn(loadFavs(), root, dirRel);
+    saveFavs(all);
+    notifyFavsChanged();
+    setFavList(all[root] ?? []);
+    onInfo((all[root] ?? []).includes(dirRel) ? `已收藏目录「${dirName}」——侧栏「收藏页面」里直达` : `已取消收藏「${dirName}」`);
+  };
+  const visibleMiddle = useMemo(() => {
+    const hidden = new Set(cols.hidden ?? []);
+    const order = (cols.order ?? []).filter((id) => MIDDLE_COLS.includes(id));
+    const full = order.length === MIDDLE_COLS.length ? order : [...order, ...MIDDLE_COLS.filter((id) => !order.includes(id))];
+    return full.filter((id) => !hidden.has(id));
+  }, [cols]);
+  /** 实际渲染的栏序列：固定 handle + name + 可见中间栏 + 固定 ops */
+  const listColIds = useMemo(() => ["handle", "name", ...visibleMiddle, "ops"], [visibleMiddle]);
+  const listGrid = useMemo(() => listColIds.map((id) => (id === "handle" ? "24px" : id === "ops" ? "32px" : `${colW[id]}px`)).join(" "), [listColIds, colW]);
+  const onColHandleDown = (e: ReactPointerEvent<HTMLSpanElement>, idA: string, idB: string) => {
     e.preventDefault();
     e.stopPropagation();
-    colDragRef.current = { index, startX: e.clientX, start: listColsRef.current };
-    setColDragIndex(index);
+    colDragRef.current = { idA, idB, startX: e.clientX, startA: colWRef.current[idA], startB: colWRef.current[idB] };
+    setColDragId(idA);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onColHandleMove = (e: ReactPointerEvent<HTMLSpanElement>) => {
     const d = colDragRef.current;
     if (!d) return;
     const dx = e.clientX - d.startX;
-    const i = d.index;
-    const lo = LIST_COLS_MIN[i];
-    const hi = d.start[i] + d.start[i + 1] - LIST_COLS_MIN[i + 1];
-    const next = [...d.start];
-    next[i] = Math.min(Math.max(d.start[i] + dx, lo), hi);
-    next[i + 1] = d.start[i] + d.start[i + 1] - next[i];
-    setListCols(next);
+    const lo = COL_MIN[d.idA];
+    const hi = d.startA + d.startB - COL_MIN[d.idB];
+    const a = Math.min(Math.max(d.startA + dx, lo), hi);
+    setColW((prev) => ({ ...prev, [d.idA]: a, [d.idB]: d.startA + d.startB - a }));
   };
   const onColHandleUp = () => {
     if (!colDragRef.current) return;
     colDragRef.current = null;
-    setColDragIndex(null);
-    try { localStorage.setItem(LIST_COLS_KEY, JSON.stringify(listColsRef.current)); } catch { /* 私密模式 */ }
+    setColDragId(null);
+    try { localStorage.setItem(COLW_KEY, JSON.stringify(colWRef.current)); } catch { /* 私密模式 */ }
   };
-  /** 表头单元：包一层 relative 并在右缘放拖拽柄（栏间分界 i = 1..4，操作栏不可拖） */
-  const colHeader = (node: ReactNode, index: number) => (
+  /** 表头单元：右缘拖拽柄调「本栏与下一栏」的宽度（两栏 id 传入；handle/ops 不放柄） */
+  const colHeader = (node: ReactNode, id: string, nextId: string | null) => (
     <span className="relative flex min-w-0 items-center self-stretch">
       {node}
-      <span
-        className={`rf-col-resize${colDragIndex === index ? " is-dragging" : ""}`}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="拖拽调整栏宽"
-        onPointerDown={(e) => onColHandleDown(e, index)}
-        onPointerMove={onColHandleMove}
-        onPointerUp={onColHandleUp}
-        onPointerCancel={onColHandleUp}
-      />
+      {nextId && (
+        <span
+          className={`rf-col-resize${colDragId === id ? " is-dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整栏宽"
+          onPointerDown={(e) => onColHandleDown(e, id, nextId)}
+          onPointerMove={onColHandleMove}
+          onPointerUp={onColHandleUp}
+          onPointerCancel={onColHandleUp}
+        />
+      )}
     </span>
   );
 
@@ -361,18 +441,38 @@ export default function DirGallery(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root, dirRel, refreshTree]);
 
-  // 每个目录的 .rfview.json：视图 / 排序 / 手动顺序
+  // 每个目录的具名视图：.rfviews.json 全量 + .rfview.json（iOS/旧版桌面只认它，视为
+  // 对激活视图的最新编辑）合并后装入本地状态
   useEffect(() => {
     let dead = false;
-    setView(loadGlobalView());
+    const fallback = loadGlobalView();
+    setView(fallback);
     setSort({ key: "manual", dir: "asc" });
     setManualOrder([]);
-    void readViewState(root, dirRel).then((state) => {
-      if (dead || !state) return;
-      if (state.view) setView(state.view);
-      if (state.sort) setSort(state.sort);
-      if (state.order) setManualOrder(state.order);
-    });
+    setCols({});
+    void (async () => {
+      const [nv, legacy] = await Promise.all([readNamedViews(root, dirRel), readViewState(root, dirRel)]);
+      if (dead) return;
+      let views = nv?.views ?? [{ ...defaultViewFor(fallback) }];
+      let active = nv?.active && views.some((v) => v.id === nv.active) ? nv.active : DEFAULT_VIEW_ID;
+      if (legacy) {
+        views = views.map((v) => v.id === active
+          ? {
+              ...v,
+              view: legacy.view ?? v.view,
+              sort: legacy.sort ?? v.sort,
+              order: legacy.order ?? v.order,
+            }
+          : v);
+      }
+      const av = views.find((v) => v.id === active) ?? views[0];
+      setNamedViews(views);
+      setActiveViewId(av.id);
+      setView(av.view ?? fallback);
+      setSort(av.sort ?? { key: "manual", dir: "asc" });
+      setManualOrder(av.order ?? []);
+      setCols(av.cols ?? {});
+    })();
     return () => {
       dead = true;
     };
@@ -384,6 +484,14 @@ export default function DirGallery(props: Props) {
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [menu]);
+
+  // 「可见属性」面板：点击面板外任意处关闭
+  useEffect(() => {
+    if (!colsPanelOpen) return;
+    const close = () => setColsPanelOpen(false);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [colsPanelOpen]);
 
   const { containers, items } = useMemo(() => bundleNodes(tree, dirRel), [tree, dirRel]);
   const baseNodes = useMemo(() => [...containers, ...items], [containers, items]);
@@ -426,16 +534,115 @@ export default function DirGallery(props: Props) {
     });
   }, [baseNodes, manualOrder, sort, extras]);
 
-  const persistView = (next: { view?: ViewMode; sort?: typeof sort; order?: string[] }) => {
+  /** 写盘：激活视图状态同步进 .rfview.json（iOS/旧版形状）与 .rfviews.json（具名列表） */
+  const flushViews = (views: NamedView[], active: string, state: { view: ViewMode; sort: typeof sort; order: string[]; cols: ColsSpec }) => {
+    const merged = views.map((v) => (v.id === active ? { ...v, ...state } : v));
+    const snapshot = { view: state.view, sort: state.sort, order: state.order };
+    void writeViewState(root, dirRel, snapshot).catch(() => {});
+    void writeNamedViews(root, dirRel, { version: 1, active, views: merged }).catch(() => {});
+    return merged;
+  };
+
+  const persistView = (next: { view?: ViewMode; sort?: typeof sort; order?: string[]; cols?: ColsSpec }) => {
     const state = {
       view: next.view ?? view,
       sort: next.sort ?? sort,
       order: next.order ?? manualOrder,
+      cols: next.cols ?? cols,
     };
     if (state.view !== view) setView(state.view);
     if (state.sort !== sort) setSort(state.sort);
     if (state.order !== manualOrder) setManualOrder(state.order);
-    void writeViewState(root, dirRel, state).catch(() => {});
+    if (state.cols !== cols) setCols(state.cols);
+    setNamedViews((prev) => {
+      const base = prev.length ? prev : [defaultViewFor(state.view)];
+      const active = base.some((v) => v.id === activeViewId) ? activeViewId : base[0].id;
+      return flushViews(base, active, state);
+    });
+  };
+
+  /** 切换具名视图：状态装入本地并写 .rfview.json（iOS/旧版跟着切） */
+  const activateView = (id: string) => {
+    const target = namedViews.find((v) => v.id === id);
+    if (!target || id === activeViewId) return;
+    setActiveViewId(id);
+    setView(target.view);
+    setSort(target.sort);
+    setManualOrder(target.order);
+    setCols(target.cols ?? {});
+    void writeViewState(root, dirRel, { view: target.view, sort: target.sort, order: target.order }).catch(() => {});
+    void writeNamedViews(root, dirRel, { version: 1, active: id, views: namedViews }).catch(() => {});
+  };
+
+  /** 把当前显示存为新具名视图并切换过去 */
+  const saveCurrentAsView = () => {
+    const name = window.prompt("视图名称（如：按年份 / 只看有标注）：", "");
+    if (!name?.trim()) return;
+    const named = namedViews.filter((v) => v.id !== DEFAULT_VIEW_ID);
+    if (named.length >= 6) {
+      onInfo("每个目录最多 6 个具名视图——先删掉一个不用的");
+      return;
+    }
+    const id = `v${Date.now().toString(36)}`;
+    const snapshot: NamedView = { id, name: name.trim(), view, sort, order: manualOrder, cols };
+    const views = [...namedViews.filter((v) => v.id !== id), snapshot];
+    setActiveViewId(id);
+    setNamedViews(views);
+    void writeViewState(root, dirRel, { view, sort, order: manualOrder }).catch(() => {});
+    void writeNamedViews(root, dirRel, { version: 1, active: id, views }).catch(() => {});
+    onInfo(`已保存视图「${name.trim()}」——表头排序、栏配置都记在视图里`);
+  };
+
+  const renameView = (id: string) => {
+    const target = namedViews.find((v) => v.id === id);
+    if (!target) return;
+    const name = window.prompt("重命名视图：", target.name);
+    if (!name?.trim() || name.trim() === target.name) return;
+    const views = namedViews.map((v) => (v.id === id ? { ...v, name: name.trim() } : v));
+    setNamedViews(views);
+    void writeNamedViews(root, dirRel, { version: 1, active: activeViewId, views }).catch(() => {});
+  };
+
+  const deleteView = (id: string) => {
+    if (id === DEFAULT_VIEW_ID) return;
+    const views = namedViews.filter((v) => v.id !== id);
+    if (activeViewId === id) {
+      // 删除的是当前视图：退回默认视图并把它写进 .rfview.json
+      const dv = views.find((v) => v.id === DEFAULT_VIEW_ID) ?? defaultViewFor(view);
+      setActiveViewId(dv.id);
+      setView(dv.view);
+      setSort(dv.sort);
+      setManualOrder(dv.order);
+      setCols(dv.cols ?? {});
+      void writeViewState(root, dirRel, { view: dv.view, sort: dv.sort, order: dv.order }).catch(() => {});
+    }
+    setNamedViews(views);
+    void writeNamedViews(root, dirRel, { version: 1, active: activeViewId === id ? DEFAULT_VIEW_ID : activeViewId, views }).catch(() => {});
+  };
+
+  // —— 「可见属性」面板操作（AppFlowy 借鉴）：眼睛切隐藏、↑↓ 调顺序、重置 ——
+  const ALL_MIDDLE = MIDDLE_COLS; // related / date / authors
+  const colHiddenSet = new Set(cols.hidden ?? []);
+  const toggleColHidden = (id: string) => {
+    const next = new Set(colHiddenSet);
+    if (next.has(id)) next.delete(id);
+    else if (visibleMiddle.length <= 1) { onInfo("至少保留一栏可见"); return; }
+    else next.add(id);
+    persistView({ cols: { ...cols, hidden: [...next] } });
+  };
+  const moveCol = (id: string, dir: -1 | 1) => {
+    const order = (cols.order ?? []).filter((x) => ALL_MIDDLE.includes(x));
+    const full = order.length === ALL_MIDDLE.length ? [...order] : [...ALL_MIDDLE];
+    const i = full.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= full.length) return;
+    [full[i], full[j]] = [full[j], full[i]];
+    persistView({ cols: { ...cols, order: full } });
+  };
+  const resetCols = () => {
+    persistView({ cols: {} });
+    setColW({ ...COL_DEFAULT });
+    try { localStorage.setItem(COLW_KEY, JSON.stringify(COL_DEFAULT)); } catch { /* 私密模式 */ }
   };
 
   const hooks = { onMutate, onOpenFile, onError, onInfo };
@@ -612,6 +819,58 @@ export default function DirGallery(props: Props) {
     </span>
   );
 
+  /** v0.12.7：按可见栏顺序渲染行单元格（容器/条目共用，缺的栏不渲染） */
+  const listCells = (node: BundleNode) => {
+    const extra = extras[node.rel];
+    const isContainer = node.nodeType === "container";
+    const cells: Record<string, ReactNode> = {
+      handle: isContainer ? (
+        <span className="flex items-center justify-center opacity-70" style={{ color: "var(--accent)" }}>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden>
+            <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
+          </svg>
+        </span>
+      ) : dragHandle(node),
+      name: isContainer ? (
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{node.displayName}</span>
+          {kindBadge(node)}
+        </span>
+      ) : (
+        <button className="flex min-w-0 items-center gap-2 text-left">
+          <span className="shrink-0" style={{ color: "var(--accent)" }}>
+            <FileTypeIcon fileName={node.defaultFacet?.rel ?? node.visualFacet?.rel ?? node.rel} />
+          </span>
+          <span className="min-w-0 truncate" title={extra?.citationKey ?? node.rel}>{node.displayName}</span>
+          {kindBadge(node)}
+        </button>
+      ),
+      related: isContainer ? (
+        <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>{node.childCount} 项</span>
+      ) : (
+        <span className="text-[11px]" style={{ color: "var(--ink-secondary)" }} title={extra?.relatedNotes.join("\n") || "没有关联笔记"}>
+          {extra ? fmtCount(extra.relatedNotes.length) : "…"}
+        </span>
+      ),
+      date: (
+        <span className="text-[11px]" style={{ color: isContainer ? "var(--ink-tertiary)" : "var(--ink-secondary)" }} title={isContainer ? "" : (extra?.dateTitle ?? "")}>
+          {isContainer ? "—" : (extra?.dateLabel ?? "…")}
+        </span>
+      ),
+      authors: isContainer ? (
+        <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>—</span>
+      ) : (
+        <span className="min-w-0 overflow-hidden">{authorBubbles(node)}</span>
+      ),
+      ops: isContainer ? <span /> : (
+        <button className="icon-button shrink-0" onClick={(e) => openMenu(e, node)} title="更多操作" aria-label={`${node.displayName} 更多操作`}>
+          <EllipsisIcon />
+        </button>
+      ),
+    };
+    return listColIds.map((id) => <span key={id} className="flex min-w-0 items-center">{cells[id]}</span>);
+  };
+
   const menuRow = (label: string, onClick: () => void, danger = false) => (
     <button
       className="block w-full rounded px-2 py-1 text-left text-[12px] hover:opacity-80 disabled:opacity-40"
@@ -624,16 +883,59 @@ export default function DirGallery(props: Props) {
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" aria-label="Bundle 陈列">
-      {/* 工具条 */}
-      <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2" style={{ borderColor: "var(--hairline)" }}>
+      {/* 工具条：左内边距 40px，让位绝对定位的侧栏展开/收起按钮（与 .notion-tabs 同口径） */}
+      <div className="flex shrink-0 items-center gap-2 border-b pl-10 pr-4 py-2" style={{ borderColor: "var(--hairline)" }}>
         <button className="icon-button" onClick={() => (dirRel ? onOpenGallery(parentRel) : onClose())} title={dirRel ? "上一级目录" : "关闭"} aria-label="返回">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="m15 18-6-6 6-6" />
           </svg>
         </button>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" style={{ color: "var(--ink)" }} title={dirRel}>
-          {dirRel ? dirName : `${projectName}（项目根目录）`}
-        </span>
+        {/* v0.12.7：面包屑（AppFlowy 借鉴）——项目名 / 一级 / 二级，逐级点击直达 */}
+        <nav className="flex min-w-0 flex-1 items-center gap-0.5 truncate text-[13px]" aria-label="目录路径">
+          <button
+            className="shrink-0 font-semibold hover:opacity-70"
+            style={{ color: "var(--ink)" }}
+            onClick={() => onOpenGallery("")}
+            title="项目根目录"
+          >
+            {projectName}
+          </button>
+          {dirRel && dirRel.split("/").map((seg, i, arr) => {
+            const rel = arr.slice(0, i + 1).join("/");
+            const last = i === arr.length - 1;
+            return (
+              <span key={rel} className="flex min-w-0 items-center gap-0.5">
+                <span style={{ color: "var(--ink-tertiary)" }}>/</span>
+                {last ? (
+                  <span className="truncate font-semibold" style={{ color: "var(--ink)" }} title={dirRel}>{seg}</span>
+                ) : (
+                  <button className="shrink-0 hover:opacity-70" style={{ color: "var(--ink-secondary)" }} onClick={() => onOpenGallery(rel)} title={rel}>{seg}</button>
+                )}
+              </span>
+            );
+          })}
+          {!dirRel && <span className="truncate" style={{ color: "var(--ink-tertiary)" }}>（项目根目录）</span>}
+        </nav>
+        {/* v0.12.7：收藏当前目录（AppFlowy 页头 ☆ 借鉴）——与侧栏「收藏页面」互通 */}
+        {dirRel && (
+          <button
+            className="icon-button shrink-0"
+            onClick={toggleDirFav}
+            title={favList.includes(dirRel) ? "取消收藏本目录" : "收藏本目录（侧栏「收藏页面」直达）"}
+            aria-label={favList.includes(dirRel) ? "取消收藏本目录" : "收藏本目录"}
+            aria-pressed={favList.includes(dirRel)}
+          >
+            {favList.includes(dirRel) ? (
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style={{ color: "#f5a623" }} aria-hidden>
+                <path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.35l-5.8 3.05 1.1-6.47L2.6 9.35l6.5-.95Z" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden>
+                <path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.35l-5.8 3.05 1.1-6.47L2.6 9.35l6.5-.95Z" />
+              </svg>
+            )}
+          </button>
+        )}
         <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>{baseNodes.length} 项</span>
         <div className="flex items-center rounded-md border p-0.5" style={{ borderColor: "var(--hairline)" }}>
           {(["list", "cards"] as const).map((v) => (
@@ -648,6 +950,22 @@ export default function DirGallery(props: Props) {
             </button>
           ))}
         </div>
+        {view === "list" && (
+          <button
+            className="icon-button shrink-0"
+            onClick={(e) => { e.stopPropagation(); setColsPanelOpen((o) => !o); }}
+            title="可见属性：显示 / 隐藏 / 排序列表栏"
+            aria-pressed={colsPanelOpen}
+            aria-label="可见属性"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+              <path d="M21 6h-7M10 6H3M21 12h-11M6 12H3M21 18h-5M12 18H3" />
+              <circle cx="12" cy="6" r="2" />
+              <circle cx="8" cy="12" r="2" />
+              <circle cx="14" cy="18" r="2" />
+            </svg>
+          </button>
+        )}
         <button
           className="rounded-md border px-2 py-0.5 text-[11px]"
           style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
@@ -680,6 +998,29 @@ export default function DirGallery(props: Props) {
         </button>
       </div>
 
+      {/* v0.12.7：具名视图页签（AppFlowy 借鉴）——每个目录一组，各自记忆 显示方式/排序/栏配置；
+          「默认」视图不可删除，其余单击切换、双击重命名、× 删除 */}
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-4 py-1" style={{ borderColor: "var(--hairline)" }} role="tablist" aria-label="目录视图">
+        {(namedViews.length ? namedViews : [defaultViewFor(view)]).map((v) => (
+          <span key={v.id} className={`rf-view-tab${v.id === activeViewId ? " is-active" : ""}`}>
+            <button
+              role="tab"
+              aria-selected={v.id === activeViewId}
+              className="max-w-32 truncate"
+              onClick={() => activateView(v.id)}
+              onDoubleClick={() => v.id !== DEFAULT_VIEW_ID && renameView(v.id)}
+              title={v.id === DEFAULT_VIEW_ID ? "默认视图" : "单击切换；双击重命名"}
+            >
+              {v.name}
+            </button>
+            {v.id !== DEFAULT_VIEW_ID && (
+              <button className="rf-view-tab-x" onClick={() => deleteView(v.id)} title={`删除视图「${v.name}」`} aria-label={`删除视图 ${v.name}`}>×</button>
+            )}
+          </span>
+        ))}
+        <button className="rf-view-tab" onClick={saveCurrentAsView} title="把当前的显示方式、排序、栏配置存成一个新视图">＋ 存为视图</button>
+      </div>
+
       {/* 内容 */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {baseNodes.length === 0 && (
@@ -690,33 +1031,23 @@ export default function DirGallery(props: Props) {
 
         {view === "list" ? (
           <div className="mx-auto max-w-5xl space-y-0.5">
-            {/* v0.12.4：六栏定宽网格（listCols 可拖拽调整），表头右缘带拖拽柄 */}
+            {/* v0.12.4：六栏定宽网格（栏宽可拖拽调整）；v0.12.7：栏可隐藏/排序，表头按可见栏动态生成 */}
             <div className="grid items-center gap-2 px-2 pb-1 text-[11px]" style={{ gridTemplateColumns: listGrid }}>
-              <span />
-              {sortHeader("引用名 / 名称", "name")}
-              {colHeader(sortHeader("关联笔记", "related"), 2)}
-              {colHeader(sortHeader("导入日期", "date"), 3)}
-              {colHeader(sortHeader("作者", "authors"), 4)}
-              {sortHeader("手动", "manual")}
+              {listColIds.map((id, i) => {
+                if (id === "handle") return <span key={id} />;
+                if (id === "ops") return <span key={id}>{sortHeader("手动", "manual")}</span>;
+                const labels: Record<string, string> = { name: "引用名 / 名称", related: "关联笔记", date: "导入日期", authors: "作者" };
+                const keys: Record<string, SortKey> = { name: "name", related: "related", date: "date", authors: "authors" };
+                const next = listColIds[i + 1];
+                const nextId = next && MIDDLE_COLS.includes(next) ? next : null;
+                return <span key={id}>{colHeader(sortHeader(labels[id], keys[id]), id, nextId)}</span>;
+              })}
             </div>
             {orderedNodes.map((node) => {
-              const extra = extras[node.rel];
               if (node.nodeType === "container") {
                 return (
                   <button key={node.rel} className="sidebar-row grid w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px]" style={{ color: "var(--ink)", gridTemplateColumns: listGrid }} onClick={() => openNode(node)} title={node.rel}>
-                    <span className="flex items-center justify-center opacity-70" style={{ color: "var(--accent)" }}>
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden>
-                        <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
-                      </svg>
-                    </span>
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="truncate">{node.displayName}</span>
-                      {kindBadge(node)}
-                    </span>
-                    <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>{node.childCount} 项</span>
-                    <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>—</span>
-                    <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>—</span>
-                    <span />
+                    {listCells(node)}
                   </button>
                 );
               }
@@ -730,25 +1061,20 @@ export default function DirGallery(props: Props) {
                   onDrop={(e) => onDropNode(e, node)}
                   title={node.rel}
                 >
-                  {dragHandle(node)}
-                  <button className="flex min-w-0 items-center gap-2 text-left">
-                    <span className="shrink-0" style={{ color: "var(--accent)" }}>
-                      <FileTypeIcon fileName={node.defaultFacet?.rel ?? node.visualFacet?.rel ?? node.rel} />
-                    </span>
-                    <span className="min-w-0 truncate" title={extra?.citationKey ?? node.rel}>{node.displayName}</span>
-                    {kindBadge(node)}
-                  </button>
-                  <span className="text-[11px]" style={{ color: "var(--ink-secondary)" }} title={extra?.relatedNotes.join("\n") || "没有关联笔记"}>
-                    {extra ? fmtCount(extra.relatedNotes.length) : "…"}
-                  </span>
-                  <span className="text-[11px]" style={{ color: "var(--ink-secondary)" }} title={extra?.dateTitle ?? ""}>{extra?.dateLabel ?? "…"}</span>
-                  <span className="min-w-0 overflow-hidden">{authorBubbles(node)}</span>
-                  <button className="icon-button shrink-0" onClick={(e) => openMenu(e, node)} title="更多操作" aria-label={`${node.displayName} 更多操作`}>
-                    <EllipsisIcon />
-                  </button>
+                  {listCells(node)}
                 </div>
               );
             })}
+            {/* v0.12.7：行内「就地导入」（AppFlowy 借鉴）——列表底部常驻虚线占位行 */}
+            <button
+              className="mt-1 grid w-full items-center gap-2 rounded border border-dashed px-2 py-1.5 text-left text-[12px]"
+              style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)", gridTemplateColumns: listGrid }}
+              onClick={() => void importFilesIntoDir(root, dirRel, pdfEngine, hooks)}
+              title="把 PDF/图像文件导入此目录（自动渲染为 Markdown）"
+            >
+              <span />
+              <span className="truncate">＋ 导入文件到此处…</span>
+            </button>
           </div>
         ) : (
           <div className="mx-auto grid max-w-5xl grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
@@ -892,6 +1218,46 @@ export default function DirGallery(props: Props) {
               {menuRow("查看 Bundle 内容", () => { setMenu(null); setDrawerNode(menu.node); })}
             </>
           )}
+        </div>
+      )}
+
+      {/* 「可见属性」面板（AppFlowy 借鉴）：眼睛切隐藏、↑↓ 调顺序、重置 */}
+      {colsPanelOpen && (
+        <div
+          className="fixed z-50 w-60 rounded-lg border p-1.5 shadow-xl"
+          style={{ top: 96, right: 16, borderColor: "var(--hairline)", background: "var(--bg-card)" }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <p className="px-1.5 py-1 text-[10px]" style={{ color: "var(--ink-tertiary)" }}>可见属性（只影响本目录的列表模式）</p>
+          {(["name", ...ALL_MIDDLE] as const).map((id) => {
+            const labels: Record<string, string> = { name: "引用名 / 名称", related: "关联笔记", date: "导入日期", authors: "作者" };
+            const hidden = colHiddenSet.has(id);
+            const isName = id === "name";
+            return (
+              <div key={id} className="flex items-center gap-1 rounded px-1 py-1 text-[12px]" style={{ color: "var(--ink)" }}>
+                <span className="flex-1 truncate">{labels[id]}</span>
+                {!isName && (
+                  <span className="flex items-center">
+                    <button className="icon-button h-4 w-4" onClick={() => moveCol(id, -1)} title="上移" aria-label={`${labels[id]} 上移`}>↑</button>
+                    <button className="icon-button h-4 w-4" onClick={() => moveCol(id, 1)} title="下移" aria-label={`${labels[id]} 下移`}>↓</button>
+                  </span>
+                )}
+                <button
+                  className="icon-button h-4 w-4"
+                  disabled={isName}
+                  onClick={() => toggleColHidden(id)}
+                  title={isName ? "名称栏不可隐藏" : hidden ? "显示此栏" : "隐藏此栏"}
+                  aria-label={`${labels[id]} ${hidden ? "显示" : "隐藏"}`}
+                  aria-pressed={!hidden}
+                >
+                  {hidden ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+            );
+          })}
+          <div className="mt-1 border-t pt-1" style={{ borderColor: "var(--hairline)" }}>
+            <button className="block w-full rounded px-2 py-1 text-left text-[12px] hover:opacity-80" style={{ color: "var(--ink-secondary)" }} onClick={resetCols}>重置栏配置与顺序</button>
+          </div>
         </div>
       )}
 

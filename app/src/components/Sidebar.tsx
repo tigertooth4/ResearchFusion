@@ -26,26 +26,14 @@ import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import FileTypeIcon from "./FileTypeIcon";
 import { tablerName } from "../lib/projectAppearance";
-
-// —— 收藏（按项目根目录持久化到 localStorage） ——
-const FAV_KEY = "researchfusion.favorites.v1";
+// v0.12.7：收藏存储抽到 lib/favorites——画廊标题栏 ☆ 与侧栏「收藏页面」读写同一份，
+// 通过 FAVS_CHANGED_EVENT 即时同步
+import { FAVS_CHANGED_EVENT, loadFavs, notifyFavsChanged, saveFavs, toggleFavIn } from "../lib/favorites";
 
 /** 显示隐藏文件开关（v0.10.53）：默认不显示以 . 开头的文件（OCR 中间产物），可随时切换 */
 const SHOW_HIDDEN_KEY = "researchfusion.showHidden";
 function loadShowHidden(): boolean {
   return localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
-}
-
-function loadFavs(): Record<string, string[]> {
-  try {
-    return JSON.parse(localStorage.getItem(FAV_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
-function saveFavs(all: Record<string, string[]>) {
-  localStorage.setItem(FAV_KEY, JSON.stringify(all));
 }
 
 interface Props {
@@ -86,7 +74,9 @@ interface Props {
   /** v0.11.94：打开目录画廊（列表/卡片两种显示） */
   onOpenGallery: (rel: string) => void;
   /** v0.11.95：展开 AI 助理（停靠坞「问 AI」用；圆形悬浮按钮在 App.tsx，⌘J 全局） */
-  onOpenAi: () => void;
+  /** v0.12.8：AI 按钮改为开关式——aiOpen 反映面板当前是否展开，点击在开/关间切换 */
+  aiOpen: boolean;
+  onToggleAi: () => void;
 }
 
 // —— 树图标（文件夹开合两态 + 文件） ——
@@ -386,12 +376,19 @@ export default function Sidebar(props: Props) {
     toolsDockEl,
     recentFiles,
     onOpenGallery,
-    onOpenAi,
+    aiOpen,
+    onToggleAi,
   } = props;
   const [trees, setTrees] = useState<Record<string, FsItem[]>>({});
   const tree = activeRoot ? (trees[activeRoot] ?? []) : [];
   const [favAll, setFavAll] = useState<Record<string, string[]>>(loadFavs);
   const favorites = activeRoot ? (favAll[activeRoot] ?? []) : [];
+  // v0.12.7：画廊标题栏 ☆ 改收藏时会广播 FAVS_CHANGED_EVENT，这里即时重载
+  useEffect(() => {
+    const reload = () => setFavAll(loadFavs());
+    window.addEventListener(FAVS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(FAVS_CHANGED_EVENT, reload);
+  }, []);
   // 项目树是单项目手风琴：目录与箭头共用唯一的展开根路径，切换项目时旧项目立即恢复右箭头。
   const [expandedProjectRoot, setExpandedProjectRoot] = useState<string | null>(null);
   // v0.12.4：最爱项目行也可展开（悬停星号换 >，点击选中并逐级展开树，行为与项目分类相同）
@@ -403,11 +400,10 @@ export default function Sidebar(props: Props) {
 
   const toggleFav = (rel: string) => {
     if (!activeRoot) return;
-    const cur = favAll[activeRoot] ?? [];
-    const next = cur.includes(rel) ? cur.filter((r) => r !== rel) : [...cur, rel];
-    const all = { ...favAll, [activeRoot]: next };
+    const all = toggleFavIn(favAll, activeRoot, rel);
     setFavAll(all);
     saveFavs(all);
+    notifyFavsChanged();
   };
 
   // v0.10.53：右键菜单新增的基础文件操作
@@ -638,7 +634,17 @@ export default function Sidebar(props: Props) {
     setOpen((o) => ({ ...o, [rel]: true }));
   };
 
-  // 收藏清理：磁盘上已删除的文件自动移出收藏（树刷新时校验）
+  // 收藏清理：磁盘上已删除的条目自动移出收藏（树刷新时校验；v0.12.7 起收藏可以是目录）
+  const dirRels = useMemo(() => {
+    const s = new Set<string>();
+    const walk = (items: FsItem[]) => {
+      for (const it of items) {
+        if (it.kind === "dir") { s.add(it.rel); walk(it.children ?? []); }
+      }
+    };
+    walk(tree);
+    return s;
+  }, [tree]);
   useEffect(() => {
     if (!activeRoot || favorites.length === 0) return;
     const exist = new Set<string>();
@@ -649,6 +655,7 @@ export default function Sidebar(props: Props) {
       }
     };
     walk(tree);
+    for (const rel of favorites) if (dirRels.has(rel)) exist.add(rel);
     const alive = favorites.filter((r) => exist.has(r));
     if (alive.length !== favorites.length) {
       const all = { ...favAll, [activeRoot]: alive };
@@ -763,8 +770,12 @@ export default function Sidebar(props: Props) {
           <p className="notion-sidebar-label">收藏页面</p>
           {favorites.map((rel) => (
             <div key={rel} className="notion-nav-row group">
-              <button className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onOpenFile(rel)}>
-                <span className="text-[var(--ink-tertiary)]">☆</span>
+              <button
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                onClick={() => (dirRels.has(rel) ? onOpenGallery(rel) : onOpenFile(rel))}
+                title={rel}
+              >
+                <span className="text-[var(--ink-tertiary)]">{dirRels.has(rel) ? "▸" : "☆"}</span>
                 <span className="truncate">{rel.split("/").pop()}</span>
               </button>
               <button className="notion-row-action" title="取消收藏" onClick={() => toggleFav(rel)}>×</button>
@@ -933,8 +944,13 @@ export default function Sidebar(props: Props) {
           onPointerUp={onDockPointerUp}
           onPointerCancel={() => { dockDragRef.current = null; setDockDragging(false); }}
         >
-          {/* v0.11.94：AI 按钮独立入口——展开 AI 助理面板并聚焦 */}
-          <button className="notion-tool-button" title="问 AI（⌘J）：展开 AI 助理，可项目问答/解释选中/润色/速记" onClick={onOpenAi}>
+          {/* v0.11.94：AI 按钮独立入口；v0.12.8 改为开关式——面板展开时灰底反白，再点收起 */}
+          <button
+            className={`notion-tool-button${aiOpen ? " is-active" : ""}`}
+            title={aiOpen ? "收起 AI 助理（⌘J）" : "问 AI（⌘J）：展开 AI 助理，可项目问答/解释选中/润色/速记"}
+            aria-pressed={aiOpen}
+            onClick={onToggleAi}
+          >
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></svg>
           </button>
           {/* v0.11.94：项目根目录画廊（列表/卡片两种显示） */}
@@ -999,10 +1015,8 @@ export default function Sidebar(props: Props) {
           }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
           </button>
-          {/* v0.11.94：把外部文件导入项目根目录（自动渲染成 MD） */}
-          <button className="notion-tool-button" title="导入文件到项目根目录（PDF→全文转换，图像→手写识别）" onClick={() => importInto("")}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
-          </button>
+          {/* v0.12.9：停靠坞撤除「导入文件到项目根目录」按钮（用户定案）——
+              导入仍可从文件树右键菜单「导入文件到此处…」进入 */}
           <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => {
             // v0.11.89：停靠坞常驻后，项目行可能折叠、侧栏也可能已收起——
             // 内联输入框在树里，先展开侧栏与活动项目再落输入框，否则看不到正在输入的文件名
