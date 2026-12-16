@@ -841,7 +841,7 @@ fn zotero_list(zotero_dir: String) -> Result<Vec<ZoteroItem>, String> {
                     AND a.path LIKE 'storage:%' LIMIT 1) AS pdf
              FROM items i
              JOIN itemTypes t ON t.itemTypeID = i.itemTypeID
-             WHERE t.typeName NOT IN ('attachment','note')
+             WHERE t.typeName NOT IN ('attachment','note','annotation')
                AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
              ORDER BY i.dateAdded DESC",
         )
@@ -924,7 +924,7 @@ fn zot_lookup_match(conn: &rusqlite::Connection, want: &str) -> Result<Option<Zo
                     AND a.path LIKE 'storage:%' LIMIT 1) AS pdf
              FROM items i
              JOIN itemTypes t ON t.itemTypeID = i.itemTypeID
-             WHERE t.typeName NOT IN ('attachment','note')
+             WHERE t.typeName NOT IN ('attachment','note','annotation')
                AND i.itemID NOT IN (SELECT itemID FROM deletedItems)",
         )
         .map_err(|e| format!("Zotero 查询失败：{e}"))?;
