@@ -950,7 +950,7 @@ export default function Sidebar(props: Props) {
                 onInfo("Fusion 进行中：扫描 annotations.md 并匹配高亮…");
                 const r = await runProjectFusion(activeRoot);
                 if (r.bundles === 0) {
-                  onInfo("Fusion：没有找到 annotations.md（可先在 Zotero 面板导入/重拉标注）");
+                  onInfo("Fusion：没有可融合的标注（annotations.md 缺失、无高亮条目，或目录中缺少主文稿；可先在 Zotero 面板导入/重拉标注）");
                 } else {
                   onInfo(`Fusion 完成：${r.bundles} 篇文献 ${r.quotes} 条标注，匹配 ${r.matched}、未匹配 ${r.unmatched}（重新打开文稿查看染色）`);
                 }

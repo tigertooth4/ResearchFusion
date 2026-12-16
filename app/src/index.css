@@ -2034,7 +2034,9 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
    用户评为「闪两下就翻了，不直观」。v0.11.99 弃用 preserve-3d 是因为那时翻面
    由 hover 驱动，WebKit 在 preserve-3d 上下文里对 hover/过渡会反复重启动画；
    现在是点击切换 .is-flipped 类（flipNext 有 flippingRef 锁，不会重入），
-   与 hover 无关，preserve-3d 安全。背面加 pointer-events:none 兜底 hit-test。 */
+   与 hover 无关，preserve-3d 安全。背面加 pointer-events:none 兜底 hit-test。
+   v0.12.6：用户要求每次点击只翻 180°——旋转角改由内联 transform 累计（spin×180°），
+   不再用「转到 180° 再转回 0°」的两段翻面，.is-flipped 仅保留给指针命中断。 */
 .rf-flip { position: relative; min-height: 190px; perspective: 900px; }
 .rf-flip-inner {
   position: absolute;
@@ -2050,7 +2052,6 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
   -webkit-backface-visibility: hidden;
 }
 .rf-flip-back { transform: rotateY(180deg); }
-.rf-flip.is-flipped .rf-flip-inner { transform: rotateY(180deg); }
 /* 不可见面的 hit-test 兜底：WebKit 对 backface-visibility 面的 pointer 命中
    不完全可靠，翻面期间/之后显式禁掉背面（未翻面时）或正面（已翻面时）的指针事件 */
 .rf-flip:not(.is-flipped) .rf-flip-back { pointer-events: none; }

@@ -51,8 +51,10 @@ const DOT_HEX: Record<string, string> = {
 /** 参与染色的标注类型（删除线/截图/笔记/墨迹不进正文高亮） */
 const FUSE_TYPES = new Set(["高亮", "下划线", "文本框"]);
 
-// u 标志必须带：颜色 Emoji 是代理对，不带 u 字符类只吃掉半个码元，类型分组会被污染
-const ANN_RE = /^\s*[-*]\s*([🟡🔴🟢🔵🟣🟠⚪])\s*([^：:\n]+?)[：:]\s*「([\s\S]*?)」/gmu;
+// u 标志必须带：颜色 Emoji 是代理对，不带 u 字符类只吃掉半个码元，类型分组会被污染。
+// 类型标签可选：v0.12.5 之前拉取的 annotations.md 写作「- 🟡 ：「引文」」（无类型词），
+// 现在写作「- 🟡 高亮：「引文」」——两种都要认，空类型按高亮处理。
+const ANN_RE = /^\s*[-*]\s*([🟡🔴🟢🔵🟣🟠⚪])\s*([^：:\n「]{0,20}?)[：:]\s*「([\s\S]*?)」/gmu;
 
 /** 解析 annotations.md → 高亮引文列表（颜色 / 类型 / 引文） */
 export function parseAnnotations(text: string): FusionQuote[] {
@@ -61,7 +63,8 @@ export function parseAnnotations(text: string): FusionQuote[] {
   ANN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ANN_RE.exec(text))) {
-    const type = m[2].trim();
+    // 旧格式没有类型词（只有颜色圆点），按高亮处理；新格式的类型词不在染色范围则跳过
+    const type = m[2].trim() || "高亮";
     if (!FUSE_TYPES.has(type)) continue;
     // render_annotations 超过 200 字截断并以 … 收尾——剥掉省略号，按前缀匹配即可命中全文
     let quote = m[3].replace(/\s+/gu, " ").trim();

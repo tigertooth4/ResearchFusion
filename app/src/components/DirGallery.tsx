@@ -263,8 +263,10 @@ export default function DirGallery(props: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; node: BundleNode } | null>(null);
   const [drawerNode, setDrawerNode] = useState<BundleNode | null>(null);
   const [dragRel, setDragRel] = useState<string | null>(null);
-  const [turned, setTurned] = useState<Record<string, boolean>>({});
-  const [facetPos, setFacetPos] = useState<Record<string, number>>({});
+  // v0.12.6：翻卡改为「每次点击只转 180°」——spin 累计半圈数（偶数正面 / 奇数背面），
+  // front/back 分别记录两面当前摆放的 facet 序号；隐藏那面始终是「可见面 + 1」，
+  // 翻转完成后只在隐藏面换上下一张，可见内容不跳变。
+  const [flips, setFlips] = useState<Record<string, { spin: number; front: number; back: number }>>({});
   const flippingRef = useRef<Set<string>>(new Set());
 
   // v0.12.4：列表模式各栏宽度可拖拽调整（px 定宽六栏：拖动柄 | 名称 | 关联 | 日期 | 作者 | 操作，
@@ -457,12 +459,21 @@ export default function DirGallery(props: Props) {
     const n = node.facets.length;
     if (n < 2 || flippingRef.current.has(node.rel)) return;
     flippingRef.current.add(node.rel);
-    setTurned((m) => ({ ...m, [node.rel]: true }));
+    setFlips((m) => {
+      const s = m[node.rel] ?? { spin: 0, front: 0, back: 1 % n };
+      return { ...m, [node.rel]: { ...s, spin: s.spin + 1 } };
+    });
+    // 转完再给刚藏起来的那面换上「可见面 + 1」——此时它背对用户，换内容不可见
     window.setTimeout(() => {
-      setFacetPos((m) => ({ ...m, [node.rel]: ((m[node.rel] ?? 0) + 1) % n }));
-      setTurned((m) => ({ ...m, [node.rel]: false }));
+      setFlips((m) => {
+        const s = m[node.rel];
+        if (!s) return m;
+        const visible = s.spin % 2 === 1 ? s.back : s.front;
+        const next = (visible + 1) % n;
+        return { ...m, [node.rel]: s.spin % 2 === 1 ? { ...s, front: next } : { ...s, back: next } };
+      });
       flippingRef.current.delete(node.rel);
-    }, 230);
+    }, 330);
   };
 
   const exportNodeAll = async (node: BundleNode) => {
@@ -764,29 +775,34 @@ export default function DirGallery(props: Props) {
                 );
               }
               const n = node.facets.length;
-              const pos = facetPos[node.rel] ?? 0;
-              const current = n ? node.facets[pos % n] : null;
-              const nextIndex = n ? (pos + 1) % n : 0;
-              const next = n ? node.facets[nextIndex] : null;
+              const fl = flips[node.rel];
+              const spin = fl?.spin ?? 0;
+              const backUp = spin % 2 === 1;
+              const frontIndex = fl ? fl.front : 0;
+              const backIndex = fl ? fl.back : (n ? 1 % n : 0);
+              const front = n ? node.facets[frontIndex % n] : null;
+              const back = n ? node.facets[backIndex % n] : null;
+              // 下一次翻转落到的正是当前背对用户的那一面
+              const incoming = n ? node.facets[((backUp ? backIndex : frontIndex) + 1) % n] : null;
               return (
-                <div key={node.rel} className={`rf-flip ${turned[node.rel] ? "is-flipped" : ""}`}>
-                  <div className="rf-flip-inner">
-                    {/* 正面：当前 facet（v0.12.3 布局——气泡左上 / layers 翻卡右上 / 省略号右下） */}
+                <div key={node.rel} className={`rf-flip ${backUp ? "is-flipped" : ""}`}>
+                  <div className="rf-flip-inner" style={{ transform: `rotateY(${spin * 180}deg)` }}>
+                    {/* 正面（spin 偶数时朝向用户） */}
                     <div className="rf-flip-face rf-gallery-card flex w-full flex-col text-left">
                       <div className="relative h-28 w-full shrink-0 overflow-hidden">
-                        <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, pos)} title={current ? current.rel : node.rel}>
-                          <FacetThumb root={root} facet={current} node={node} />
+                        <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, frontIndex)} title={front ? front.rel : node.rel}>
+                          <FacetThumb root={root} facet={front} node={node} />
                         </button>
-                        {current && (
+                        {front && (
                           <span className="absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]" style={{ background: "rgba(20,20,20,.55)", color: "#fff" }}>
-                            {current.label} · {n ? (pos % n) + 1 : 0}/{n}
+                            {front.label} · {n ? (frontIndex % n) + 1 : 0}/{n}
                           </span>
                         )}
                         <button
                           className="rf-card-fab absolute right-1 top-1"
                           onClick={(e) => { e.stopPropagation(); flipNext(node); }}
                           disabled={n < 2}
-                          title={n < 2 ? "只有一个 facet" : `翻到 ${next?.label ?? "下一面"}`}
+                          title={n < 2 ? "只有一个 facet" : `翻到 ${incoming?.label ?? "下一面"}`}
                           aria-label={`${node.displayName} 翻到下一面`}
                         >
                           <LayersIcon />
@@ -807,28 +823,29 @@ export default function DirGallery(props: Props) {
                       </div>
                     </div>
 
-                    {/* 背面：下一 facet（与正面交叉淡化，形成连续翻卡；布局与正面同构） */}
+                    {/* 背面（spin 奇数时朝向用户；与正面同构） */}
                     <div className="rf-flip-face rf-flip-back rf-gallery-card flex flex-col">
                       <div className="relative h-28 w-full shrink-0 overflow-hidden">
-                        <button className="absolute inset-0 block text-left" onClick={() => { setTurned((m) => ({ ...m, [node.rel]: false })); openFacetAt(node, nextIndex); }} title={next ? next.rel : "翻回正面"}>
-                          <FacetThumb root={root} facet={next} node={node} />
+                        <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, backIndex)} title={back ? back.rel : node.rel}>
+                          <FacetThumb root={root} facet={back} node={node} />
                         </button>
-                        {next && (
+                        {back && (
                           <span className="absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]" style={{ background: "rgba(20,20,20,.55)", color: "#fff" }}>
-                            {next.label} · {nextIndex + 1}/{n}
+                            {back.label} · {n ? (backIndex % n) + 1 : 0}/{n}
                           </span>
                         )}
                         <button
                           className="rf-card-fab absolute right-1 top-1"
-                          onClick={() => setTurned((m) => ({ ...m, [node.rel]: false }))}
-                          title="翻回正面"
-                          aria-label="翻回正面"
+                          onClick={(e) => { e.stopPropagation(); flipNext(node); }}
+                          disabled={n < 2}
+                          title={n < 2 ? "只有一个 facet" : `翻到 ${incoming?.label ?? "下一面"}`}
+                          aria-label={`${node.displayName} 翻到下一面`}
                         >
                           <LayersIcon />
                         </button>
                       </div>
                       <div className="flex min-h-0 flex-1 flex-col px-2 py-1.5">
-                        <button className="min-w-0 text-left" onClick={() => { setTurned((m) => ({ ...m, [node.rel]: false })); openNode(node); }}>
+                        <button className="min-w-0 text-left" onClick={() => openNode(node)} title={node.rel}>
                           <p className="truncate text-[12px] font-medium" style={{ color: "var(--ink)" }}>{node.displayName}</p>
                         </button>
                         <div className="mt-0.5 flex items-center gap-1">
