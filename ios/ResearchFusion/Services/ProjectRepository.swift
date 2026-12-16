@@ -258,6 +258,44 @@ struct ProjectRepository {
         return FileNode(relativePath: relativePath(of: url, root: root), name: cleanName, isDirectory: false, children: nil)
     }
 
+    /// v0.7.4：把外部文件（文档选择器）拷贝进项目任意子目录；重名自动加 -2/-3 后缀。
+    /// 返回创建的文件节点。PDF 的 Markdown 渲染由调用方按需触发（CoreService.convertPDF）。
+    func importExternalFiles(project: ResearchProject, directory: String, urls: [URL]) throws -> [FileNode] {
+        let root = try rootURL(for: project)
+        let dirURL = try safeURL(root: root, relativePath: directory)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: dirURL.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw LibraryError.unsupportedFile }
+        var nodes: [FileNode] = []
+        for url in urls {
+            let name = try validatedName(url.lastPathComponent)
+            var target = dirURL.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: target.path) {
+                let stem = target.deletingPathExtension().lastPathComponent
+                let ext = target.pathExtension
+                var index = 2
+                repeat {
+                    target = dirURL.appendingPathComponent(ext.isEmpty ? "\(stem)-\(index)" : "\(stem)-\(index).\(ext)")
+                    index += 1
+                } while fileManager.fileExists(atPath: target.path)
+            }
+            // 文档选择器给的是安全 Scoped 资源（iCloud 盘等），拷贝前须授权
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            try fileManager.copyItem(at: url, to: target)
+            nodes.append(FileNode(
+                relativePath: relativePath(of: target, root: root),
+                name: target.lastPathComponent,
+                isDirectory: false,
+                children: nil
+            ))
+        }
+        // v0.7.6：导入即给条目/文件盖章 .rfbundle.json（已有不覆盖，与桌面 v0.12.1 同规则）
+        for node in nodes {
+            stampBundleImported(project: project, rel: node.relativePath, isDirectory: node.isDirectory)
+        }
+        return nodes
+    }
+
     /// 手写速记：页图写入 notes/<扫描时间>/page-XX.jpg，同时生成 note.pdf 与 note.md 占位。
     func createScannedNote(project: ResearchProject, stamp: String, images: [UIImage]) throws -> (note: FileNode, pdf: FileNode, pages: [FileNode]) {
         guard !images.isEmpty else { throw LibraryError.unsupportedFile }
@@ -506,7 +544,7 @@ struct ProjectRepository {
 
     private func scanDirectory(root: URL, directory: URL, prefix: String, depth: Int) throws -> [FileNode] {
         guard depth <= 12 else { return [] }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .contentModificationDateKey]
         let urls = try fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: keys,
@@ -526,9 +564,84 @@ struct ProjectRepository {
                 relativePath: relative,
                 name: url.lastPathComponent,
                 isDirectory: isDirectory,
-                children: isDirectory ? try scanDirectory(root: root, directory: url, prefix: relative, depth: depth + 1) : nil
+                children: isDirectory ? try scanDirectory(root: root, directory: url, prefix: relative, depth: depth + 1) : nil,
+                modificationDate: values.contentModificationDate
             )
         }
+    }
+
+    // MARK: - Bundle 元数据 / 目录视图状态（v0.7.6，对齐桌面 v0.12.1 的 .rfbundle.json / .rfview.json 规范）
+
+    /// 顶层目录 → 条目 kind（FileNode.bundleKind 的 rel 版，盖章用）。
+    private func bundleKindOf(rel: String) -> String {
+        let top = rel.contains("/") ? String(rel.prefix(while: { $0 != "/" })) : rel
+        switch top {
+        case "literature": return "literature"
+        case "notes": return "note"
+        case "ai-chats": return "aiChat"
+        case "ideas": return "idea"
+        case "computation": return "computation"
+        case "writing": return "writing"
+        case "animations": return "animation"
+        default: return "generic"
+        }
+    }
+
+    private func bundleMetaURL(root: URL, rel: String, isDirectory: Bool) throws -> URL {
+        if isDirectory {
+            return try safeURL(root: root, relativePath: rel.isEmpty ? ".rfbundle.json" : "\(rel)/.rfbundle.json")
+        }
+        guard let slash = rel.lastIndex(of: "/") else {
+            return try safeURL(root: root, relativePath: ".\(rel).rfbundle.json")
+        }
+        let parent = String(rel[..<slash])
+        let name = String(rel[rel.index(after: slash)...])
+        return try safeURL(root: root, relativePath: "\(parent)/.\(name).rfbundle.json")
+    }
+
+    func readBundleMeta(project: ResearchProject, rel: String, isDirectory: Bool) -> RFBundleMetaFile? {
+        guard let root = try? rootURL(for: project),
+              let url = try? bundleMetaURL(root: root, rel: rel, isDirectory: isDirectory),
+              let data = fileManager.contents(atPath: url.path) else { return nil }
+        return try? JSONDecoder().decode(RFBundleMetaFile.self, from: data)
+    }
+
+    func writeBundleMeta(project: ResearchProject, rel: String, isDirectory: Bool, meta: RFBundleMetaFile) throws {
+        let root = try rootURL(for: project)
+        let url = try bundleMetaURL(root: root, rel: rel, isDirectory: isDirectory)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(meta).write(to: url, options: .atomic)
+    }
+
+    /// 缺 meta 才盖章 {version,kind,importedAt,dateSource}；已有 meta 一律不动（人工覆盖优先）。
+    func stampBundleImported(project: ResearchProject, rel: String, isDirectory: Bool) {
+        guard readBundleMeta(project: project, rel: rel, isDirectory: isDirectory) == nil else { return }
+        let meta = RFBundleMetaFile(
+            kind: bundleKindOf(rel: rel),
+            importedAt: ISO8601DateFormatter().string(from: Date()),
+            dateSource: "imported"
+        )
+        try? writeBundleMeta(project: project, rel: rel, isDirectory: isDirectory, meta: meta)
+    }
+
+    private func viewStateURL(root: URL, dirRel: String) throws -> URL {
+        try safeURL(root: root, relativePath: dirRel.isEmpty ? ".rfview.json" : "\(dirRel)/.rfview.json")
+    }
+
+    func directoryViewState(project: ResearchProject, dirRel: String) -> RFDirectoryViewState? {
+        guard let root = try? rootURL(for: project),
+              let url = try? viewStateURL(root: root, dirRel: dirRel),
+              let data = fileManager.contents(atPath: url.path) else { return nil }
+        return try? JSONDecoder().decode(RFDirectoryViewState.self, from: data)
+    }
+
+    func writeDirectoryViewState(project: ResearchProject, dirRel: String, state: RFDirectoryViewState) throws {
+        let root = try rootURL(for: project)
+        let url = try viewStateURL(root: root, dirRel: dirRel)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(state).write(to: url, options: .atomic)
     }
 
     private func flatten(_ node: FileNode) -> [FileNode] {

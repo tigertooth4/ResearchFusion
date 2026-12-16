@@ -16,6 +16,8 @@ export interface FsItem {
   /** 相对项目根目录的 POSIX 路径；根为 "" */
   rel: string;
   kind: "dir" | "file";
+  /** v0.12.1：内容修改时间（Unix 秒），用于旧条目收录日期回退 */
+  modifiedAt?: number;
   children?: FsItem[];
 }
 

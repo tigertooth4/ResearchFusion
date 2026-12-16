@@ -17,6 +17,40 @@ export async function pickFolder(defaultDir?: string): Promise<string | null> {
   return "/demo/我的课题";
 }
 
+// —— v0.11.94：子目录导入 / Bundle 导出 ——
+
+/** 通用文件多选（子目录导入用）；kind = pdf | image | all */
+export async function pickFiles(kind: "pdf" | "image" | "all" = "all"): Promise<string[]> {
+  if (isTauri) return invoke<string[]>("pick_files", { kind });
+  throw new Error("演示模式不支持导入");
+}
+
+/** 把外部文件拷贝进项目子目录（重名自动避让），返回导入后的项目相对路径 */
+export async function projImportFiles(root: string, relDir: string, files: string[]): Promise<string[]> {
+  if (isTauri) return invoke<string[]>("proj_import_files", { root, relDir, files });
+  throw new Error("演示模式不支持导入");
+}
+
+export type BundleExportFormat = "md" | "pdf" | "images" | "bib" | "all";
+
+/** Bundle 导出：把条目目录内选定形态（md/pdf/images/bib/all）拷贝到 dest 文件夹 */
+export async function bundleExport(root: string, rel: string, format: BundleExportFormat, dest: string): Promise<string> {
+  if (isTauri) return invoke<string>("bundle_export", { root, rel, format, dest });
+  throw new Error("演示模式不支持导出");
+}
+
+/** v0.12.0 统一导出：导出条目内选定的 facet / auxiliary 文件（files 相对 baseRel），输出到 dest/<outName>/ */
+export async function bundleExportSelection(
+  root: string,
+  baseRel: string,
+  files: string[],
+  dest: string,
+  outName: string,
+): Promise<string> {
+  if (isTauri) return invoke<string>("bundle_export_selection", { root, baseRel, files, dest, outName });
+  throw new Error("演示模式不支持导出");
+}
+
 export async function projCreate(
   parent: string,
   name: string,
@@ -1353,6 +1387,12 @@ export async function pdfDataUrl(root: string, rel: string): Promise<string> {
   if (isTauri) return invoke("pdf_data_url", { root, rel });
   // 浏览器演示模式：单页空白 PDF（pdf.js 可渲染）
   return "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA1NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoUmVzZWFyY2hGdXNpb24gRGVtbyBQREYpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzQ1IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDE1CiUlRU9G";
+}
+
+/** v0.12.1：视频 facet 转 data URL（仅用于卡片首帧缩略图；>32MB 拒绝） */
+export async function mediaDataUrl(root: string, rel: string): Promise<string> {
+  if (isTauri) return invoke<string>("media_data_url", { root, rel });
+  throw new Error("演示模式不支持视频预览");
 }
 
 /** mode: "color" 彩色增强版 .enhanced.png（保色去噪/去阴影/纠偏）；"ink" 笔迹提取 .ink.png（纸底色/阴影透明，仅保留笔写颜色）；"gray"（默认）灰度清晰版 .clean.png */

@@ -10,6 +10,7 @@ import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
+import { applyHighlights, loadHighlights } from "../lib/fusion";
 import { autoEquationRefs, extractReferences } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
 import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
@@ -2114,10 +2115,12 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     const el = previewBodyRef.current;
     if (!el) return;
     let dead = false;
-    void hydrateImages(el, project.root, active).then(() => {
+    void hydrateImages(el, project.root, active).then(async () => {
       if (dead) return;
       // 注水不触发 React 重渲染；但 src 变更后需要让浏览器重排——读 offsetWidth 强制 reflow 无必要，
       // 图片自然 onload 显示。此处仅兜底：注水后若文档仍是最新（无编辑进行中），无需动作。
+      // v0.12.5：Fusion 高亮注入——按 .rfhl.json sidecar 把 Zotero 标注染成 <mark class="rf-hl">
+      applyHighlights(el, await loadHighlights(project.root, active));
     });
     return () => {
       dead = true;

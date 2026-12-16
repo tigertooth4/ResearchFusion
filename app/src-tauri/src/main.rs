@@ -36,6 +36,9 @@ struct FsItem {
     name: String,
     rel: String,
     kind: String, // "dir" | "file"
+    /// v0.12.1：内容修改时间（秒）。旧条目没有 .rfbundle.json 时作为「收录日期」的近似回退。
+    #[serde(rename = "modifiedAt", skip_serializing_if = "Option::is_none")]
+    modified_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     children: Option<Vec<FsItem>>,
 }
@@ -162,12 +165,18 @@ fn scan_dir(base: &Path, dir: &Path, rel_prefix: &str, depth: usize, show_hidden
             format!("{rel_prefix}/{name}")
         };
         let meta = e.metadata().map_err(|x| x.to_string())?;
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
         if meta.is_dir() {
             dirs.push(FsItem {
                 id: rel.clone(),
                 name,
                 rel: rel.clone(),
                 kind: "dir".into(),
+                modified_at,
                 children: Some(scan_dir(base, &path, &rel, depth + 1, show_hidden)?),
             });
         } else {
@@ -176,6 +185,7 @@ fn scan_dir(base: &Path, dir: &Path, rel_prefix: &str, depth: usize, show_hidden
                 name,
                 rel,
                 kind: "file".into(),
+                modified_at,
                 children: None,
             });
         }
@@ -465,6 +475,31 @@ fn image_data_url(root: String, rel: String) -> Result<String, String> {
         "jpg" | "jpeg" => "image/jpeg",
         _ => return Err(format!("不支持的图像类型：{rel}")),
     };
+    let data = fs::read(&path).map_err(|e| format!("读取失败 {rel}: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", b64_encode(&data)))
+}
+
+/// v0.12.1：facet 视频缩略图取首帧用（mp4/webm/mov）。大文件直接拒绝，避免把长视频整体 base64 进内存。
+const MAX_MEDIA_DATA_URL_BYTES: u64 = 32 * 1024 * 1024;
+#[tauri::command]
+fn media_data_url(root: String, rel: String) -> Result<String, String> {
+    let path = proj_abs(&root, &rel)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "m4v" => "video/mp4",
+        _ => return Err(format!("不支持的视频类型：{rel}")),
+    };
+    let len = path.metadata().map_err(|e| e.to_string())?.len();
+    if len > MAX_MEDIA_DATA_URL_BYTES {
+        return Err("视频超过 32MB，暂不生成缩略图".to_string());
+    }
     let data = fs::read(&path).map_err(|e| format!("读取失败 {rel}: {e}"))?;
     Ok(format!("data:{mime};base64,{}", b64_encode(&data)))
 }
@@ -3428,6 +3463,188 @@ async fn pick_folder(app: tauri::AppHandle, dir: Option<String>) -> Result<Optio
     Ok(picked.map(|p| p.to_string()))
 }
 
+// ---------- 子目录导入 / Bundle 导出（v0.11.94） ----------
+
+/// v0.11.94：通用文件多选（子目录导入用；kind = pdf | image | pdf+image）
+#[tauri::command]
+async fn pick_files(app: tauri::AppHandle, kind: String) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("选择要导入的文件（可多选；导入后自动渲染为 Markdown）");
+        dialog = match kind.as_str() {
+            "pdf" => dialog.add_filter("PDF 文献", &["pdf"]),
+            "image" => dialog.add_filter("图像 / 手写稿", &["png", "jpg", "jpeg", "webp"]),
+            _ => dialog.add_filter("PDF / 图像", &["pdf", "png", "jpg", "jpeg", "webp"]),
+        };
+        dialog.blocking_pick_files()
+    })
+    .await
+    .map_err(|e| format!("打开文件选择窗口失败：{e}"))?;
+    let files: Vec<String> = picked
+        .map(|v| v.iter().map(|p| p.to_string()).collect())
+        .ok_or("未选择文件")?;
+    if files.is_empty() {
+        return Err("未选择文件".into());
+    }
+    Ok(files)
+}
+
+/// v0.11.94：把外部文件拷贝进项目子目录（重名自动加 -2/-3 后缀），返回项目相对路径
+#[tauri::command]
+async fn proj_import_files(root: String, rel_dir: String, files: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dest_dir = proj_abs(&root, &rel_dir)?;
+        if !dest_dir.is_dir() {
+            return Err(format!("目标目录不存在: {rel_dir}"));
+        }
+        let mut imported = Vec::new();
+        for src in &files {
+            let src_path = PathBuf::from(src);
+            if !src_path.is_file() {
+                return Err(format!("源文件不存在: {src}"));
+            }
+            let name = src_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| format!("路径异常: {src}"))?;
+            // 重名避让：name.ext → name-2.ext → name-3.ext …
+            let mut target = dest_dir.join(&name);
+            if target.exists() {
+                let stem = src_path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| name.clone());
+                let ext = src_path.extension().map(|e| e.to_string_lossy().into_owned());
+                for i in 2.. {
+                    let cand = match &ext {
+                        Some(e) if !e.is_empty() => dest_dir.join(format!("{stem}-{i}.{e}")),
+                        _ => dest_dir.join(format!("{stem}-{i}")),
+                    };
+                    if !cand.exists() {
+                        target = cand;
+                        break;
+                    }
+                }
+            }
+            fs::copy(&src_path, &target).map_err(|e| format!("拷贝失败 {src}: {e}"))?;
+            let rel = if rel_dir.is_empty() {
+                target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                format!("{rel_dir}/{}", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+            };
+            imported.push(rel);
+        }
+        Ok(imported)
+    })
+    .await
+    .map_err(|e| format!("导入任务失败：{e}"))?
+}
+
+/// v0.11.94：Bundle 导出——把条目目录内的选定形态拷贝到目标文件夹
+/// format = md | pdf | images | bib | all
+#[tauri::command]
+async fn bundle_export(root: String, rel: String, format: String, dest: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src_dir = proj_abs(&root, &rel)?;
+        if !src_dir.is_dir() {
+            return Err(format!("条目不存在: {rel}"));
+        }
+        let dir_name = src_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("路径异常")?;
+        let out_dir = PathBuf::from(&dest).join(&dir_name);
+        fs::create_dir_all(&out_dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+
+        let want_md = matches!(format.as_str(), "md" | "all");
+        let want_pdf = matches!(format.as_str(), "pdf" | "all");
+        let want_images = matches!(format.as_str(), "images" | "all");
+        let want_bib = matches!(format.as_str(), "bib" | "all");
+
+        let mut copied = 0usize;
+        for entry in fs::read_dir(&src_dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // 隐藏文件与中间产物（. 开头 / 原始 JSON / raw.md）不导出
+            if name.starts_with('.') || name.ends_with(".raw.md") {
+                continue;
+            }
+            let lower = name.to_lowercase();
+            let take = (want_md && lower.ends_with(".md"))
+                || (want_pdf && lower.ends_with(".pdf"))
+                || (want_bib && lower.ends_with(".bib"))
+                || (want_images && image_ext(&path) && !lower.ends_with(".enhanced.png") && !lower.ends_with(".ink.png") && !lower.ends_with(".clean.png"));
+            if take {
+                fs::copy(&path, out_dir.join(&name)).map_err(|e| format!("导出失败 {name}: {e}"))?;
+                copied += 1;
+            }
+        }
+        Ok(format!("已导出 {copied} 个文件到 {}/{}", dest.trim_end_matches('/'), dir_name))
+    })
+    .await
+    .map_err(|e| format!("导出任务失败：{e}"))?
+}
+
+/// v0.12.0：统一 Bundle 导出——按 facet / auxiliary 精确导出若干文件。
+/// base_rel 是被导条目所在目录的项目相对路径；files 是相对 base_rel 的文件路径。
+/// 输出到 dest/<out_name>/，保持 files 内部的相对层级；显式选择的文件不受隐藏/中间产物过滤影响。
+#[tauri::command]
+async fn bundle_export_selection(
+    root: String,
+    base_rel: String,
+    files: Vec<String>,
+    dest: String,
+    out_name: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if files.is_empty() {
+            return Err("没有可导出的文件".to_string());
+        }
+        let src_dir = proj_abs(&root, &base_rel)?;
+        if !src_dir.is_dir() {
+            return Err(format!("目录不存在: {base_rel}"));
+        }
+        let out_name = out_name.trim().replace(['/', '\\'], "-");
+        if out_name.is_empty() {
+            return Err("导出名称不能为空".to_string());
+        }
+        let out_dir = PathBuf::from(&dest).join(&out_name);
+        fs::create_dir_all(&out_dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+
+        let canon_base = src_dir.canonicalize().map_err(|e| e.to_string())?;
+        let mut copied = 0usize;
+        for rel_file in &files {
+            let rel_path = Path::new(rel_file);
+            if rel_path.is_absolute() || rel_file.split('/').any(|p| p == "..") {
+                return Err(format!("非法导出路径: {rel_file}"));
+            }
+            let src = src_dir.join(rel_path);
+            let canon_src = src.canonicalize().map_err(|e| format!("待导出文件不可读 {rel_file}: {e}"))?;
+            if !canon_src.starts_with(&canon_base) || !canon_src.is_file() {
+                return Err(format!("待导出路径越界或不是文件: {rel_file}"));
+            }
+            let out = out_dir.join(rel_path);
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建导出子目录失败: {e}"))?;
+            }
+            fs::copy(&canon_src, &out).map_err(|e| format!("导出失败 {rel_file}: {e}"))?;
+            copied += 1;
+        }
+        Ok(format!("已导出 {copied} 个文件到 {}/{}", dest.trim_end_matches('/'), out_name))
+    })
+    .await
+    .map_err(|e| format!("导出任务失败：{e}"))?
+}
+
 // ---------- macOS 菜单 ----------
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3606,10 +3823,15 @@ fn main() {
             note_rebuild_pdf,
             image_finish,
             image_data_url,
+            media_data_url,
             pdf_data_url,
             agent::agent_chat,
             agent::chat_export_markdown,
             note_dated_rename,
+            pick_files,
+            proj_import_files,
+            bundle_export,
+            bundle_export_selection,
         ])
         .build(tauri::generate_context!())
         .expect("error while building FusionNotes")

@@ -1688,18 +1688,19 @@ a.xref { text-decoration: none; }
 .notion-editor-host { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
 .notion-sidebar { grid-column: 1; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--bg-sidebar); }
 .notion-sidebar-toggle { position: absolute; z-index: 60; top: 8px; left: 12px; width: 28px; height: 28px; }
-/* v0.11.66：左上角按钮簇（收起侧边栏 + 新建页面）。展开时覆盖在侧边栏红绿灯占位区；
-   收起时标签条由 .is-sidebar-collapsed .notion-tabs 左内边距让位，不再重叠。 */
-.notion-topbar-cluster { position: absolute; z-index: 60; top: 5px; left: 12px; display: flex; gap: 4px; }
+/* v0.12.3：按钮簇挪进 .notion-main（右侧内容区左上角，.notion-main 是 containing block）。
+   只留收起/展开侧边栏一个按钮（新建页面按钮撤除，用户定案）。标签条左内边距常态让位。 */
+.notion-topbar-cluster { position: absolute; z-index: 60; top: 5px; left: 8px; display: flex; gap: 4px; }
 .notion-topbar-cluster .notion-sidebar-toggle { position: static; }
-.notion-newpage-button { left: auto; }
-.notion-app.is-sidebar-collapsed .notion-tabs { padding-left: 74px; }
-.notion-sidebar-top { display: flex; height: 44px; flex: 0 0 44px; align-items: center; padding-right: 8px; }
+.notion-app .notion-tabs { padding-left: 40px; }
+/* v0.12.4：顶部占位从 44px 压到 4px——查找/最近/最爱/项目整体上移，
+   查找行与右侧内容区左上角的收起侧栏按钮同高（按钮 top:5px 高 28px，查找行中心 ≈ 19px） */
+.notion-sidebar-top { display: flex; height: 4px; flex: 0 0 4px; align-items: center; padding-right: 8px; }
 .notion-traffic-space { width: 108px; flex: 0 0 108px; }
 .notion-workspace-name { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 5px 6px; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); }
 .notion-workspace-name:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); }
 .notion-workspace-mark { display: inline-flex; width: 19px; height: 19px; align-items: center; justify-content: center; background: var(--ink); color: var(--bg-app); font-family: Georgia, serif; font-size: 12px; font-weight: 700; }
-.notion-sidebar-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 4px 7px 18px; }
+.notion-sidebar-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 0 7px 18px; }
 .notion-nav-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 5px 7px; color: var(--ink-secondary); font-size: 13px; text-align: left; }
 .notion-nav-row:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
 .notion-search-entry kbd { margin-left: auto; color: var(--ink-tertiary); font-family: inherit; font-size: 10px; }
@@ -1707,6 +1708,8 @@ a.xref { text-decoration: none; }
 .notion-sidebar-label { padding: 3px 7px 5px; color: var(--ink-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.015em; }
 .notion-sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 3px; }
 .notion-sidebar-heading .notion-sidebar-label { padding-bottom: 3px; }
+/* v0.12.4：「项目」标题按用户要求为黑体（加粗），与最近/最爱的灰标签区分层级 */
+.notion-sidebar-heading .notion-sidebar-label { font-weight: 700; color: var(--ink-secondary); }
 /* v0.11.70：项目行与 Recent 行同距——7px 行内边距 + 8px 图标文字间距，图标与文字跨类别对齐 */
 .notion-project-row { display: flex; min-height: 29px; align-items: center; margin: 1px 0; gap: 8px; padding: 0 7px; color: var(--ink-secondary); }
 .notion-project-row:hover, .notion-project-row.is-active { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
@@ -1717,6 +1720,20 @@ a.xref { text-decoration: none; }
 .notion-project-chevron svg { transition: transform 140ms ease; }
 .notion-project-chevron.is-expanded { display: flex; }
 .notion-project-chevron.is-expanded svg { transform: rotate(90deg); }
+/* v0.12.4：文件树箭头「代替」语义（用户纠正 v0.12.3 的叠放实现）——
+   1) 悬停时 > 箭头【代替】目录图标（图标隐藏），移走恢复图标，不再叠放；
+   2) 目录展开期间箭头常驻且朝下（is-open 恒显示），收起后才恢复图标；
+   3) 仅【非空】目录悬停才出现 >（is-empty 目录无箭头可点，图标原样）。 */
+.rf-tree-icon-slot { position: relative; display: flex; width: 16px; height: 16px; flex: 0 0 16px; align-items: center; justify-content: center; }
+.rf-tree-icon { display: inline-flex; }
+.rf-tree-chevron { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; border-radius: 4px; color: var(--ink-secondary); }
+.rf-tree-chevron:hover { background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink); }
+.rf-tree-chevron svg { transition: transform 140ms ease; }
+.rf-tree-chevron.is-open { display: flex; }
+.rf-tree-chevron.is-open svg { transform: rotate(90deg); }
+.sidebar-row:hover .rf-tree-icon-slot:not(.is-empty) .rf-tree-chevron { display: flex; }
+.sidebar-row:hover .rf-tree-icon-slot:not(.is-empty) .rf-tree-icon,
+.rf-tree-icon-slot:has(> .rf-tree-chevron.is-open) .rf-tree-icon { visibility: hidden; }
 .notion-project-row:hover .notion-project-chevron { display: flex; }
 .notion-project-row:hover .notion-project-glyph, .notion-project-icon-slot:has(> .notion-project-chevron.is-expanded) > .notion-project-glyph { visibility: hidden; }
 .notion-project-select { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 4px 0; font-size: 13px; text-align: left; }
@@ -1739,10 +1756,16 @@ a.xref { text-decoration: none; }
 .notion-project-tools { display: flex; flex-wrap: wrap; gap: 1px; padding: 6px 5px; }
 .notion-tool-button { display: inline-flex; width: 25px; height: 25px; align-items: center; justify-content: center; color: var(--ink-secondary); }
 .notion-tool-button:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
-/* v0.11.68：项目工具悬浮停靠坞——主栏底部居中的磨砂药丸（由 Sidebar 经 portal 渲染进 .notion-tools-dock） */
-.notion-tools-dock { position: absolute; z-index: 46; bottom: 38px; left: 50%; transform: translateX(-50%); pointer-events: none; }
+/* v0.12.2：磁吸四边停靠坞——挂载点铺满主工作区（pointer-events 全交给孩子药丸），
+   药丸由 Sidebar 以绝对定位放在其中，可拖任意位置、近边磁吸居中 */
+.notion-tools-dock { position: absolute; inset: 0; z-index: 46; pointer-events: none; }
 .notion-tools-dock:empty { display: none; }
-.notion-project-tools.is-dock { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panel, var(--bg)) 78%, transparent); backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); box-shadow: 0 5px 20px rgba(0, 0, 0, 0.14); pointer-events: auto; }
+.notion-project-tools.is-dock.dock-v { flex-direction: column; padding: 6px 4px; }
+.notion-project-tools.is-dock { position: absolute; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panel, var(--bg)) 78%, transparent); backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); box-shadow: 0 5px 20px rgba(0, 0, 0, 0.14); pointer-events: auto; }
+/* v0.11.98：停靠坞可拖动（Sidebar 指针拖拽，偏移 localStorage 持久化） */
+.notion-project-tools.is-dock { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.notion-project-tools.is-dock:active { cursor: grabbing; }
+.notion-project-tools.is-dock .notion-tool-button { cursor: pointer; }
 .notion-project-tools.is-dock .notion-tool-button { width: 28px; height: 28px; border-radius: 50%; }
 .notion-topbar { position: relative; z-index: 2; border-bottom: 1px solid var(--border); background: var(--bg-app); color: var(--ink-secondary); }
 .notion-topbar.pl-\[78px\] { padding-left: 114px; }
@@ -1993,3 +2016,103 @@ body :where(button, input, select, textarea, .card, .floating-panel, [role="dial
 .notion-page-banner:hover .notion-cover-edit, .notion-cover-edit:focus-visible { opacity: 1; translate: 0; }
 button.notion-page-icon { cursor: pointer; }
 button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(--border); }
+
+/* —— v0.11.94：目录画廊 / 翻页卡片 —— */
+.rf-gallery-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.rf-gallery-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  transform: translateY(-1px);
+}
+/* 翻页卡片（v0.12.4：按用户要求改回 3D 旋转翻面——v0.11.99 的交叉淡入淡出被
+   用户评为「闪两下就翻了，不直观」。v0.11.99 弃用 preserve-3d 是因为那时翻面
+   由 hover 驱动，WebKit 在 preserve-3d 上下文里对 hover/过渡会反复重启动画；
+   现在是点击切换 .is-flipped 类（flipNext 有 flippingRef 锁，不会重入），
+   与 hover 无关，preserve-3d 安全。背面加 pointer-events:none 兜底 hit-test。 */
+.rf-flip { position: relative; min-height: 190px; perspective: 900px; }
+.rf-flip-inner {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+  transition: transform 320ms ease;
+}
+.rf-flip-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.rf-flip-back { transform: rotateY(180deg); }
+.rf-flip.is-flipped .rf-flip-inner { transform: rotateY(180deg); }
+/* 不可见面的 hit-test 兜底：WebKit 对 backface-visibility 面的 pointer 命中
+   不完全可靠，翻面期间/之后显式禁掉背面（未翻面时）或正面（已翻面时）的指针事件 */
+.rf-flip:not(.is-flipped) .rf-flip-back { pointer-events: none; }
+.rf-flip.is-flipped .rf-flip-face:not(.rf-flip-back) { pointer-events: none; }
+/* v0.12.5：Fusion 高亮（Zotero 标注染色）——<mark class="rf-hl">，背景色 inline 由
+   color-mix(标注色 40%, transparent) 给出，深浅主题下都可读；mark 默认黑字样式洗掉 */
+mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
+/* v0.12.4：列表模式栏宽拖拽柄——悬停在表头栏右缘（跨在列间隙上），拖动时左右两栏一增一减 */
+.rf-col-resize { position: absolute; top: -3px; bottom: -3px; right: -6px; width: 11px; cursor: col-resize; z-index: 5; touch-action: none; border-radius: 3px; }
+.rf-col-resize:hover, .rf-col-resize.is-dragging { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+/* v0.12.3：Markdown 封面缩略图——卡片封面仅 112px 高，套正文排版（h1=2.6em≈40px）标题必然
+   被裁。缩到 8.5px 基准、标题 9~11.5px，让标题与首段都能露出（与用户「至少 title 要显示出来」）。
+   与 .md-preview 同特异性（0,1,1），本段在其后定义故覆盖生效。 */
+.rf-md-thumb { height: 100%; overflow: hidden; padding: 5px 7px; font-size: 8.5px; line-height: 1.5; }
+.rf-md-thumb h1 { font-size: 11.5px; font-weight: 700; margin: 0 0 2px; line-height: 1.3; }
+.rf-md-thumb h2 { font-size: 10px; font-weight: 700; margin: 2px 0 1px; line-height: 1.3; }
+.rf-md-thumb h3, .rf-md-thumb h4, .rf-md-thumb h5, .rf-md-thumb h6 { font-size: 9px; font-weight: 600; margin: 2px 0 1px; line-height: 1.3; }
+.rf-md-thumb p, .rf-md-thumb li { margin: 1px 0; }
+.rf-md-thumb ul, .rf-md-thumb ol { margin: 1px 0; padding-left: 12px; }
+.rf-md-thumb pre { margin: 2px 0; padding: 3px 5px; font-size: 7.5px; line-height: 1.4; }
+.rf-md-thumb code { font-size: 7.5px; }
+.rf-md-thumb blockquote { margin: 1px 0; padding-left: 6px; }
+.rf-md-thumb img { max-height: 30px; width: auto; }
+.rf-md-thumb .katex-display { margin: 1px 0; font-size: 8px; overflow: hidden; }
+.rf-md-thumb table { font-size: 7.5px; }
+/* v0.12.3：卡片封面角标按钮（翻卡 layers / 省略号菜单）——深色半透明圆钮，与 facet 气泡同款底 */
+.rf-card-fab {
+  display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center;
+  border-radius: 9999px; background: rgba(20, 20, 20, .55); color: #fff;
+}
+.rf-card-fab:hover { background: rgba(20, 20, 20, .78); }
+.rf-card-fab:disabled { opacity: .38; }
+/* @slug 气泡（关联笔记）：accent 淡底胶囊，超长截断 */
+.rf-slug-chip {
+  max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-radius: 9999px; padding: 0 6px; font-size: 9px; line-height: 16px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--ink-secondary);
+}
+
+/* —— v0.11.95：AI 助理圆形悬浮按钮（可拖任意位置） —— */
+.rf-ai-fab {
+  position: fixed;
+  z-index: 65;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, #7c3aed));
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 38%, transparent), 0 1px 4px rgba(0, 0, 0, 0.18);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: box-shadow 140ms ease, scale 140ms ease;
+}
+.rf-ai-fab:hover { scale: 1.06; box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 48%, transparent), 0 2px 6px rgba(0, 0, 0, 0.2); }
+.rf-ai-fab:active { cursor: grabbing; scale: 1.02; }
+.rf-ai-fab-open {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}

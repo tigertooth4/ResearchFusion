@@ -1,20 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   isTauri,
-  bibtexConsolidate,
-  convertAudit,
+  bundleExport,
   imageEnhance,
-  imageOcrSmart,
   ocrImportedGroup,
   handwritingImport,
-  indexRebuild,
-  normalizeLibraryNames,
-  gitSnapshot,
-  pdfConvert,
-  refsPull,
-  noteRefsPull,
-  loadZotWebConfig,
+  pickFolder,
   projList,
   projMkdir,
   projRemove,
@@ -25,9 +17,11 @@ import {
   refsSync,
 } from "../lib/bridge";
 import { emitOcrDone } from "../lib/proofreadBus";
+import { convertPdfItem, importFilesIntoDir, ocrImageItem } from "../lib/importFlow";
+import { bundleInfo, isBundleDir, type BundleInfo } from "../lib/bundle";
 import type { RecentFile } from "../lib/recentFiles";
-import { invalidateMentionCache } from "./PaperReader";
-import { convertFinish, convertProgress, convertStart, emitPdfConverted } from "../lib/convertBus";
+import { convertFinish, convertProgress, convertStart } from "../lib/convertBus";
+import { runProjectFusion } from "../lib/fusion";
 import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import FileTypeIcon from "./FileTypeIcon";
@@ -83,14 +77,16 @@ interface Props {
   pdfEngine: PdfEngine;
   /** Zotero 数据目录（@…@ 自动拉取用） */
   zoteroDir: string;
-  /** v0.11.66：顶部「新建页面」按钮的信号——递增时在活动项目根目录发起新建文件 */
-  newPageSignal: number;
   /** v0.11.68：项目工具条的悬浮停靠挂载点（App 主栏底部容器） */
   toolsDockEl: HTMLElement | null;
   /** v0.11.71：Recent 区——最近访问的项目内文件（最多 5 个，跨项目） */
   recentFiles: RecentFile[];
   /** 转换成功等绿色横幅提示 */
   onInfo: (msg: string) => void;
+  /** v0.11.94：打开目录画廊（列表/卡片两种显示） */
+  onOpenGallery: (rel: string) => void;
+  /** v0.11.95：展开 AI 助理（停靠坞「问 AI」用；圆形悬浮按钮在 App.tsx，⌘J 全局） */
+  onOpenAi: () => void;
 }
 
 // —— 树图标（文件夹开合两态 + 文件） ——
@@ -212,6 +208,33 @@ function InlineInput({
   );
 }
 
+/** v0.11.94：Bundle（条目）图标——文献=翻开的书，手写笔记=笔记本，其它=包裹 */
+function BundleIcon({ kind }: { kind: "literature" | "note" | "generic" }) {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      {kind === "literature" ? (
+        <>
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+        </>
+      ) : kind === "note" ? (
+        <>
+          <path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4" />
+          <path d="M2 6h4M2 10h4M2 14h4M2 18h4" />
+          <path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
+        </>
+      ) : (
+        <>
+          <path d="m7.5 4.27 9 5.15" />
+          <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+          <path d="m3.3 7 8.7 5 8.7-5" />
+          <path d="M12 22V12" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 function TreeRows({
   items,
   depth,
@@ -222,8 +245,14 @@ function TreeRows({
   ctx: {
     open: Record<string, boolean>;
     toggle: (it: FsItem) => void;
+    /** v0.12.3：图标上 > 箭头的纯展开/收起（与行单击解耦——条目行单击是打开文稿） */
+    chevronToggle: (it: FsItem) => void;
     onOpenFile: (rel: string) => void;
     onContext: (e: React.MouseEvent, it: FsItem) => void;
+    /** v0.11.94：目录双击打开画廊 */
+    onOpenGallery: (rel: string) => void;
+    /** v0.11.94：已展开内部结构的 Bundle 集合 */
+    bundleOpen: Set<string>;
     /** 已收藏文件集合（树中显示 ★） */
     favSet: Set<string>;
     editing: Editing | null;
@@ -237,22 +266,48 @@ function TreeRows({
     <>
       {items.map((it) => {
         const editingThis = ctx.editing?.rel === it.rel;
+        // v0.11.94：条目（Bundle）整体呈现——内部子文件默认收起
+        const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
+        const isBundle = it.kind === "dir" && isBundleDir(it, parentRel);
+        const bInfo = isBundle ? bundleInfo(it) : null;
+        const showChildren = it.kind === "dir" && ctx.open[it.id] && it.children && (!isBundle || ctx.bundleOpen.has(it.rel));
         return (
           <div key={it.id}>
             <button
               className="sidebar-row flex w-full items-center gap-1.5 px-2 py-1 text-left text-[13px]"
               style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink)" }}
               onClick={() => ctx.toggle(it)}
+              onDoubleClick={() => {
+                if (it.kind === "dir") ctx.onOpenGallery(it.rel);
+              }}
               onContextMenu={(e) => ctx.onContext(e, it)}
-              title={it.rel}
+              title={isBundle ? `${it.rel}（条目：右键可导出/查看日志/显示包内容）` : it.rel}
             >
-              <span className="shrink-0 opacity-70" style={{ color: it.kind === "dir" ? "var(--accent)" : undefined }}>
-                {it.kind === "dir"
-                  ? depth === 0 && TOP_DIR_ICON_PATHS[it.name]
-                    ? <TopDirIcon name={it.name} />
-                    : <FolderIcon open={!!ctx.open[it.id]} />
-                  : <FileTypeIcon fileName={it.name} />}
-              </span>
+              {it.kind === "dir" ? (
+                // v0.12.3：图标槽——平时显示目录/条目图标；悬浮时换成 > 箭头（已展开则朝下），
+                // 点击箭头展开/收起，移走恢复图标（与用户定的项目行交互同构，每一级目录一致）
+                <span className={`rf-tree-icon-slot shrink-0${(it.children?.length ?? 0) === 0 ? " is-empty" : ""}`} style={{ color: "var(--accent)" }}>
+                  <span className="rf-tree-icon opacity-70">
+                    {isBundle && bInfo
+                      ? <BundleIcon kind={bInfo.kind} />
+                      : depth === 0 && TOP_DIR_ICON_PATHS[it.name]
+                        ? <TopDirIcon name={it.name} />
+                        : <FolderIcon open={!!ctx.open[it.id]} />}
+                  </span>
+                  <button
+                    type="button"
+                    className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
+                    aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
+                    aria-expanded={!!ctx.open[it.id]}
+                    title={ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
+                    onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
+                  >
+                    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                  </button>
+                </span>
+              ) : (
+                <span className="shrink-0 opacity-70"><FileTypeIcon fileName={it.name} /></span>
+              )}
               {editingThis && ctx.editing?.mode === "rename" ? (
                 <span className="min-w-0 flex-1" onClick={(e) => e.stopPropagation()}>
                   <InlineInput
@@ -268,8 +323,13 @@ function TreeRows({
                     className="truncate"
                     style={it.name.startsWith(".") ? { color: "var(--ink-secondary)", fontStyle: "italic" } : undefined}
                   >
-                    {it.name}
+                    {bInfo ? bInfo.displayName : it.name}
                   </span>
+                  {isBundle && (
+                    <span className="shrink-0 text-[10px]" style={{ color: "var(--ink-tertiary)" }} title="条目（内部文件已打包隐藏）">
+                      {(it.children ?? []).length}
+                    </span>
+                  )}
                   {it.kind === "file" && ctx.favSet.has(it.rel) && (
                     <span className="shrink-0 text-[10px]" style={{ color: "var(--accent)" }} title="已收藏">
                       ★
@@ -278,7 +338,7 @@ function TreeRows({
                 </>
               )}
             </button>
-            {it.kind === "dir" && ctx.open[it.id] && it.children && (
+            {showChildren && (
               <>
                 {ctx.editing && (ctx.editing.mode === "newFile" || ctx.editing.mode === "newDir") && ctx.editing.rel === it.rel && (
                   <div style={{ paddingLeft: `${38 + depth * 14}px`, paddingRight: 8 }}>
@@ -290,7 +350,7 @@ function TreeRows({
                     />
                   </div>
                 )}
-                <TreeRows items={it.children} depth={depth + 1} ctx={ctx} />
+                <TreeRows items={it.children!} depth={depth + 1} ctx={ctx} />
               </>
             )}
           </div>
@@ -322,11 +382,11 @@ export default function Sidebar(props: Props) {
     onOpenHistory,
     onError,
     pdfEngine,
-    zoteroDir,
     onInfo,
-    newPageSignal,
     toolsDockEl,
     recentFiles,
+    onOpenGallery,
+    onOpenAi,
   } = props;
   const [trees, setTrees] = useState<Record<string, FsItem[]>>({});
   const tree = activeRoot ? (trees[activeRoot] ?? []) : [];
@@ -334,6 +394,8 @@ export default function Sidebar(props: Props) {
   const favorites = activeRoot ? (favAll[activeRoot] ?? []) : [];
   // 项目树是单项目手风琴：目录与箭头共用唯一的展开根路径，切换项目时旧项目立即恢复右箭头。
   const [expandedProjectRoot, setExpandedProjectRoot] = useState<string | null>(null);
+  // v0.12.4：最爱项目行也可展开（悬停星号换 >，点击选中并逐级展开树，行为与项目分类相同）
+  const [favExpandedRoot, setFavExpandedRoot] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; project: ProjectMeta } | null>(null);
   const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -391,6 +453,10 @@ export default function Sidebar(props: Props) {
   };
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<{ x: number; y: number; item: FsItem } | null>(null);
+  // v0.11.94：展开内部结构的 Bundle 集合（条目默认整体呈现，子文件隐藏）
+  const [bundleOpen, setBundleOpen] = useState<Set<string>>(new Set());
+  // v0.11.94：Bundle 导出小弹层
+  const [exportMenu, setExportMenu] = useState<{ x: number; y: number; bundle: BundleInfo } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [editValue, setEditValue] = useState("");
   const [showHidden] = useState<boolean>(loadShowHidden);
@@ -424,17 +490,39 @@ export default function Sidebar(props: Props) {
 
   // 点击别处关闭右键菜单
   useEffect(() => {
-    if (!menu && !projectMenu) return;
-    const close = () => { setMenu(null); setProjectMenu(null); };
+    if (!menu && !projectMenu && !exportMenu) return;
+    const close = () => { setMenu(null); setProjectMenu(null); setExportMenu(null); };
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
-  }, [menu, projectMenu]);
+  }, [menu, projectMenu, exportMenu]);
 
   const fail = (e: unknown, prefix: string) =>
     onError(`${prefix}：${e instanceof Error ? e.message : String(e)}`);
 
+  // v0.12.3：目录行 > 箭头专用——纯展开/收起，不打开展开条目（那仍是行单击/双击的语义）
+  const chevronToggle = (it: FsItem) => {
+    if (it.kind !== "dir") return;
+    const willOpen = !open[it.id];
+    setOpen((o) => ({ ...o, [it.id]: willOpen }));
+    if (willOpen) {
+      // 条目（Bundle）的子孙显示还需 bundleOpen 许可（showChildren 双重条件），展开时一并置位
+      const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
+      if (isBundleDir(it, parentRel)) setBundleOpen((cur) => new Set(cur).add(it.rel));
+    }
+  };
+
   const toggle = (it: FsItem) => {
     if (it.kind === "dir") {
+      // v0.11.94：条目（Bundle）单击 = 打开主文稿（像 Mac 里的 App 一样点开）；
+      // 没有文稿时才退化为展开/收起；看内部结构用右键「显示包内容」
+      const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
+      if (isBundleDir(it, parentRel)) {
+        const b = bundleInfo(it);
+        if (b.md) {
+          onOpenFile(b.md);
+          return;
+        }
+      }
       setOpen((o) => ({ ...o, [it.id]: !o[it.id] }));
     } else {
       onOpenFile(it.rel);
@@ -465,16 +553,8 @@ export default function Sidebar(props: Props) {
   };
 
   // v0.11.66：顶部「新建页面」按钮（App 层信号）→ 在活动项目根目录发起新建文件
-  const lastPageSignal = useRef(0);
-  useEffect(() => {
-    if (newPageSignal > lastPageSignal.current) {
-      lastPageSignal.current = newPageSignal;
-      if (activeRoot) {
-        setExpandedProjectRoot(activeRoot);
-        beginEdit("newFile", "");
-      }
-    }
-  }, [newPageSignal, activeRoot]);
+  // v0.12.3：该按钮已撤除（用户定案，新建走停靠坞），信号线移除——停靠坞「新建文件」
+  // 按钮自管内联输入（onRevealSidebar + setExpandedProjectRoot + beginEdit）。
 
   const submitEdit = async () => {
     const ed = editing;
@@ -510,53 +590,52 @@ export default function Sidebar(props: Props) {
     }
   };
 
+  // v0.11.94：统一走共享流程（目录画廊的导入按钮同款）
+  const importHooks = { onMutate, onOpenFile, onError, onInfo };
+
   const convertPdf = async (item: FsItem) => {
     setMenu(null);
     if (!activeRoot) return;
-    // 后台任务：进度在右下角浮层展示，不再阻塞界面
-    convertStart(item.rel, "准备转换…");
-    try {
-      const r = await pdfConvert(activeRoot, item.rel, pdfEngine);
-      convertFinish(item.rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`);
-      onInfo(`转换完成：${r.mdPath}（正文 ${r.textChars} 字）`);
-      // 通知 App 层编排后续流程（LLM 质检）
-      emitPdfConverted({ root: activeRoot, rel: item.rel, mdPath: r.mdPath, jsonRel: r.jsonRel ?? null });
-      onMutate();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      convertFinish(item.rel, false, msg);
-      onError(`PDF 转换失败：${msg}`);
-    }
+    await convertPdfItem(activeRoot, item.rel, pdfEngine, importHooks);
   };
 
   const ocrImage = async (item: FsItem) => {
     setMenu(null);
     if (!activeRoot) return;
-    convertStart(item.rel, "手写识别中…");
+    await ocrImageItem(activeRoot, item.rel, importHooks);
+  };
+
+  // v0.11.94：在目录里导入文件（多选 → 拷贝进目录 → PDF 转全文 / 图像手写识别）
+  const importInto = (relDir: string) => {
+    setMenu(null);
+    if (!activeRoot) return;
+    void importFilesIntoDir(activeRoot, relDir, pdfEngine, importHooks);
+  };
+
+  // v0.11.94：Bundle 导出（选格式 → 选目标文件夹）
+  const doBundleExport = async (bundle: BundleInfo, format: "md" | "pdf" | "images" | "bib" | "all") => {
+    setExportMenu(null);
+    if (!activeRoot) return;
+    const dest = await pickFolder();
+    if (!dest) return;
     try {
-      const r = await imageOcrSmart(activeRoot, item.rel);
-      // v0.11.19：用户裁定不再自动裁切/锐化——原图即 AI 校对对照源，保持原样
-      convertFinish(item.rel, true, r.mdPath);
-      // 通知 App 层编排后续流程（PaddleOCR → AI 校对；其余引擎仅作记录）
-      emitOcrDone({
-        root: activeRoot,
-        // v0.10.60：合成笔记可能已按标题改名——校对要找新路径的原稿
-        imageRel: r.imageRel ?? item.rel,
-        noteRel: r.mdPath,
-        engine: r.paddleJsonRel ? "paddleocr" : "mineru",
-        ocrMd: r.ocrMd,
-        jsonRel: r.paddleJsonRel,
-        // v0.11.29：单图的扫描版页图（用户原图是库文件，不删；校对以扫描版为准）
-        scanPages: r.scanPages ?? [],
-      });
-      onInfo(`识别完成：${r.mdPath}（约 ${r.pages} 页，正文 ${r.textChars} 字）`);
-      onMutate();
-      onOpenFile(r.mdPath);
+      const msg = await bundleExport(activeRoot, bundle.rel, format, dest);
+      onInfo(msg);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      convertFinish(item.rel, false, msg);
-      onError(`手写识别失败：${msg}`);
+      onError(`导出失败：${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+
+  const toggleBundleOpen = (rel: string) => {
+    setMenu(null);
+    setBundleOpen((cur) => {
+      const next = new Set(cur);
+      if (next.has(rel)) next.delete(rel);
+      else next.add(rel);
+      return next;
+    });
+    // 展开包内容时同步把树展开
+    setOpen((o) => ({ ...o, [rel]: true }));
   };
 
   // 收藏清理：磁盘上已删除的文件自动移出收藏（树刷新时校验）
@@ -601,189 +680,51 @@ export default function Sidebar(props: Props) {
     }
   };
 
-  // —— 低频操作（v0.11.39 起与目录行四键平铺并列） ——
-  const pullRefs = () => {
-    if (!activeRoot) return;
-    onInfo("正在扫描 @…@ 引用并比对 Zotero…");
-    refsPull(activeRoot, zoteroDir)
-      .then((r) => {
-        const parts = [`扫描 ${r.scanned} 个文档`];
-        if (r.pulled.length) parts.push(`新拉取 ${r.pulled.length} 篇（${r.pulled.join("、")}）`);
-        if (r.skipped.length) parts.push(`已在库 ${r.skipped.length} 篇`);
-        onInfo(`@拉取完成：${parts.join("，")}`);
-        if (r.pulled.length) onMutate();
-        if (r.missing.length) onError(`未命中 Zotero 的引用：${r.missing.join("、")}`);
-      })
-      .catch((e) => onError(`@拉取失败：${e instanceof Error ? e.message : String(e)}`));
-  };
-
-  // v0.11.58：一键补全缺失引用——扫描所有笔记/文档的 @引用名，批量从 Zotero 拉取
-  const pullNoteRefs = () => {
-    if (!activeRoot) return;
-    const web = loadZotWebConfig();
-    onInfo("正在扫描 @ 引用并比对 Zotero（本地库 + Web API），批量拉取缺失文献…");
-    noteRefsPull(activeRoot, zoteroDir, web)
-      .then((r) => {
-        const parts = [`扫描 ${r.scanned} 个文档`, `发现 ${r.found} 个引用`];
-        if (r.pulled.length) parts.push(`新拉取 ${r.pulled.length} 篇（${r.pulled.join("、")}）`);
-        if (r.skipped.length) parts.push(`已在项目 ${r.skipped.length} 个`);
-        onInfo(`补全缺失引用完成：${parts.join("，")}`);
-        if (r.pulled.length) {
-          invalidateMentionCache();
-          onMutate();
-        }
-        if (r.missing.length) onError(`Zotero 未命中的引用：${r.missing.join("、")}`);
-      })
-      .catch((e) => onError(`补全缺失引用失败：${e instanceof Error ? e.message : String(e)}`));
-  };
-
-  const runConvertAudit = () => {
-    if (!activeRoot) return;
-    convertAudit(activeRoot)
-      .then(async (issues) => {
-        if (issues.length === 0) {
-          onInfo("转换核查通过：页锚点与图片链接均无问题");
-          return;
-        }
-        const lines = [
-          "# 转换质量核查报告",
-          "",
-          `生成时间：${new Date().toLocaleString()}`,
-          `问题总数：${issues.length}`,
-          "",
-          ...issues.map((i) => `- **${i.rel}**〔${i.kind}〕${i.detail}`),
-          "",
-          "<!-- 核查为结构性检查（页锚点连续性 / 图片存在性）；语义层面的公式保真度核查待配置 LLM key 后接入 -->",
-        ];
-        await projWrite(activeRoot, "audit-report.md", lines.join("\n"));
-        onInfo(`核查发现 ${issues.length} 个问题，已写入 audit-report.md`);
-        onOpenFile("audit-report.md");
-      })
-      .catch((e) => onError(`转换核查失败：${e instanceof Error ? e.message : String(e)}`));
-  };
-
-  const consolidateBib = () => {
-    if (!activeRoot) return;
-    bibtexConsolidate(activeRoot)
-      .then((r) => onInfo(`已生成 ${r.relPath}：${r.entries} 条（来自 ${r.files} 个条目文件）`))
-      .catch((e) => onError(`汇总 BibTeX 失败：${e instanceof Error ? e.message : String(e)}`));
-  };
-
-  const rebuildIndex = () => {
-    if (!activeRoot) return;
-    indexRebuild(activeRoot)
-      .then((st) => onInfo(`索引已重建：${st.docs} 个文档`))
-      .catch((e) => onError(`重建索引失败：${e instanceof Error ? e.message : String(e)}`));
-  };
-
-  // v0.10.60：库文件命名规范化（original.pdf/note.pdf → 引用名/标题）；先打 git 快照再迁移。
-  // v0.11.52（用户裁定）：笔记目录命名「YYMMDD-标题」（LLM 概括环节已撤销——实测返回指令回声式废话）。
-  const normalizeNames = async () => {
-    if (!activeRoot) return;
-    if (!window.confirm("将按「引用名-短标题（literature）/ YYMMDD-标题（手写笔记）」统一重命名 literature 与手写笔记目录及下属文件（先自动打 git 快照，可随时回滚）。继续？")) return;
-    try {
-      await gitSnapshot(activeRoot, "文件命名规范化");
-      const summary = await normalizeLibraryNames(activeRoot);
-      onInfo(summary);
-      onMutate();
-    } catch (e) {
-      onError(`命名规范化失败：${e instanceof Error ? e.message : String(e)}`);
-    }
-  };
-
-  // v0.11.35：低频操作 lucide 图标；v0.11.39：撤掉「⋯」下拉，五项平铺与前四键并列（图标化后不再占文字宽度）
-  const moreIcon = (paths: ReactNode) => (
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      {paths}
-    </svg>
-  );
-  const moreItems = [
-    {
-      label: "@拉取",
-      hint: "扫描成对 @标识@，未入库自动从 Zotero 拉取",
-      fn: pullRefs,
-      icon: moreIcon(
-        <>
-          <circle cx="12" cy="12" r="4" />
-          <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
-        </>,
-      ),
-    },
-    {
-      label: "补全引用",
-      hint: "扫描所有笔记/文档里的 @引用名（不成对），不在项目但在 Zotero（本地库 + Web API）的批量一键拉取",
-      fn: pullNoteRefs,
-      icon: moreIcon(
-        <>
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <path d="m7 10 5 5 5-5" />
-          <path d="M12 15V3" />
-        </>,
-      ),
-    },
-    {
-      label: "规范化命名",
-      hint: "original.pdf/note.pdf → 按引用名/笔记标题命名（存量迁移，先打快照）",
-      fn: () => void normalizeNames(),
-      icon: moreIcon(
-        <>
-          <path d="M12 20h9" />
-          <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.855z" />
-        </>,
-      ),
-    },
-    {
-      label: "核查",
-      hint: "页锚点连续性 + 图片链接存在性，报告写 audit-report.md",
-      fn: runConvertAudit,
-      icon: moreIcon(
-        <>
-          <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
-          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-          <path d="m9 14 2 2 4-4" />
-        </>,
-      ),
-    },
-    {
-      label: "汇总Bib",
-      hint: "literature/*/entry.bib 汇总去重为 references.bib",
-      fn: consolidateBib,
-      icon: moreIcon(
-        <>
-          <path d="m16 6 4 14" />
-          <path d="M12 6v14" />
-          <path d="M8 8v12" />
-          <path d="M4 4v16" />
-        </>,
-      ),
-    },
-    {
-      label: "重建索引",
-      hint: "重建全文索引（.researchfusion/index.db）",
-      fn: rebuildIndex,
-      icon: moreIcon(
-        <>
-          <ellipse cx="12" cy="5" rx="9" ry="3" />
-          <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-          <path d="M3 12A9 3 0 0 0 21 12" />
-        </>,
-      ),
-    },
-  ];
-
-  if (collapsed) return null;
+  // v0.12.3：六个低频操作按钮（@拉取/补全引用/规范化命名/核查/汇总Bib/重建索引）自停靠坞撤除——
+  // 图标化后看不出作用（用户报「没有实现的按钮」）。Rust 命令与前端函数管线保留在
+  // bridge/main.rs，需要时一键恢复；此处不再渲染。
 
   const menuItems = menu
     ? menu.item.kind === "dir"
-      ? [
-          { label: "新建文件", fn: () => beginEdit("newFile", menu.item.rel) },
-          { label: "新建文件夹", fn: () => beginEdit("newDir", menu.item.rel) },
-          { label: "重命名", fn: () => beginEdit("rename", menu.item.rel, menu.item.name) },
-          { label: "复制副本", fn: () => duplicateItem(menu.item) },
-          { label: "复制路径", fn: () => copyItemPath(menu.item) },
-          { label: "在访达中显示", fn: () => revealItem(menu.item) },
-          { label: "删除", fn: () => void removeItem(menu.item) },
-        ]
+      ? (() => {
+          const parentRel = menu.item.rel.includes("/") ? menu.item.rel.slice(0, menu.item.rel.lastIndexOf("/")) : "";
+          if (isBundleDir(menu.item, parentRel)) {
+            // v0.11.94：条目（Bundle）右键——整体操作，不列内部文件
+            const b = bundleInfo(menu.item);
+            return [
+              { label: "打开文稿", fn: () => { setMenu(null); if (b.md) onOpenFile(b.md); else onInfo("这个条目里没有文稿（.md）"); } },
+              { label: "打开扫描稿", fn: () => { setMenu(null); if (b.scan) onOpenFile(b.scan); else onInfo("这个条目里没有扫描版 PDF"); } },
+              { label: "导出…", fn: (e?: React.MouseEvent) => {
+                  const ev = e as React.MouseEvent | undefined;
+                  setMenu(null);
+                  setExportMenu({ x: ev?.clientX ?? menu.x, y: ev?.clientY ?? menu.y, bundle: b });
+                } },
+              ...(b.logs.length
+                ? b.logs.map((logRel) => ({
+                    label: `查看日志：${logRel.split("/").pop()}`,
+                    fn: () => { setMenu(null); onOpenFile(logRel); },
+                  }))
+                : []),
+              { label: bundleOpen.has(menu.item.rel) ? "隐藏包内容" : "显示包内容", fn: () => toggleBundleOpen(menu.item.rel) },
+              { label: "重命名", fn: () => beginEdit("rename", menu.item.rel, menu.item.name) },
+              { label: "复制路径", fn: () => copyItemPath(menu.item) },
+              { label: "在访达中显示", fn: () => revealItem(menu.item) },
+              { label: "删除", fn: () => void removeItem(menu.item) },
+            ];
+          }
+          return [
+            { label: "新建文件", fn: () => beginEdit("newFile", menu.item.rel) },
+            { label: "新建文件夹", fn: () => beginEdit("newDir", menu.item.rel) },
+            // v0.11.94：在子目录里导入文件（自动渲染成 MD）
+            { label: "导入文件到此处…", fn: () => importInto(menu.item.rel) },
+            { label: "打开画廊", fn: () => { setMenu(null); onOpenGallery(menu.item.rel); } },
+            { label: "重命名", fn: () => beginEdit("rename", menu.item.rel, menu.item.name) },
+            { label: "复制副本", fn: () => duplicateItem(menu.item) },
+            { label: "复制路径", fn: () => copyItemPath(menu.item) },
+            { label: "在访达中显示", fn: () => revealItem(menu.item) },
+            { label: "删除", fn: () => void removeItem(menu.item) },
+          ];
+        })()
       : [
           { label: "打开", fn: () => { setMenu(null); onOpenFile(menu.item.rel); } },
           { label: "复制副本", fn: () => duplicateItem(menu.item) },
@@ -838,7 +779,7 @@ export default function Sidebar(props: Props) {
         </div>
       )}
       <TreeRows items={tree} depth={0} ctx={{
-        open, toggle, onOpenFile, onContext, favSet: new Set(favorites), editing, editValue,
+        open, toggle, chevronToggle, onOpenFile, onContext, onOpenGallery, bundleOpen, favSet: new Set(favorites), editing, editValue,
         setEditValue, submitEdit: () => void submitEdit(), cancelEdit,
       }} />
     </div>
@@ -848,9 +789,178 @@ export default function Sidebar(props: Props) {
   // v0.11.89：停靠坞常驻——只要有活动项目就显示，不再要求项目行处于展开状态
   //（此前折叠/未展开项目行时整条工具栏消失，用户找不到入口）。
   const dockVisible = !!activeRoot;
+
+  // v0.12.2：停靠坞磁吸四边——可在右工作区任意拖动（钳制在边界内），松手靠近某边
+  // 即磁吸并居中停靠；停靠上/下边=横向工具栏，左/右边=纵向工具栏；停靠边与悬浮
+  // 位置（比例坐标）均持久化，窗口/侧栏尺寸变化自动重新居中。
+  type DockEdge = "top" | "bottom" | "left" | "right";
+  interface DockState { mode: "edge" | "float"; edge: DockEdge; fx: number; fy: number; vertical: boolean }
+  const DOCK_KEY = "researchfusion.toolsDock.v2";
+  const DOCK_INSET = 12; // 停靠时距工作区边缘的缝隙（px）
+  const DOCK_SNAP = 56;  // 磁吸阈值（px）
+  const DOCK_HALF = 20;  // 药丸半高/半宽近似值，中心点停在缝隙内侧
+
+  const loadDock = (): DockState => {
+    try {
+      const raw = localStorage.getItem(DOCK_KEY);
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<DockState>;
+        const edge: DockEdge = p.edge === "top" || p.edge === "left" || p.edge === "right" ? p.edge : "bottom";
+        const vertical = typeof p.vertical === "boolean" ? p.vertical : edge === "left" || edge === "right";
+        if (p.mode === "float" && typeof p.fx === "number" && typeof p.fy === "number") {
+          return { mode: "float", edge, fx: Math.min(Math.max(p.fx, 0), 1), fy: Math.min(Math.max(p.fy, 0), 1), vertical };
+        }
+        if (p.mode === "edge") return { mode: "edge", edge, fx: 0.5, fy: 0.9, vertical };
+      }
+    } catch { /* 坏数据忽略 */ }
+    return { mode: "edge", edge: "bottom", fx: 0.5, fy: 0.9, vertical: false };
+  };
+
+  const [dock, setDock] = useState<DockState>(loadDock);
+  const dockRef = useRef(dock);
+  const [dockDragging, setDockDragging] = useState(false);
+  const [dockBox, setDockBox] = useState({ w: 0, h: 0 });
+  const dockBoxRef = useRef(dockBox);
+  dockBoxRef.current = dockBox;
+  const dockDragRef = useRef<{ startX: number; startY: number; baseCx: number; baseCy: number; moved: boolean; pointerId: number; captured: boolean } | null>(null);
+
+  // 工作区尺寸跟随（侧栏拖拽 / 窗口缩放 / AI 面板开合都触发重测）
+  useEffect(() => {
+    if (!toolsDockEl) return;
+    const measure = () => setDockBox({ w: toolsDockEl.clientWidth, h: toolsDockEl.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(toolsDockEl);
+    return () => ro.disconnect();
+  }, [toolsDockEl]);
+
+  const persistDock = (next: DockState) => {
+    dockRef.current = next;
+    setDock(next);
+    try { localStorage.setItem(DOCK_KEY, JSON.stringify(next)); } catch { /* 私密模式 */ }
+  };
+
+  // 停靠边 → 工作区内居中坐标
+  const dockCenter = (edge: DockEdge, w: number, h: number): { cx: number; cy: number } => {
+    switch (edge) {
+      case "top": return { cx: w / 2, cy: DOCK_INSET + DOCK_HALF };
+      case "bottom": return { cx: w / 2, cy: h - DOCK_INSET - DOCK_HALF };
+      case "left": return { cx: DOCK_INSET + DOCK_HALF, cy: h / 2 };
+      case "right": return { cx: w - DOCK_INSET - DOCK_HALF, cy: h / 2 };
+    }
+  };
+
+  const dockPos = useMemo(() => {
+    const { w, h } = dockBox;
+    if (!w || !h) return null;
+    if (dock.mode === "edge") return { ...dockCenter(dock.edge, w, h), vertical: dock.edge === "left" || dock.edge === "right" };
+    return { cx: dock.fx * w, cy: dock.fy * h, vertical: dock.vertical };
+  }, [dock, dockBox]);
+
+  const onDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // v0.12.4 修复：WKWebView（macOS 端即 Tauri 内嵌）里在 pointerdown 阶段就
+    // setPointerCapture，会把后续 click 的重定向到捕获元素（药丸容器），按钮的
+    // onClick 永远收不到——用户报「悬浮工具栏按钮点哪个都不起作用」。改为越过 5px
+    // 拖动阈值、确认是拖拽时才捕获指针；纯点击不捕获，按钮 click 正常派发。
+    const { w, h } = dockBoxRef.current;
+    if (!w || !h) return;
+    const st = dockRef.current;
+    const base = st.mode === "edge" ? dockCenter(st.edge, w, h) : { cx: st.fx * w, cy: st.fy * h };
+    dockDragRef.current = { startX: e.clientX, startY: e.clientY, baseCx: base.cx, baseCy: base.cy, moved: false, pointerId: e.pointerId, captured: false };
+  };
+  const onDockPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dockDragRef.current;
+    if (!d) return;
+    const { w, h } = dockBoxRef.current;
+    if (!w || !h) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    if (!d.captured) {
+      d.captured = true;
+      e.currentTarget.setPointerCapture(d.pointerId);
+    }
+    d.moved = true;
+    setDockDragging(true);
+    const cx = Math.min(Math.max(d.baseCx + dx, DOCK_HALF), w - DOCK_HALF);
+    const cy = Math.min(Math.max(d.baseCy + dy, DOCK_HALF), h - DOCK_HALF);
+    const next: DockState = { ...dockRef.current, mode: "float", fx: cx / w, fy: cy / h };
+    dockRef.current = next;
+    setDock(next);
+  };
+  const onDockPointerUp = () => {
+    const d = dockDragRef.current;
+    dockDragRef.current = null;
+    if (!d) return;
+    setDockDragging(false);
+    if (!d.moved) return; // 纯点击，不拦截内部按钮的 click
+    const { w, h } = dockBoxRef.current;
+    if (!w || !h) return;
+    const st = dockRef.current;
+    const cx = st.fx * w;
+    const cy = st.fy * h;
+    let snapEdge: DockEdge = "top";
+    let snapDist = cy;
+    if (h - cy < snapDist) { snapEdge = "bottom"; snapDist = h - cy; }
+    if (cx < snapDist) { snapEdge = "left"; snapDist = cx; }
+    if (w - cx < snapDist) { snapEdge = "right"; snapDist = w - cx; }
+    if (snapDist <= DOCK_SNAP) {
+      persistDock({ ...st, mode: "edge", edge: snapEdge, vertical: snapEdge === "left" || snapEdge === "right" });
+    } else {
+      persistDock(st);
+    }
+  };
+
+  // v0.12.3 修复：早退 return null 原先在 dock 各 hooks 之前——收起侧边栏时 hooks 数量突变，
+  // React 抛「Rendered fewer hooks than during the previous render」，整棵组件树崩溃、界面全空
+  // （用户报「所有控件消失，只能重启」）。早退移到全部 hooks 与停靠坞 portal 之后、aside
+  // 渲染之前：侧栏收起时停靠坞仍常驻（v0.11.89 语义），仅不渲染侧栏本体。
+
   const toolsDock = toolsDockEl && dockVisible
     ? createPortal(
-        <div className="notion-project-tools is-dock" role="toolbar" aria-label="项目工具">
+        <div
+          className={`notion-project-tools is-dock${dockPos?.vertical ? " dock-v" : ""}`}
+          role="toolbar"
+          aria-label="项目工具（可拖动，靠近边缘自动磁吸停靠）"
+          style={dockPos ? {
+            left: dockPos.cx,
+            top: dockPos.cy,
+            transform: "translate(-50%, -50%)",
+            transition: dockDragging ? "none" : "left 180ms ease, top 180ms ease",
+          } : { left: "50%", bottom: 24, transform: "translateX(-50%)" }}
+          onPointerDown={onDockPointerDown}
+          onPointerMove={onDockPointerMove}
+          onPointerUp={onDockPointerUp}
+          onPointerCancel={() => { dockDragRef.current = null; setDockDragging(false); }}
+        >
+          {/* v0.11.94：AI 按钮独立入口——展开 AI 助理面板并聚焦 */}
+          <button className="notion-tool-button" title="问 AI（⌘J）：展开 AI 助理，可项目问答/解释选中/润色/速记" onClick={onOpenAi}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></svg>
+          </button>
+          {/* v0.11.94：项目根目录画廊（列表/卡片两种显示） */}
+          <button className="notion-tool-button" title="打开项目画廊（根目录的列表/卡片视图）" onClick={() => onOpenGallery("")}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
+          </button>
+          {/* v0.12.5：Annotation Fusion——把 Zotero 标注（annotations.md）的高亮按颜色染进转换稿。
+              lucide-blend 图标（两圆交叠＝融合）；产物是主文稿旁的 .rfhl.json sidecar，不污染 md 源 */}
+          <button className="notion-tool-button" title="Fusion：把 Zotero 标注（annotations.md）的高亮按颜色融合进转换稿" onClick={() => {
+            if (!activeRoot) return;
+            void (async () => {
+              try {
+                onInfo("Fusion 进行中：扫描 annotations.md 并匹配高亮…");
+                const r = await runProjectFusion(activeRoot);
+                if (r.bundles === 0) {
+                  onInfo("Fusion：没有找到 annotations.md（可先在 Zotero 面板导入/重拉标注）");
+                } else {
+                  onInfo(`Fusion 完成：${r.bundles} 篇文献 ${r.quotes} 条标注，匹配 ${r.matched}、未匹配 ${r.unmatched}（重新打开文稿查看染色）`);
+                }
+              } catch (error) {
+                onError(`Fusion 失败：${error instanceof Error ? error.message : String(error)}`);
+              }
+            })();
+          }}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="9" cy="9" r="7" /><circle cx="15" cy="15" r="7" /></svg>
+          </button>
           <button className="notion-tool-button" title="git 快照历史" onClick={onOpenHistory}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></svg>
           </button>
@@ -889,6 +999,10 @@ export default function Sidebar(props: Props) {
           }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
           </button>
+          {/* v0.11.94：把外部文件导入项目根目录（自动渲染成 MD） */}
+          <button className="notion-tool-button" title="导入文件到项目根目录（PDF→全文转换，图像→手写识别）" onClick={() => importInto("")}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
+          </button>
           <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => {
             // v0.11.89：停靠坞常驻后，项目行可能折叠、侧栏也可能已收起——
             // 内联输入框在树里，先展开侧栏与活动项目再落输入框，否则看不到正在输入的文件名
@@ -898,13 +1012,14 @@ export default function Sidebar(props: Props) {
           }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" /><path d="M9 15h6M12 12v6" /></svg>
           </button>
-          {moreItems.map((item) => (
-            <button key={item.label} className="notion-tool-button" title={`${item.label}：${item.hint}`} onClick={item.fn}>{item.icon}</button>
-          ))}
         </div>,
         toolsDockEl,
       )
     : null;
+
+  // 收起时仍返回停靠坞 portal（createPortal 只是元素，不进返回树就不挂载）——
+  // 侧栏可以收，工具入口不能丢
+  if (collapsed) return <>{toolsDock}</>;
 
   return (
     <aside className="notion-sidebar" aria-label="项目导航">
@@ -946,16 +1061,47 @@ export default function Sidebar(props: Props) {
           );
         })()}
 
-        {/* v0.11.79：项目「最爱」与「最近」同级，位于最近之后、项目之前 */}
+        {/* v0.11.79：项目「最爱」与「最近」同级，位于最近之后、项目之前。
+            v0.12.4：最爱行升级为可展开树——悬停星号换成 >（与项目行同槽代替语义），
+            点击 > 选中该项目并在最爱分类下逐级展开其目录树，行为与项目分类一致 */}
         {favoriteProjects.length > 0 && (
           <div className="notion-sidebar-section">
             <p className="notion-sidebar-label">最爱</p>
-            {favoriteProjects.map((item) => (
-              <button key={item.root} className="notion-nav-row" onClick={() => onSelect(item.root)} title={item.root}>
-                <span className="notion-nav-star">★</span>
-                <span className="truncate">{item.name}</span>
-              </button>
-            ))}
+            {favoriteProjects.map((item) => {
+              const selected = item.root === activeRoot;
+              const expanded = selected && favExpandedRoot === item.root;
+              return (
+                <div key={item.root}>
+                  <div className={`notion-project-row group ${selected ? "is-active" : ""}`}>
+                    <span className="notion-project-icon-slot">
+                      <button
+                        className={`notion-project-chevron ${expanded ? "is-expanded" : ""}`}
+                        aria-label={expanded ? `折叠 ${item.name}` : `展开 ${item.name}`}
+                        aria-expanded={expanded}
+                        onClick={() => {
+                          onSelect(item.root);
+                          setFavExpandedRoot((current) => (current === item.root ? null : item.root));
+                        }}
+                      >
+                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                      </button>
+                      <span className="notion-project-glyph notion-nav-star" style={{ width: 18, height: 18 }}>★</span>
+                    </span>
+                    <button className="notion-project-select" onClick={() => onSelect(item.root)} title={item.root}>
+                      <span className="truncate">{item.name}</span>
+                    </button>
+                  </div>
+                  {expanded && (
+                    <div className="notion-project-tree">
+                      <TreeRows items={tree} depth={0} ctx={{
+                        open, toggle, chevronToggle, onOpenFile, onContext, onOpenGallery, bundleOpen, favSet: new Set(favorites), editing, editValue,
+                        setEditValue, submitEdit: () => void submitEdit(), cancelEdit,
+                      }} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -1030,12 +1176,36 @@ export default function Sidebar(props: Props) {
           })}
         </div>
         {!isTauri && <p className="px-3 py-3 text-[11px] text-[var(--ink-tertiary)]">浏览器演示模式 · 文件操作在桌面应用中生效</p>}
+
+        {/* v0.11.95：「AI 助理」入口改为右下角圆形悬浮按钮（App.tsx 的 AiFab），此处不再占侧栏行 */}
       </div>
 
       {menu && (
         <div className="notion-menu fixed z-[70] min-w-[184px] py-1" style={{ left: menu.x, top: menu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
           {menuItems.map((item) => (
             <button key={item.label} className="notion-menu-item" onClick={item.fn} role="menuitem">{item.label}</button>
+          ))}
+        </div>
+      )}
+      {/* v0.11.94：Bundle 导出格式小弹层 */}
+      {exportMenu && (
+        <div
+          className="notion-menu fixed z-[70] min-w-[160px] py-1"
+          style={{ left: Math.min(exportMenu.x, window.innerWidth - 180), top: Math.min(exportMenu.y, window.innerHeight - 220) }}
+          role="menu"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <p className="px-3 py-1 text-[10px]" style={{ color: "var(--ink-tertiary)" }}>导出「{exportMenu.bundle.displayName}」</p>
+          {([
+            ["md", "Markdown 文稿"],
+            ["pdf", "扫描版 PDF"],
+            ["images", "页图（PNG/JPG）"],
+            ["bib", "BibTeX 条目"],
+            ["all", "全部内容"],
+          ] as const).map(([format, label]) => (
+            <button key={format} className="notion-menu-item" role="menuitem" onClick={() => void doBundleExport(exportMenu.bundle, format)}>
+              {label}
+            </button>
           ))}
         </div>
       )}

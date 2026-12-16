@@ -56,6 +56,8 @@ struct FileNode: Identifiable, Hashable {
     let name: String
     let isDirectory: Bool
     var children: [FileNode]?
+    /// v0.7.6：内容修改时间（scan 时填充；导入日期回退展示用）
+    var modificationDate: Date? = nil
 
     var id: String { relativePath }
 
@@ -86,6 +88,141 @@ struct FileNode: Identifiable, Hashable {
         default: return "doc"
         }
     }
+
+    // MARK: - Bundle（条目，v0.7.4）：目录作为整体呈现，内部子文件默认隐藏
+
+    /// literature/notes 下的目录、或任何含 .md 的目录 = 条目（Bundle）。
+    /// 顶层六目录（literature、notes 本身）不是条目——它们的子目录才是。
+    var isBundle: Bool {
+        guard isDirectory, relativePath.contains("/") else { return false }
+        let top = String(relativePath.prefix(while: { $0 != "/" }))
+        if top == "literature" || top == "notes" { return true }
+        return children?.contains { !$0.isDirectory && $0.name.lowercased().hasSuffix(".md") } ?? false
+    }
+
+    var bundleKind: String {
+        let top = relativePath.contains("/") ? String(relativePath.prefix(while: { $0 != "/" })) : name
+        switch top {
+        case "literature": return "literature"
+        case "notes": return "note"
+        default: return "generic"
+        }
+    }
+
+    /// 卡片显示名：notes 隐去 YYMMDD- 日期前缀
+    var bundleDisplayName: String {
+        guard bundleKind == "note" else { return name }
+        return name.replacingOccurrences(of: #"^\d{6}-"#, with: "", options: .regularExpression)
+    }
+
+    /// 主文稿：与目录同名 md → paper.md → 第一个非隐藏 md
+    var mainMarkdown: FileNode? {
+        let mds = (children ?? []).filter { !$0.isDirectory && $0.name.lowercased().hasSuffix(".md") && !$0.name.hasPrefix(".") && !$0.name.lowercased().hasSuffix(".raw.md") }
+        return mds.first(where: { $0.name.lowercased() == "\(name.lowercased()).md" })
+            ?? mds.first(where: { $0.name == "paper.md" })
+            ?? mds.first
+    }
+
+    /// 扫描稿：original/scan/note.pdf → 第一个 pdf
+    var scanPDF: FileNode? {
+        let pdfs = (children ?? []).filter { !$0.isDirectory && $0.name.lowercased().hasSuffix(".pdf") }
+        return pdfs.first(where: { ["original.pdf", "scan.pdf", "note.pdf"].contains($0.name.lowercased()) })
+            ?? pdfs.first
+    }
+
+    /// 页图（卡片封面/扫描预览）
+    var pageImages: [FileNode] {
+        (children ?? []).filter {
+            !$0.isDirectory && ["png", "jpg", "jpeg"].contains($0.name.pathExtension.lowercased())
+                && !$0.name.hasPrefix(".")
+                && !$0.name.lowercased().contains(".enhanced.png")
+                && !$0.name.lowercased().contains(".ink.png")
+                && !$0.name.lowercased().contains(".clean.png")
+        }
+    }
+
+    /// 日志文件（.log，条目中收拢，经「查看日志」打开）
+    var bundleLogs: [FileNode] {
+        (children ?? []).filter { !$0.isDirectory && $0.name.lowercased().hasSuffix(".log") }
+    }
+
+    /// 卡片封面图（第一张页图）
+    var coverImageNode: FileNode? { pageImages.first }
+
+    /// 递归取最早修改时间（条目内无记录时回退展示用）
+    var earliestModificationDate: Date? {
+        var dates = [modificationDate]
+        for child in children ?? [] { dates.append(child.earliestModificationDate) }
+        return dates.compactMap { $0 }.min()
+    }
+
+    /// 类型气泡文案（v0.7.6 抽出共用）
+    var bundleKindLabel: String {
+        switch bundleKind {
+        case "literature": return "文献"
+        case "note": return "手写笔记"
+        default: return "条目"
+        }
+    }
+
+    // MARK: Facets / Auxiliary（v0.7.6，对齐桌面 Design.md §3.2 规范）
+
+    /// Facets = 用户可直接阅读/观看的形态，顺序即翻卡顺序。
+    /// 文献 = PDF→文稿；笔记 = 扫描稿→页图→文稿；其他 = 文稿→其余 PDF。
+    var bundleFacets: [RFBundleFacet] {
+        guard isBundle else { return [] }
+        var out: [RFBundleFacet] = []
+        func add(_ node: FileNode, _ label: String, _ kind: String) {
+            out.append(RFBundleFacet(id: node.relativePath, label: label, kind: kind))
+        }
+        switch bundleKind {
+        case "literature":
+            if let pdf = scanPDF { add(pdf, "PDF", "pdf") }
+            if let md = mainMarkdown { add(md, "文稿", "markdown") }
+        case "note":
+            if let pdf = scanPDF { add(pdf, "扫描稿", "pdf") }
+            if let img = coverImageNode { add(img, "页图", "image") }
+            if let md = mainMarkdown { add(md, "文稿", "markdown") }
+        default:
+            if let md = mainMarkdown { add(md, "文稿", "markdown") }
+            if let pdf = scanPDF { add(pdf, "PDF", "pdf") }
+        }
+        return out
+    }
+
+    /// Auxiliary = 支撑/溯源文件（bib、日志、结构化 JSON、页图等），不进翻卡。
+    var bundleAux: [FileNode] {
+        guard isBundle else { return [] }
+        let facetRels = Set(bundleFacets.map { $0.id })
+        return (children ?? []).filter { !$0.isDirectory && !facetRels.contains($0.relativePath) }
+    }
+}
+
+/// 一个可展示的 facet（v0.7.6）。
+struct RFBundleFacet: Identifiable, Hashable {
+    let id: String    // 条目内相对路径
+    let label: String // 展示名
+    let kind: String  // "pdf" | "markdown" | "image"
+}
+
+/// 条目级元数据 `.rfbundle.json`（只存不可推导信息；目录存 `<dir>/.rfbundle.json`，
+/// 单文件存 `<dir>/.<文件名>.rfbundle.json`，与桌面 v0.12.1 同构）。
+struct RFBundleMetaFile: Codable {
+    var version: Int = 1
+    var kind: String
+    var importedAt: String?
+    var dateSource: String?
+    var title: String?
+    var authors: [String]?
+}
+
+/// 目录级视图状态 `.rfview.json`（与桌面 v0.12.1 同构；sortKey/sortDir/order 供下阶段使用）。
+struct RFDirectoryViewState: Codable {
+    var version: Int = 1
+    var view: String?    // "list" | "cards"
+    var sortKey: String?
+    var sortDir: String?
+    var order: [String]?
 }
 
 /// 最近打开的项目页面记录，存 UserDefaults；relativePath 为项目内相对路径。

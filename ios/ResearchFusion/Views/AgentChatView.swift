@@ -1,5 +1,19 @@
 import SwiftUI
 
+/** v0.7.4：快捷指令——一键填入输入框（AI 独立入口的固定招式） */
+private let QUICK_PROMPTS: [String] = [
+    "请基于本项目库中的资料回答：",
+    "请阅读项目背景，帮我头脑风暴研究思路与可能的切入点。",
+    "请梳理项目里各篇文献的主题脉络，写一段文献综述草稿。",
+    "请检查项目库中最近的笔记，列出未解决的疑问和待办。",
+]
+
+/// 胶囊上显示的前 8 个字
+private func promptPrefix(_ prompt: String) -> String {
+    let trimmed = prompt.trimmingCharacters(in: .whitespaces)
+    return String(trimmed.prefix(8))
+}
+
 struct AgentChatView: View {
     @EnvironmentObject private var store: LibraryStore
     let route: AgentChatRoute
@@ -83,7 +97,27 @@ struct AgentChatView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
+        VStack(spacing: 6) {
+            // v0.7.4：快捷指令——AI 独立入口的一键操作（填入输入框，可改后再发）
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(QUICK_PROMPTS, id: \.self) { prompt in
+                        Button {
+                            input = prompt
+                        } label: {
+                            Text(promptPrefix(prompt))
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSending || session == nil)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+            HStack(alignment: .bottom, spacing: 10) {
             TextField("询问库内内容…", text: $input, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
@@ -112,6 +146,7 @@ struct AgentChatView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+        }
         .background(.bar)
         .onChange(of: voiceInput.transcript) { _, text in
             // 实时转写直接映到输入框，结束（transcript 停止变化）后可再编辑

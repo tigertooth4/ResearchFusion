@@ -5,6 +5,7 @@ import { blockRefInsertCtx, buildBlockRefPickerItems, bumpBlockIndex, getBlockLa
 import { blocksLabelBackfill } from "./lib/bridge";
 import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
+import DirGallery from "./components/DirGallery";
 import StatusBar from "./components/StatusBar";
 import SyncDialog from "./components/SyncDialog";
 import ProjectAppearanceDialog from "./components/ProjectAppearanceDialog";
@@ -88,7 +89,8 @@ export default function App() {
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
   // v0.11.66：顶部「新建页面」按钮信号（Sidebar 监听递增，在活动项目根目录发起新建文件）
-  const [newPageSignal, setNewPageSignal] = useState(0);
+  // v0.12.3：顶部「新建页面」按钮撤除（用户定案）——newPageSignal 信号线随之退役，
+  // 新建文件统一走停靠坞按钮（ dock 内 beginEdit 路径）
   /** v0.11.68：项目工具悬浮停靠坞的挂载点（.notion-main 内的容器，Sidebar 将工具条 portal 进来） */
   const [toolsDockEl, setToolsDockEl] = useState<HTMLElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => loadPanelWidth(SIDEBAR_WIDTH_KEY, 248, 180, 420));
@@ -103,6 +105,10 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** v0.11.72：⌘K 选择器模式（插入块引用等），非 null 时面板只显示这些条目 */
   const [palettePicker, setPalettePicker] = useState<{ title: string; items: { id: string; label: string; hint?: string; run: () => void }[] } | null>(null);
+  /** v0.11.94：目录画廊——非 null 时主栏显示画廊（子目录的列表/卡片两种显示） */
+  const [galleryDir, setGalleryDir] = useState<string | null>(null);
+  /** v0.11.94：AI 独立入口聚焦信号（侧栏「AI 助理」/停靠坞「问 AI」/⌘J → 展开面板并聚焦输入） */
+  const [chatFocusSignal, setChatFocusSignal] = useState(0);
   /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
   const [previewTheme, setPreviewTheme] = useState<{ theme: string; palette: string | null } | null>(null);
   const [refreshTree, setRefreshTree] = useState(0);
@@ -344,6 +350,11 @@ export default function App() {
       } else if (k === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (k === "j") {
+        // v0.11.94：⌘J = AI 独立入口（展开 AI 助理并聚焦，等价侧栏「AI 助理」）
+        e.preventDefault();
+        setChatCollapsed(false);
+        setChatFocusSignal((n) => n + 1);
       } else if (k === "f" && e.shiftKey) {
         // ⌘⇧F 全库搜索（DESIGN.md 快捷键约定）：与 ⌘K 同入口
         e.preventDefault();
@@ -890,38 +901,6 @@ export default function App() {
           "--chat-width": chatCollapsed ? "0px" : `${chatWidth}px`,
         } as React.CSSProperties}
       >
-        {/* v0.11.66：左上角按钮簇（手绘稿）——收起/展开侧边栏 + 新建页面。
-            展开时落在侧边栏红绿灯占位区；收起时由 .notion-tabs 左内边距让位，不与标签重叠。 */}
-        <div className="notion-topbar-cluster">
-          <button
-            className="notion-sidebar-toggle icon-button"
-            onClick={() => setSidebarCollapsed((value) => !value)}
-            title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-          >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <rect x="3" y="4.5" width="18" height="15" rx="1" />
-              <path d="M9 4.5v15" />
-            </svg>
-          </button>
-          <button
-            className="notion-sidebar-toggle notion-newpage-button icon-button"
-            onClick={() => {
-              if (active) setNewPageSignal((n) => n + 1);
-              else setNewProjectOpen(true);
-            }}
-            title={active ? "在项目根目录新建页面" : "新建项目"}
-            aria-label={active ? "新建页面" : "新建项目"}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-              <path d="M14 2v6h6" />
-              <path d="M12 12v6" />
-              <path d="M9 15h6" />
-            </svg>
-          </button>
-        </div>
-
         <Sidebar
           projects={projects}
           activeRoot={activeRoot}
@@ -931,6 +910,7 @@ export default function App() {
           onSelect={(root) => {
             setOpenFileReq(null);
             setActiveFile(null);
+            setGalleryDir(null); // v0.11.94：切项目时收起画廊
             setActiveRoot(root);
             setProjects((items) => items.map((item) => (item.root === root ? { ...item, lastOpenedAt: Date.now() } : item)));
           }}
@@ -974,16 +954,54 @@ export default function App() {
           pdfEngine={pdfEngine}
           zoteroDir={prefs.zoteroDir}
           onInfo={setInfo}
-          newPageSignal={newPageSignal}
           toolsDockEl={toolsDockEl}
           recentFiles={recentFiles}
+          onOpenGallery={(rel) => setGalleryDir(rel)}
+          onOpenAi={() => {
+            setChatCollapsed(false);
+            setChatFocusSignal((n) => n + 1);
+          }}
         />
 
         <div className="notion-main">
+          {/* v0.12.3：收起/展开侧边栏按钮挪到右侧内容区左上角（原在侧栏红绿灯占位区）。
+              旁侧的新建页面按钮撤除（用户定案）：新建文件走停靠坞，新增/添加项目走
+              项目栏右侧的 folder-plus。标签条由 .notion-tabs 左内边距让位。 */}
+          <div className="notion-topbar-cluster">
+            <button
+              className="notion-sidebar-toggle icon-button"
+              onClick={() => setSidebarCollapsed((value) => !value)}
+              title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+              aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <rect x="3" y="4.5" width="18" height="15" rx="1" />
+                <path d="M9 4.5v15" />
+              </svg>
+            </button>
+          </div>
           {/* v0.11.68：项目工具悬浮停靠坞的挂载点（工具按钮由 Sidebar 通过 portal 渲染到这里） */}
           <div className="notion-tools-dock" ref={setToolsDockEl} />
           <main className="notion-editor-host">
-            {active ? (
+            {active && galleryDir !== null ? (
+              /* v0.11.94：目录画廊——子目录内容的列表/卡片（画廊）两种显示 */
+              <DirGallery
+                root={active.root}
+                projectName={active.name}
+                dirRel={galleryDir}
+                onClose={() => setGalleryDir(null)}
+                onOpenFile={(rel) => {
+                  setGalleryDir(null);
+                  setOpenFileReq({ rel, n: Date.now() });
+                }}
+                onOpenGallery={(rel) => setGalleryDir(rel)}
+                onMutate={bumpTree}
+                onError={setError}
+                onInfo={setInfo}
+                pdfEngine={pdfEngine}
+                refreshTree={refreshTree}
+              />
+            ) : active ? (
               <EditorPane
                 key={active.root}
                 project={active}
@@ -1020,11 +1038,20 @@ export default function App() {
           />
         </div>
 
+        {/* v0.12.4：AI 圆形悬浮按钮全局撤除（用户定案）——停靠坞上已有「问 AI」按钮，
+            悬浮按钮与之重复且遮挡内容区 */}
+
         <ChatPanel
           root={active?.root ?? ""}
           projectOpen={!!active}
           collapsed={chatCollapsed}
           onToggleCollapse={() => setChatCollapsed((value) => !value)}
+          focusSignal={chatFocusSignal}
+          getActiveDoc={() =>
+            activeFile
+              ? { rel: activeFile, name: activeFile.split("/").pop() ?? activeFile }
+              : null
+          }
         />
 
         {!sidebarCollapsed && (

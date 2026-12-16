@@ -15,6 +15,52 @@ private enum PadSelection: Hashable {
     case page(projectID: UUID, rel: String)
 }
 
+/// v0.7.3：iPad 全局悬浮工具条的停靠边缘。拖到哪条边就吸附到哪条边，
+/// 也可用长按菜单直接选；位置持久化在 AppStorage。
+private enum PadBarEdge: String, CaseIterable {
+    case bottom, top, left, right
+
+    var title: String {
+        switch self {
+        case .bottom: return "底部"
+        case .top: return "顶部"
+        case .left: return "左侧"
+        case .right: return "右侧"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .bottom: return "arrow.down.to.line"
+        case .top: return "arrow.up.to.line"
+        case .left: return "arrow.left.to.line"
+        case .right: return "arrow.right.to.line"
+        }
+    }
+    var alignment: Alignment {
+        switch self {
+        case .bottom: return .bottom
+        case .top: return .top
+        case .left: return .leading
+        case .right: return .trailing
+        }
+    }
+    var padding: EdgeInsets {
+        switch self {
+        case .bottom: return EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0)
+        case .top: return EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0)
+        case .left: return EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 0)
+        case .right: return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 12)
+        }
+    }
+    /// 停靠左右边缘时悬浮条改纵向排布。
+    var barAxis: Axis {
+        switch self {
+        case .bottom, .top: return .horizontal
+        case .left, .right: return .vertical
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var store: LibraryStore
     /// v0.7.0：宽屏（iPad / iPhone Plus 横屏）使用桌面构型，窄屏保持原 Notion 单栏。
@@ -46,6 +92,16 @@ struct HomeView: View {
     @State private var padSelection: PadSelection? = .home
     /// 侧栏项目筛选（对应桌面侧栏的搜索过滤）。
     @State private var padProjectFilter = ""
+    /// v0.7.3：悬浮工具条停靠边缘（详情列四边缘），拖动或长按菜单切换。
+    @AppStorage("rf.pad.barEdge") private var padBarEdgeRaw = PadBarEdge.bottom.rawValue
+    /// 拖动悬浮条过程中的实时位移（松手归零，吸附动画接管）。
+    @GestureState private var padBarDrag: CGSize = .zero
+
+    /// 当前停靠边缘（AppStorage 原始串兜底解析）。
+    private var padBarEdge: PadBarEdge {
+        get { PadBarEdge(rawValue: padBarEdgeRaw) ?? .bottom }
+        set { padBarEdgeRaw = newValue.rawValue }
+    }
 
     private struct RecentPageItem: Identifiable {
         let project: ResearchProject
@@ -204,7 +260,7 @@ struct HomeView: View {
                     AgentChatView(route: route)
                 }
                 .overlay(alignment: .bottom) {
-                    quickToolsBar
+                    quickToolsBar()
                         .padding(.bottom, 10)
                 }
         }
@@ -219,13 +275,16 @@ struct HomeView: View {
         NavigationSplitView(columnVisibility: $padColumnVisibility) {
             padSidebar
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 380)
-                .navigationTitle("ResearchFusion")
         } detail: {
+            // v0.7.3：悬浮工具条停靠在「详情列」的四条边上（上/下/左/右），
+            // 叠在 split 整体底部会盖到侧栏——故 overlay 挂在详情列上。
             padDetail
-        }
-        .overlay(alignment: .bottom) {
-            quickToolsBar
-                .padding(.bottom, 12)
+                .overlay(alignment: padBarEdge.alignment) {
+                    // v0.7.2 起：项目详情/最近文档页自带底部悬浮条时隐藏全局条，避免叠两层。
+                    if !padSelectionHasOwnBar {
+                        padDockableBar
+                    }
+                }
         }
         .onChange(of: padSelection) { _, selection in
             // 与 iPhone 点进项目同一行为：记入最近打开的项目。
@@ -235,58 +294,59 @@ struct HomeView: View {
         }
     }
 
-    /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，底部抽屉的全部
-    /// 库级操作（新建 / 导入 / 设置 / 对话 / 同步）集中在侧栏顶部两个按钮。
-    private var padSidebar: some View {
-        List(selection: $padSelection) {
-            Section {
-                Label("首页", systemImage: "house")
-                    .tag(PadSelection.home)
-            }
-            Section("最近") {
-                let pages = recentPageItems
-                if pages.isEmpty {
-                    Text("最近打开的 5 个文件会保留在这里")
-                        .foregroundStyle(.tertiary)
-                } else {
-                    ForEach(pages.prefix(5)) { item in
-                        Label(item.file.name.deletingPathExtension, systemImage: item.file.symbol)
-                            .tag(PadSelection.page(projectID: item.project.id, rel: item.file.relativePath))
-                    }
-                }
-            }
-            Section("最爱") {
-                let favorites = filteredProjects(store.favoriteProjects)
-                if favorites.isEmpty {
-                    Text("长按项目，可将常用项目加入最爱")
-                        .foregroundStyle(.tertiary)
-                } else {
-                    ForEach(favorites) { project in
-                        padProjectRow(project)
-                            .tag(PadSelection.project(project.id))
-                    }
-                }
-            }
-            Section("全部项目") {
-                let projects = filteredProjects(store.sortedProjects)
-                if projects.isEmpty {
-                    Text(padProjectFilter.isEmpty ? "还没有项目" : "没有匹配的项目")
-                        .foregroundStyle(.tertiary)
-                } else {
-                    ForEach(projects) { project in
-                        padProjectRow(project)
-                            .tag(PadSelection.project(project.id))
-                    }
-                }
-            }
+    /// 详情列选中项是否自带底部悬浮条（v0.7.2：据此决定是否再叠全局工具条）。
+    private var padSelectionHasOwnBar: Bool {
+        switch padSelection ?? .home {
+        case .project, .page: return true
+        case .home: return false
         }
-        .listStyle(.sidebar)
-        // v0.7.1：移除系统默认加在侧栏的收起按钮——详情列已有我们自己的收起按钮（⌘\），
-        // 只留那一个（iOS 17 起官方 API toolbar(removing: .sidebarToggle)）。
-        .toolbar(removing: .sidebarToggle)
-        .searchable(text: $padProjectFilter, prompt: "筛选项目")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
+    }
+
+    /// v0.7.3：详情列上的可停靠悬浮条。拖动换边（按位移主方向吸附到
+    /// 上/下/左/右），或长按条背景弹出四边停靠菜单；停靠边缘持久化，
+    /// 重启后保持在原位。
+    private var padDockableBar: some View {
+        quickToolsBar(axis: padBarEdge.barAxis)
+            .offset(padBarDrag)
+            .padding(padBarEdge.padding)
+            .contextMenu {
+                ForEach(PadBarEdge.allCases, id: \.self) { edge in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { padBarEdge = edge }
+                    } label: {
+                        Label("停靠到\(edge.title)", systemImage: edge.symbol)
+                    }
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 18)
+                    .updating($padBarDrag) { value, state, _ in
+                        state = value.translation
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard max(abs(dx), abs(dy)) > 30 else { return }
+                        let target: PadBarEdge = abs(dx) > abs(dy)
+                            ? (dx > 0 ? .right : .left)
+                            : (dy > 0 ? .bottom : .top)
+                        guard target != padBarEdge else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            padBarEdge = target
+                        }
+                    }
+            )
+    }
+
+    /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，库级操作
+    /// （新建 / 导入 / 设置 / 对话 / 同步）集中在侧栏顶部自定义顶栏的两个按钮。
+    private var padSidebar: some View {
+        VStack(spacing: 0) {
+            // v0.7.2 自定义顶栏：RF 菜单＋标题＋更多菜单。不再放系统工具条——
+            // iPadOS 17 会给侧栏（取消/主要动作）工具条按钮强制套胶囊外框，
+            // .buttonStyle(.plain) 只能改内容样式、盖不掉这层 chrome；
+            // 参考桌面版顶栏自己画一行，按钮无任何外框。
+            HStack(spacing: 10) {
                 Menu {
                     Button { showSettings = true } label: {
                         Label("设置", systemImage: "gearshape")
@@ -305,12 +365,12 @@ struct HomeView: View {
                     BrandMark()
                         .contentShape(Circle())
                 }
-                // v0.7.1：去掉系统给侧栏工具条按钮加的胶囊外框，只留 RF 圆形标本身。
-                .buttonStyle(.plain)
                 .menuOrder(.fixed)
                 .accessibilityLabel("ResearchFusion 菜单")
-            }
-            ToolbarItem(placement: .primaryAction) {
+                Text("ResearchFusion")
+                    .font(.system(size: 20, weight: .bold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
                 Menu {
                     Button { runLibrarySync(.merge) } label: {
                         Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
@@ -338,7 +398,71 @@ struct HomeView: View {
                 .disabled(store.syncInProgress)
                 .accessibilityLabel("更多功能")
             }
-        }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+                List(selection: $padSelection) {
+                Section {
+                    Label("首页", systemImage: "house")
+                        .tag(PadSelection.home)
+                }
+                Section("最近") {
+                    let pages = recentPageItems
+                    if pages.isEmpty {
+                        Text("最近打开的 5 个文件会保留在这里")
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(pages.prefix(5)) { item in
+                            Label(item.file.name.deletingPathExtension, systemImage: item.file.symbol)
+                                .tag(PadSelection.page(projectID: item.project.id, rel: item.file.relativePath))
+                        }
+                    }
+                }
+                Section("最爱") {
+                    let favorites = filteredProjects(store.favoriteProjects)
+                    if favorites.isEmpty {
+                        Text("长按项目，可将常用项目加入最爱")
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(favorites) { project in
+                            padProjectRow(project)
+                                .tag(PadSelection.project(project.id))
+                        }
+                    }
+                }
+                Section {
+                    let projects = filteredProjects(store.sortedProjects)
+                    if projects.isEmpty {
+                        Text(padProjectFilter.isEmpty ? "还没有项目" : "没有匹配的项目")
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(projects) { project in
+                            padProjectRow(project)
+                                .tag(PadSelection.project(project.id))
+                        }
+                    }
+                } header: {
+                    // v0.7.2：「全部项目」分区头右侧常驻「新建项目」＋按钮，
+                    // 与桌面版侧栏同构，不必退回首页或顶栏菜单。
+                    HStack(spacing: 6) {
+                        Text("全部项目")
+                        Spacer(minLength: 0)
+                        Button { showNewProject = true } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("新建项目")
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .searchable(text: $padProjectFilter, prompt: "筛选项目")
+            }
+        // v0.7.1：移除系统默认加在侧栏的收起按钮——详情列已有我们自己的收起按钮（⌘\），
+        // 只留那一个（iOS 17 起官方 API toolbar(removing: .sidebarToggle)）。
+        .toolbar(removing: .sidebarToggle)
     }
 
     /// 详情列：按侧栏选中项显示首页欢迎区 / 项目详情 / 最近文件；
@@ -728,8 +852,12 @@ struct HomeView: View {
         }
     }
 
-    private var quickToolsBar: some View {
-        HStack(spacing: 2) {
+    /// v0.7.3：axis 参数供 iPad 停靠左/右边缘时纵向排布；iPhone 恒为横向（默认实参，调用处不变）。
+    private func quickToolsBar(axis: Axis = .horizontal) -> some View {
+        let layout: AnyLayout = axis == .horizontal
+            ? AnyLayout(HStackLayout(spacing: 2))
+            : AnyLayout(VStackLayout(spacing: 2))
+        return layout {
             ForEach([QuickTool.search, .askAI, .quickNote]) { tool in
                 Button {
                     pendingDocument = nil

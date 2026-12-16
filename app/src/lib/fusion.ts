@@ -1,0 +1,239 @@
+// v0.12.5：Annotation Fusion——把 Zotero 拉来的 annotations.md 里的高亮引文，
+// 匹配进 PDF 转换得到的主文稿 Markdown，阅读/预览时按 Zotero 标注颜色染色。
+//
+// 设计要点（用户定案 2026-12-16）：
+// - annotations.md 是【数据源】，永远只作附加文件，不进 facet（bundleModel 同步排除）；
+// - Fusion 产物是主文稿旁边的隐藏级 sidecar `<stem>.rfhl.json`（引文+颜色+匹配状态），
+//   不污染 md 源文件——PDF 重转换后重跑一次 Fusion 即恢复高亮；
+// - 渲染管线在 hydrateImages 之后对预览 DOM 做引文再匹配并包 <mark class="rf-hl">；
+// - 匹配按「去全部空白后的子串」做——PDF 文本层与转换 md 的换行/折行差异由此吸收；
+// - 颜色只来自 annotations.md 的 Emoji 圆点（render_annotations 的编码，见 Rust main.rs）。
+
+import { projList, projRead, projWrite } from "./bridge";
+import { mainMdItem } from "./bundleModel";
+import type { FsItem } from "./types";
+
+export interface FusionQuote {
+  /** 高亮引文（已去截断省略号） */
+  quote: string;
+  /** Zotero 标注颜色（#rrggbb） */
+  color: string;
+  /** 标注类型（高亮/下划线/文本框） */
+  type: string;
+  /** Fusion 时是否已在文稿中匹配到（sidecar 内记录） */
+  ok?: boolean;
+}
+
+export interface FusionReport {
+  /** 参与融合的文献目录数 */
+  bundles: number;
+  /** 标注总条数 */
+  quotes: number;
+  /** 匹配成功条数 */
+  matched: number;
+  /** 未匹配条数 */
+  unmatched: number;
+  /** 写出的 sidecar 对应的主文稿 rel 列表 */
+  written: string[];
+}
+
+/** Zotero 颜色圆点 → 色值（与 Rust color_dot 的默认值表一致） */
+const DOT_HEX: Record<string, string> = {
+  "🟡": "#ffd400",
+  "🔴": "#ff5252",
+  "🟢": "#5fb236",
+  "🔵": "#2ea8e5",
+  "🟣": "#e56eee",
+  "🟠": "#f19837",
+  "⚪": "#a6a6a6",
+};
+
+/** 参与染色的标注类型（删除线/截图/笔记/墨迹不进正文高亮） */
+const FUSE_TYPES = new Set(["高亮", "下划线", "文本框"]);
+
+// u 标志必须带：颜色 Emoji 是代理对，不带 u 字符类只吃掉半个码元，类型分组会被污染
+const ANN_RE = /^\s*[-*]\s*([🟡🔴🟢🔵🟣🟠⚪])\s*([^：:\n]+?)[：:]\s*「([\s\S]*?)」/gmu;
+
+/** 解析 annotations.md → 高亮引文列表（颜色 / 类型 / 引文） */
+export function parseAnnotations(text: string): FusionQuote[] {
+  const out: FusionQuote[] = [];
+  const seen = new Set<string>();
+  ANN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ANN_RE.exec(text))) {
+    const type = m[2].trim();
+    if (!FUSE_TYPES.has(type)) continue;
+    // render_annotations 超过 200 字截断并以 … 收尾——剥掉省略号，按前缀匹配即可命中全文
+    let quote = m[3].replace(/\s+/gu, " ").trim();
+    if (quote.endsWith("…")) quote = quote.slice(0, -1).trimEnd();
+    if (quote.length < 4) continue;
+    const key = `${quote}${m[1]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ quote, color: DOT_HEX[m[1]] ?? "#a6a6a6", type });
+  }
+  return out;
+}
+
+/** 匹配归一化：去掉全部空白（吸收 PDF↔md 的换行/折行差异） */
+const normOf = (s: string): string => s.replace(/\s+/gu, "");
+
+/** quote 在 docText 中的命中次数（封顶 8 处，防退化） */
+export function countMatches(docText: string, quote: string): number {
+  const d = normOf(docText);
+  const q = normOf(quote);
+  if (q.length < 4) return 0;
+  let c = 0;
+  let from = 0;
+  while (c < 8) {
+    const i = d.indexOf(q, from);
+    if (i < 0) break;
+    c++;
+    from = i + q.length;
+  }
+  return c;
+}
+
+/** 主文稿 rel → 高亮 sidecar rel（同目录同名 .rfhl.json；点文件不进文件树展示） */
+export function hlSidecarRel(mdRel: string): string {
+  return mdRel.replace(/\.md$/i, ".rfhl.json");
+}
+
+/** 全项目 Fusion：扫所有含 annotations.md 的目录，匹配进主文稿并写 sidecar */
+export async function runProjectFusion(root: string): Promise<FusionReport> {
+  const tree = await projList(root, false);
+  const report: FusionReport = { bundles: 0, quotes: 0, matched: 0, unmatched: 0, written: [] };
+  const stack: FsItem[] = [...tree];
+  const done = new Set<string>();
+  while (stack.length) {
+    const it = stack.pop()!;
+    if (it.kind !== "dir") continue;
+    if (done.has(it.rel)) continue;
+    done.add(it.rel);
+    stack.push(...(it.children ?? []));
+    const hasAnn = (it.children ?? []).some((c) => c.kind === "file" && c.name === "annotations.md");
+    if (!hasAnn) continue;
+    const target = mainMdItem(it);
+    if (!target) continue;
+    let annText = "";
+    let targetText = "";
+    try {
+      annText = await projRead(root, `${it.rel}/annotations.md`);
+      targetText = await projRead(root, target.rel);
+    } catch {
+      continue; // 读取失败跳过该篇，不影响其余
+    }
+    const quotes = parseAnnotations(annText);
+    if (!quotes.length) continue;
+    const highlights = quotes.map((q) => ({ ...q, ok: countMatches(targetText, q.quote) > 0 }));
+    const sidecar = {
+      version: 1,
+      source: `${it.rel}/annotations.md`,
+      fusedAt: new Date().toISOString(),
+      highlights,
+    };
+    await projWrite(root, hlSidecarRel(target.rel), JSON.stringify(sidecar, null, 2));
+    report.bundles += 1;
+    report.quotes += highlights.length;
+    report.matched += highlights.filter((h) => h.ok).length;
+    report.unmatched += highlights.filter((h) => !h.ok).length;
+    report.written.push(target.rel);
+  }
+  return report;
+}
+
+/** 读主文稿的高亮 sidecar（缺失/损坏返回空列表） */
+export async function loadHighlights(root: string, mdRel: string): Promise<FusionQuote[]> {
+  try {
+    const raw = await projRead(root, hlSidecarRel(mdRel));
+    const p = JSON.parse(raw) as { highlights?: FusionQuote[] };
+    if (!Array.isArray(p.highlights)) return [];
+    return p.highlights.filter((h) => h && typeof h.quote === "string" && h.ok !== false);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 渲染后高亮注入：在容器 DOM 上按引文再匹配，包 <mark class="rf-hl">。
+ * 跳过 pre/code/.katex（代码与公式不染色）；引文跨行内元素时按文本节点切段包裹。
+ * 每次渲染重新执行（React 重注 innerHTML 会清掉旧 mark，不会累积）。
+ */
+export function applyHighlights(container: HTMLElement, highlights: FusionQuote[]): void {
+  const items = highlights
+    .map((h) => ({ norm: normOf(h.quote), color: h.color }))
+    .filter((h) => h.norm.length >= 4);
+  if (!items.length || !container.isConnected) return;
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  let n: Node | null = null;
+  while ((n = walker.nextNode())) {
+    const p = (n as Text).parentElement;
+    if (!p || p.closest("script,style,pre,code,.katex,textarea")) continue;
+    nodes.push(n as Text);
+  }
+  if (!nodes.length) return;
+  // 全局归一化串 + normPos → {节点序号, 节点内偏移} 映射
+  let norm = "";
+  const map: { ni: number; off: number }[] = [];
+  for (let ni = 0; ni < nodes.length; ni++) {
+    const data = nodes[ni].data;
+    for (let off = 0; off < data.length; off++) {
+      if (/\s/.test(data[off])) continue;
+      norm += data[off];
+      map.push({ ni, off });
+    }
+  }
+  if (!norm.length) return;
+  // 收集命中区间（节点内 [s,e) 半开）；每条引文最多染 8 处
+  const perNode = new Map<number, { s: number; e: number; color: string }[]>();
+  const addRange = (ni: number, s: number, e: number, color: string) => {
+    if (e - s < 2) return;
+    const list = perNode.get(ni);
+    if (list) list.push({ s, e, color });
+    else perNode.set(ni, [{ s, e, color }]);
+  };
+  for (const it of items) {
+    let from = 0;
+    for (let k = 0; k < 8; k++) {
+      const i = norm.indexOf(it.norm, from);
+      if (i < 0) break;
+      const start = map[i];
+      const end = map[i + it.norm.length - 1];
+      if (start.ni === end.ni) {
+        addRange(start.ni, start.off, end.off + 1, it.color);
+      } else {
+        // 跨文本节点：按节点切成多段，逐段染色
+        let cur = start;
+        while (cur.ni !== end.ni) {
+          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color);
+          cur = { ni: cur.ni + 1, off: 0 };
+        }
+        addRange(end.ni, 0, end.off + 1, it.color);
+      }
+      from = i + it.norm.length;
+    }
+  }
+  // 包裹：节点内按起点升序 + 重叠裁剪（不同引文命中交叠时保留先到的），倒序 splitText 包 mark
+  for (const [ni, rs] of perNode) {
+    rs.sort((a, b) => a.s - b.s || b.e - a.e);
+    let prevEnd = 0;
+    const live: { s: number; e: number; color: string }[] = [];
+    for (const r of rs) {
+      const s = Math.max(r.s, prevEnd);
+      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color });
+      prevEnd = Math.max(prevEnd, r.e);
+    }
+    const text = nodes[ni];
+    for (let k = live.length - 1; k >= 0; k--) {
+      const r = live[k];
+      const mid = text.splitText(r.s);
+      mid.splitText(r.e - r.s);
+      const mark = document.createElement("mark");
+      mark.className = "rf-hl";
+      mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
+      mid.parentNode?.replaceChild(mark, mid);
+      mark.appendChild(mid);
+    }
+  }
+}

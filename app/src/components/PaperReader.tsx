@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
+import { applyHighlights, loadHighlights } from "../lib/fusion";
 import { citeKeyOfRel } from "../lib/citeKey";
 import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
@@ -514,6 +515,12 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
       els.forEach((el) => (el.dataset.pp = "1"));
     }
     void hydrateImages(els.length === 1 ? els[0] : (scrollerRef.current as HTMLElement), root, rel);
+    // v0.12.5：Fusion 高亮注入（Zotero 标注染色，sidecar = <stem>.rfhl.json）
+    void (async () => {
+      const hls = await loadHighlights(root, rel);
+      if (!hls.length) return;
+      for (const el of els) applyHighlights(el, hls);
+    })();
     // 恢复折叠状态
     const folded = loadFoldSet(rel);
     for (const el of els) {

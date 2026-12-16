@@ -45,7 +45,7 @@ function MarkdownView({ md, root }: { md: string; root: string }) {
   return <div ref={ref} className="chat-md" />;
 }
 
-export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollapse }: { root: string; projectOpen: boolean; collapsed: boolean; onToggleCollapse: () => void }) {
+export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollapse, focusSignal, getActiveDoc }: { root: string; projectOpen: boolean; collapsed: boolean; onToggleCollapse: () => void; /** v0.11.94：外部「问 AI」入口的信号——递增时展开并聚焦输入框 */ focusSignal: number; /** v0.11.94：读取编辑器当前文档（供「总结当前文档」快捷指令） */ getActiveDoc?: () => { rel: string; name: string } | null }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [mode, setMode] = useState<ApprovalMode>(loadMode);
@@ -58,6 +58,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   const [checked, setChecked] = useState<number[]>([]);
   const [note, setNote] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const agentStateRef = useRef<string | null>(null);
   const decideRef = useRef<((d: Decision) => void) | null>(null);
@@ -103,6 +104,14 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, stream, status, pending]);
+
+  // v0.11.94：外部「问 AI」入口（侧栏/停靠坞/⌘J）→ 聚焦输入框
+  useEffect(() => {
+    if (focusSignal > 0) {
+      const t = window.setTimeout(() => inputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [focusSignal]);
 
   const append = useCallback((role: ChatMsg["role"], text: string) => {
     setMessages((m) => {
@@ -222,6 +231,57 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     void runAgent({ message: text });
   };
 
+  // v0.11.94：快捷指令——AI 按钮独立出来后的一键入口（填入输入框，可改后再发）
+  const QUICK_ACTIONS: { label: string; title: string; build: () => string | null }[] = [
+    {
+      label: "项目问答",
+      title: "基于整个项目库的资料问答",
+      build: () => "请基于本项目库中的资料回答：",
+    },
+    {
+      label: "解释选中",
+      title: "解释编辑器中选中的内容（先在正文里选中文字/公式）",
+      build: () => {
+        const sel = window.getSelection()?.toString().trim();
+        if (!sel) return null;
+        return `请解释以下内容（给出直觉解释与必要的严格定义）：\n\n${sel}`;
+      },
+    },
+    {
+      label: "润色选中",
+      title: "润色编辑器中选中的文字（保持语义与记号不变）",
+      build: () => {
+        const sel = window.getSelection()?.toString().trim();
+        if (!sel) return null;
+        return `请润色以下文字（保持数学记号与引用标记不变，只改进表达）：\n\n${sel}`;
+      },
+    },
+    {
+      label: "总结当前文档",
+      title: "概括编辑器当前打开的文档",
+      build: () => {
+        const doc = getActiveDoc?.();
+        if (!doc) return null;
+        return `请阅读项目中的 ${doc.rel} 并给出结构化摘要（主题、主要结果、关键定义/定理）。`;
+      },
+    },
+    {
+      label: "头脑风暴",
+      title: "围绕当前课题头脑风暴研究思路",
+      build: () => "请阅读项目库背景，帮我头脑风暴：这个课题可以有哪些切入点和后续方向？",
+    },
+  ];
+
+  const runQuickAction = (build: () => string | null) => {
+    const text = build();
+    if (!text) {
+      setStatus("请先选中正文内容，或先打开一个文档");
+      return;
+    }
+    setInput(text);
+    inputRef.current?.focus();
+  };
+
   const decide = (approveAll: boolean | "checked") => {
     if (!pending || !decideRef.current) return;
     const n = note.trim() || undefined;
@@ -247,16 +307,9 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     agentStateRef.current = null;
   };
 
-  if (collapsed) {
-    return (
-      <button className="notion-ai-orb" onClick={onToggleCollapse} title="展开 AI 助理" aria-label="展开 AI 助理">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" />
-          <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
-        </svg>
-      </button>
-    );
-  }
+  // v0.11.98：收起时不再渲染自己的浮动按钮——统一由 App 层的 AiFab 圆形悬浮按钮
+  // （可拖任意位置）负责展开，避免右下角同时出现两个 AI 浮动钮。
+  if (collapsed) return null;
 
   const toggleCheck = (id: number) =>
     setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
@@ -455,8 +508,26 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
               打开项目后可用。
             </p>
           )}
+          {/* v0.11.94：快捷指令条——AI 独立入口的一键操作 */}
+          {projectOpen && (
+            <div className="mb-2 flex flex-wrap gap-1">
+              {QUICK_ACTIONS.map((a) => (
+                <button
+                  key={a.label}
+                  className="rounded-full border px-2 py-0.5 text-[11px]"
+                  style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+                  title={a.title}
+                  disabled={busy}
+                  onClick={() => runQuickAction(a.build)}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <input
+              ref={inputRef}
               className="native-field min-w-0 flex-1 px-3 py-2 text-[13px]"
               placeholder={busy ? "助理正在工作…" : "向 AI 助理提问…"}
               aria-label="向 AI 助理提问"
