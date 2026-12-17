@@ -1769,6 +1769,10 @@ a.xref { text-decoration: none; }
 .notion-project-tools.is-dock { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .notion-project-tools.is-dock:active { cursor: grabbing; }
 .notion-project-tools.is-dock .notion-tool-button { cursor: pointer; }
+/* v0.12.8：停靠坞拖动手柄（六点；纵向停靠时旋转 90°） */
+.notion-dock-handle { display: inline-flex; width: 14px; align-self: stretch; align-items: center; justify-content: center; margin-left: 2px; color: color-mix(in srgb, var(--ink) 38%, transparent); }
+.notion-dock-handle.is-v { margin-top: 2px; margin-left: 0; }
+.notion-dock-handle.is-v svg { transform: rotate(90deg); }
 .notion-project-tools.is-dock .notion-tool-button { width: 28px; height: 28px; border-radius: 50%; }
 .notion-topbar { position: relative; z-index: 2; border-bottom: 1px solid var(--border); background: var(--bg-app); color: var(--ink-secondary); }
 .notion-topbar.pl-\[78px\] { padding-left: 114px; }

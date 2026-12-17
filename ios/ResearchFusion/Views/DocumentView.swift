@@ -2,11 +2,21 @@ import SwiftUI
 import PDFKit
 import QuickLook
 
+/// v0.8.2：文档页路径面包屑里「跳到同级目录」的导航值。
+struct GalleryJump: Identifiable, Hashable {
+    let rel: String
+    var id: String { rel }
+}
+
 struct DocumentView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.colorScheme) private var colorScheme
     let project: ResearchProject
     let file: FileNode
+    /// v0.8.2：全局悬浮条（由 HomeView / 上层页面显式下发）。
+    var padBar: PadBarChrome? = nil
+    /// v0.8.2：侧栏开关。
+    var padSidebar: PadSidebarControl? = nil
 
     @State private var content = ""
     @State private var savedContent = ""
@@ -26,6 +36,13 @@ struct DocumentView: View {
     @State private var convertedDocument: DocumentRoute?
     @State private var citeDocument: DocumentRoute?
     @State private var isPullingCite = false
+    /// v0.8.2：原生工具行 → WebView 阅读器（目录/跳页）的桥。
+    @StateObject private var readerBridge = ReaderBridge()
+    @State private var jumpPageText = "1"
+    /// v0.8.2：目录索引（父目录 rel → 直接子条目），供路径面包屑弹出同级列表。
+    @State private var directoryIndex: [String: [FileNode]] = [:]
+    @State private var jumpedDocument: DocumentRoute?
+    @State private var jumpedGallery: GalleryJump?
 
     private var kind: DocumentKind { DocumentKind(filename: file.name) }
     private var hasChanges: Bool { content != savedContent }
@@ -53,7 +70,12 @@ struct DocumentView: View {
         }
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(PadSidebarToggleToolbar())
+        .overlay {
+            if let padBar {
+                PadBarHost(chrome: padBar)
+            }
+        }
+        .modifier(PadSidebarToolbar(control: padSidebar))
         .toolbar {
             if kind.supportsEditing && kind != .markdown {
                 ToolbarItem(placement: .primaryAction) {
@@ -63,14 +85,7 @@ struct DocumentView: View {
                     }
                 }
             }
-            if kind == .markdown && !isEditing {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button { fontScale = max(0.8, fontScale - 0.1) } label: { Label("缩小正文", systemImage: "textformat.size.smaller") }
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button { fontScale = min(1.6, fontScale + 0.1) } label: { Label("放大正文", systemImage: "textformat.size.larger") }
-                }
-            }
+            // v0.8.2：放大/缩小正文移入顶部控制行（见 safeAreaInset），导航栏不再放这两个次要项。
             if kind == .pdf {
                 ToolbarItem(placement: .secondaryAction) {
                     Button { convertPDF() } label: { Label("转换 Markdown", systemImage: "doc.text.magnifyingglass") }
@@ -85,50 +100,103 @@ struct DocumentView: View {
         }
         // v0.8.1：阅读/编辑、页面/连续控制条移到顶部（用户定案），
         // 底部让位给全局悬浮工具条，不再互相遮挡。
+        // v0.8.2：胶囊改窄，并把「目录 / 第 n 页 / 跳转」并入同一行（用户定案），
+        // WebView 内的旧工具行已在 MarkdownReaderView.didFinish 中隐藏。
         .safeAreaInset(edge: .top, spacing: 0) {
             if kind == .markdown && loadError == nil {
-                HStack(spacing: 10) {
-                    Picker("阅读或编辑", selection: Binding(
-                        get: { isEditing },
-                        set: { editing in
-                            if isEditing && !editing { save() }
-                            isEditing = editing
-                        }
-                    )) {
-                        Text("阅读").tag(false)
-                        Text("编辑").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityLabel("阅读或编辑模式")
+                // v0.8.2：控制行下方再加一行路径面包屑（每个节点可点，弹出同级条目供跳转）。
+                VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                // v0.8.2：目录最左、显示模式其次、页码跳转最右（用户定案）。
+                compactCapsuleButton("目录") { readerBridge.toggleOutline() }
+                    .accessibilityLabel("打开目录")
 
-                    if isEditing {
-                        Picker("渲染或代码", selection: $markdownEditMode) {
-                            Text("渲染").tag(MarkdownEditMode.rendered)
-                            Text("代码").tag(MarkdownEditMode.code)
+                compactSegmented(["阅读", "编辑"], selected: isEditing ? 1 : 0) { index in
+                    let editing = index == 1
+                    if isEditing && !editing { save() }
+                    isEditing = editing
+                }
+                .accessibilityLabel("阅读或编辑模式")
+
+                if isEditing {
+                    compactSegmented(
+                        ["渲染", "代码"],
+                        selected: markdownEditMode == .rendered ? 0 : 1
+                    ) { index in
+                        markdownEditMode = index == 1 ? .code : .rendered
+                    }
+                    .accessibilityLabel("渲染或代码编辑模式")
+                } else {
+                    compactSegmented(["页面", "连续"], selected: isPaged ? 0 : 1) { index in
+                        isPaged = index == 0
+                    }
+                    .accessibilityLabel("页面或连续阅读模式")
+                }
+
+                Spacer(minLength: 0)
+
+                // v0.8.2：放大/缩小正文并入本行（用户定案），放在左右两组控件之间居中。
+                if !isEditing {
+                    HStack(spacing: 0) {
+                        zoomButton("textformat.size.smaller", label: "缩小正文") {
+                            fontScale = max(0.8, fontScale - 0.1)
                         }
-                        .pickerStyle(.segmented)
-                        .accessibilityLabel("渲染或代码编辑模式")
-                    } else {
-                        Picker("页面或连续", selection: $isPaged) {
-                            Text("页面").tag(true)
-                            Text("连续").tag(false)
+                        zoomButton("textformat.size.larger", label: "放大正文") {
+                            fontScale = min(1.6, fontScale + 0.1)
                         }
-                        .pickerStyle(.segmented)
-                        .accessibilityLabel("页面或连续阅读模式")
+                    }
+                    .padding(2)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+
+                    Spacer(minLength: 0)
+
+                    if isPaged {
+                        HStack(spacing: 4) {
+                        Text("第")
+                        TextField("1", text: $jumpPageText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.center)
+                            .textFieldStyle(.plain)
+                            .frame(width: 34)
+                        Text("页")
+                        Button("跳转") {
+                            if let page = Int(jumpPageText), page > 0 {
+                                readerBridge.jump(toPage: page)
+                            }
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                    }
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+
+                Divider()
+                breadcrumbBar
+                }
                 .background(.bar)
             }
         }
         .navigationDestination(item: $convertedDocument) { route in
-            DocumentView(project: route.project, file: route.file)
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
         }
         .navigationDestination(item: $citeDocument) { route in
-            DocumentView(project: route.project, file: route.file)
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
+        }
+        // v0.8.2：路径面包屑跳转（同级文件推文档页，同级目录推子目录画廊）。
+        .navigationDestination(item: $jumpedDocument) { route in
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
+        }
+        .navigationDestination(item: $jumpedGallery) { jump in
+            SubdirGalleryView(projectID: project.id, dirRel: jump.rel, padBar: padBar, padSidebar: padSidebar)
         }
         .task { await load() }
+        .task(id: file.relativePath) { buildDirectoryIndex() }
         .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -210,7 +278,8 @@ struct DocumentView: View {
                 // 编辑侧的“渲染”是草稿预览，使用连续阅读面；真正的分页/连续仍是阅读侧子模式。
                 paged: isEditing ? false : isPaged,
                 originalPDFURL: store.repository.originalPDF(project: project, file: file),
-                onCite: openCite
+                onCite: openCite,
+                bridge: readerBridge
             )
             .ignoresSafeArea(edges: .bottom)
         } else {
@@ -223,6 +292,147 @@ struct DocumentView: View {
             }
             .background(Color(uiColor: .systemBackground))
         }
+    }
+
+    /// v0.8.2：窄胶囊分段控件（阅读/编辑、页面/连续等），为同一行腾出空间。
+    // MARK: - v0.8.2 路径面包屑（项目名 › 一级 › … › 当前文件）
+
+    private struct BreadcrumbNode {
+        let name: String
+        let rel: String
+    }
+
+    private var breadcrumbNodes: [BreadcrumbNode] {
+        let comps = file.relativePath.split(separator: "/").map(String.init)
+        var acc = ""
+        return comps.map { comp in
+            acc = acc.isEmpty ? comp : acc + "/" + comp
+            return BreadcrumbNode(name: comp, rel: acc)
+        }
+    }
+
+    private func parentRel(of rel: String) -> String {
+        guard let idx = rel.lastIndex(of: "/") else { return "" }
+        return String(rel[..<idx])
+    }
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                breadcrumbMenu(name: project.name, rel: "")
+                ForEach(breadcrumbNodes, id: \.rel) { node in
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    breadcrumbMenu(name: node.name, rel: node.rel)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+    }
+
+    /// 每个路径节点点开＝该节点父目录下的同级条目（排除自己），点条目跳转。
+    private func breadcrumbMenu(name: String, rel: String) -> some View {
+        let parent = parentRel(of: rel)
+        // v0.8.2：排除被点的节点自己，也排除当前正在打开的文档（避免在列表里看到自己）。
+        let siblings = (directoryIndex[parent] ?? []).filter {
+            $0.relativePath != rel && $0.relativePath != file.relativePath
+        }
+        let isCurrent = rel == file.relativePath
+        return Menu {
+            if siblings.isEmpty {
+                Text("没有同级条目")
+            } else {
+                ForEach(siblings) { node in
+                    Button {
+                        if node.isDirectory {
+                            jumpedGallery = GalleryJump(rel: node.relativePath)
+                        } else {
+                            jumpedDocument = DocumentRoute(project: project, file: node)
+                        }
+                    } label: {
+                        Label(
+                            node.isDirectory ? node.bundleDisplayName : node.name,
+                            systemImage: node.symbol
+                        )
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Text(name)
+                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+        }
+    }
+
+    private func buildDirectoryIndex() {
+        guard let tree = try? store.repository.scan(project: project) else { return }
+        var index: [String: [FileNode]] = [:]
+        func walk(_ nodes: [FileNode], dir: String) {
+            index[dir] = nodes
+            for node in nodes where node.isDirectory {
+                walk(node.children ?? [], dir: node.relativePath)
+            }
+        }
+        walk(tree, dir: "")
+        directoryIndex = index
+    }
+
+    /// v0.8.2：顶部控制行里的字号按钮（缩小/放大正文）。
+    private func zoomButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 30, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func compactSegmented(
+        _ titles: [String],
+        selected: Int,
+        onSelect: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 0) {
+            ForEach(titles.indices, id: \.self) { index in
+                Button {
+                    onSelect(index)
+                } label: {
+                    Text(titles[index])
+                        .font(.system(size: 12, weight: index == selected ? .semibold : .regular))
+                        .foregroundStyle(index == selected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            index == selected ? Color(uiColor: .systemBackground) : Color.clear,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+    }
+
+    private func compactCapsuleButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     /// v0.6.0：点 @引文 → 本地 literature/<slug>/ 直接打开；没有则查 Zotero 并自动拉取（PDF→Markdown）后打开

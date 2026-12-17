@@ -20,6 +20,28 @@ enum ReaderWebRuntime {
     }
 }
 
+/// v0.8.2：宿主驱动的阅读器控制——原生工具行上的「目录」「跳转」直接操作 WebView 内的阅读器。
+@MainActor
+final class ReaderBridge: ObservableObject {
+    weak var webView: WKWebView?
+
+    func toggleOutline() {
+        webView?.evaluateJavaScript("document.getElementById('outline-button')?.click()", completionHandler: nil)
+    }
+
+    func jump(toPage page: Int) {
+        let safe = max(1, page)
+        webView?.evaluateJavaScript("""
+        (() => {
+          const input = document.getElementById('page-input');
+          if (!input) return;
+          input.value = '\(safe)';
+          document.getElementById('page-form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+        })();
+        """, completionHandler: nil)
+    }
+}
+
 struct MarkdownReaderView: UIViewRepresentable {
     let source: String
     let projectRoot: URL
@@ -30,6 +52,8 @@ struct MarkdownReaderView: UIViewRepresentable {
     let originalPDFURL: URL?
     /// 点 @引文（正文里的 @slug）→ 交给宿主打开对应文献。
     var onCite: ((String) -> Void)? = nil
+    /// v0.8.2：宿主工具行的目录/翻页控制桥。
+    var bridge: ReaderBridge? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -61,12 +85,20 @@ struct MarkdownReaderView: UIViewRepresentable {
             contentWorld: .page,
             name: "rfPDF"
         )
+        // v0.8.2：隐藏阅读器自带的工具行（目录/页码/跳转已并入原生工具行）。
+        // 用文档级用户脚本注入 CSS，比 didFinish 里执行 JS 更可靠（渲染不再重建导航）。
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "const s=document.createElement('style');s.textContent='.reader-tools{display:none !important}';document.head.appendChild(s);",
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         context.coordinator.webView = webView
+        bridge?.webView = webView
         if let reader = Bundle.main.resourceURL?.appendingPathComponent("Reader", isDirectory: true) {
             let html = reader.appendingPathComponent("reader.html")
             webView.loadFileURL(html, allowingReadAccessTo: reader)
@@ -159,6 +191,11 @@ struct MarkdownReaderView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
             needsRender = true
+            // v0.8.2：阅读器自带的工具行并入原生工具行——隐藏 WebView 内的「目录/页码/跳转」行。
+            webView.evaluateJavaScript(
+                "document.querySelector('.reader-tools')?.style.display = 'none'",
+                completionHandler: nil
+            )
             renderIfReady()
         }
 

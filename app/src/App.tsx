@@ -943,6 +943,7 @@ export default function App() {
           }}
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
+          onOpenSync={() => setSyncOpen(true)}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           refreshTree={refreshTree}
@@ -1031,6 +1032,7 @@ export default function App() {
                 onInfo={setInfo}
                 onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
                 onActiveTabChange={handleActiveFile}
+                onOpenGallery={(rel) => setGalleryDir(rel)}
                 onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
               />
             ) : (

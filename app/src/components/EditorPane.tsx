@@ -735,6 +735,8 @@ interface Props {
   onInfo?: (msg: string) => void;
   /** 反向链接跳转（打开库内其他文件；anchor 为 v0.11.72 块引用跳转目标） */
   onOpenFile?: (rel: string, anchor?: string) => void;
+  /** v0.12.8：面包屑「同级目录」跳转——打开目录画廊（与 iOS 路径栏同语义） */
+  onOpenGallery?: (rel: string) => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
   onEditProjectAppearance?: (tab: "icon" | "cover") => void;
@@ -2016,7 +2018,7 @@ function NotionPage({
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance, onOpenGallery }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2975,9 +2977,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
   // v0.11.70：面包屑下拉——点层级后列出该层下所有目录与文件，可点选打开（目录可逐层下钻）
   const [crumbMenu, setCrumbMenu] = useState<{
-    /** 点选的起始层级（「返回上一级」止步处） */
-    base: string;
-    /** 当前显示的目录 */
+    /** 点选的层级 */
     rel: string;
     x: number;
     y: number;
@@ -3000,7 +3000,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
     projList(project.root, false)
-      .then((tree) => setCrumbMenu({ base: rel, rel, x: rect.left, y: rect.bottom + 4, tree }))
+      .then((tree) => setCrumbMenu({ rel, x: rect.left, y: rect.bottom + 4, tree }))
       .catch((e) => onError(`读取目录失败：${e instanceof Error ? e.message : String(e)}`));
   };
 
@@ -3232,28 +3232,25 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
               role="menu"
               onPointerDown={(e) => e.stopPropagation()}
             >
-              {crumbMenu.rel !== crumbMenu.base && (
-                <button
-                  className="notion-menu-item"
-                  onClick={() =>
-                    setCrumbMenu((m) => {
-                      if (!m) return m;
-                      const parent = m.rel.split("/").slice(0, -1).join("/");
-                      const within = !m.base || parent === m.base || parent.startsWith(`${m.base}/`);
-                      return { ...m, rel: within ? parent : m.base };
-                    })
-                  }
-                >
-                  ← 返回上一级
-                </button>
-              )}
               {(() => {
-                const items = crumbChildren(crumbMenu.tree, crumbMenu.rel);
+                const isRoot = crumbMenu.rel === "";
+                const parent = crumbMenu.rel.split("/").slice(0, -1).join("/");
+                // v0.12.8：只列「与当前节点同级的其它条目」（与 iOS 路径栏一致），
+                // 并排除当前打开的文档；目录条目点击后打开目录画廊。
+                const items = (isRoot
+                  ? crumbChildren(crumbMenu.tree, "")
+                  : crumbChildren(crumbMenu.tree, parent).filter((it) => it.rel !== crumbMenu.rel))
+                  .filter((it) => it.rel !== active);
                 const dirs = items.filter((it) => it.kind === "dir");
                 const files = items.filter((it) => it.kind === "file");
-                if (items.length === 0) return <p className="notion-menu-item opacity-50">（空目录）</p>;
                 return (
                   <>
+                    {!isRoot && <p className="notion-menu-item opacity-50">同级条目</p>}
+                    {items.length === 0 && (
+                      <p className="notion-menu-item opacity-50">
+                        {isRoot ? "（空目录）" : "（没有同级条目）"}
+                      </p>
+                    )}
                     {[...dirs, ...files].map((it) => (
                       <button
                         key={it.id}
@@ -3261,10 +3258,10 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                         role="menuitem"
                         title={it.rel}
                         onClick={() => {
+                          setCrumbMenu(null);
                           if (it.kind === "dir") {
-                            setCrumbMenu((m) => (m ? { ...m, rel: it.rel } : m));
+                            onOpenGallery?.(it.rel);
                           } else {
-                            setCrumbMenu(null);
                             openRel(it.rel);
                           }
                         }}
@@ -3279,7 +3276,6 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                           )}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-left">{it.name}</span>
-                        {it.rel === active && <span className="shrink-0 text-[10px]" style={{ color: "var(--accent)" }}>●</span>}
                         {it.kind === "dir" && <span className="shrink-0 opacity-40">›</span>}
                       </button>
                     ))}

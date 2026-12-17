@@ -189,6 +189,23 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
 
 // ---------- git 历史（阶段 1 欠账：历史查看与单文件恢复） ----------
 
+/// v0.12.8：快照/历史前确保项目自带 `.git`（导入项目、旧项目可能没有，
+/// 或项目位于其它仓库内部但自身未初始化）。缺失时按项目创建同一规范初始化
+/// （本地身份兜底 + 空基线提交），避免“not a git repository”或误操作父仓库。
+pub(crate) fn ensure_git_repo(root: &str) -> Result<(), String> {
+    let git_dir = std::path::Path::new(root).join(".git");
+    if git_dir.exists() {
+        return Ok(());
+    }
+    let _ = crate::git_stdout(root, &["init", "-b", "main"]);
+    if crate::git_stdout(root, &["config", "user.email"]).is_err() {
+        let _ = crate::git_stdout(root, &["config", "user.email", "research-hub@local"]);
+        let _ = crate::git_stdout(root, &["config", "user.name", "FusionNotes"]);
+    }
+    let _ = crate::git_stdout(root, &["commit", "--allow-empty", "-m", "ResearchFusion 初始化"]);
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommit {
@@ -200,6 +217,7 @@ pub struct GitCommit {
 /// 快照列表（新→旧）
 #[tauri::command]
 pub fn git_log(root: String, limit: u32) -> Result<Vec<GitCommit>, String> {
+    ensure_git_repo(&root)?;
     let out = crate::git_stdout(
         &root,
         &[

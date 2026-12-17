@@ -17,6 +17,10 @@ private func promptPrefix(_ prompt: String) -> String {
 struct AgentChatView: View {
     @EnvironmentObject private var store: LibraryStore
     let route: AgentChatRoute
+    /// v0.8.2：全局悬浮条（由 HomeView 显式下发）。
+    var padBar: PadBarChrome? = nil
+    /// v0.8.2：侧栏开关。
+    var padSidebar: PadSidebarControl? = nil
 
     @State private var session: AgentSession?
     @State private var input = ""
@@ -73,7 +77,12 @@ struct AgentChatView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(session?.title ?? route.title)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(PadSidebarToggleToolbar())
+        .overlay {
+            if let padBar {
+                PadBarHost(chrome: padBar)
+            }
+        }
+        .modifier(PadSidebarToolbar(control: padSidebar))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -87,7 +96,7 @@ struct AgentChatView: View {
         }
         .safeAreaInset(edge: .bottom) { composer }
         .navigationDestination(item: $exportedDocument) { route in
-            DocumentView(project: route.project, file: route.file)
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
         }
         .task { load() }
         .alert("操作未完成", isPresented: Binding(get: { loadError != nil }, set: { if !$0 { loadError = nil } })) {

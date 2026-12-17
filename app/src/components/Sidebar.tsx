@@ -25,7 +25,7 @@ import { runProjectFusion } from "../lib/fusion";
 import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import FileTypeIcon from "./FileTypeIcon";
-import { tablerName } from "../lib/projectAppearance";
+import { tablerName, tablerValue } from "../lib/projectAppearance";
 // v0.12.7：收藏存储抽到 lib/favorites——画廊标题栏 ☆ 与侧栏「收藏页面」读写同一份，
 // 通过 FAVS_CHANGED_EVENT 即时同步
 import { FAVS_CHANGED_EVENT, loadFavs, notifyFavsChanged, saveFavs, toggleFavIn } from "../lib/favorites";
@@ -34,6 +34,18 @@ import { FAVS_CHANGED_EVENT, loadFavs, notifyFavsChanged, saveFavs, toggleFavIn 
 const SHOW_HIDDEN_KEY = "researchfusion.showHidden";
 function loadShowHidden(): boolean {
   return localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
+}
+
+/** v0.12.8：最近行按「文档所属类型」出图标（与 iOS v0.8.2 同口径）：
+ *  文献用书、笔记用笔记本，其余按扩展名。 */
+function recentGlyph(rel: string) {
+  if (rel.startsWith("literature/")) {
+    return <TablerIcon icon={tablerValue("book")} size={13} className="file-type-icon" />;
+  }
+  if (rel.startsWith("notes/")) {
+    return <TablerIcon icon={tablerValue("notebook")} size={13} className="file-type-icon" />;
+  }
+  return <FileTypeIcon fileName={rel} />;
 }
 
 interface Props {
@@ -49,6 +61,8 @@ interface Props {
   onToggleFavorite: (root: string) => void;
   onEditAppearance: (root: string, tab: "icon" | "cover") => void;
   onOpenProject: () => void;
+  /** v0.12.8：全库 WebDAV 同步入口（项目分区标题旁） */
+  onOpenSync: () => void;
   onNewProject: () => void;
   onOpenPalette: () => void;
   refreshTree: number;
@@ -363,6 +377,7 @@ export default function Sidebar(props: Props) {
     onToggleFavorite,
     onEditAppearance,
     onOpenProject,
+    onOpenSync,
     // v0.11.78：新建项目按钮已撤除（用户定案）——prop 保留兼容 App 传参，组件内不再消费
     onOpenPalette,
     refreshTree,
@@ -391,8 +406,7 @@ export default function Sidebar(props: Props) {
   }, []);
   // 项目树是单项目手风琴：目录与箭头共用唯一的展开根路径，切换项目时旧项目立即恢复右箭头。
   const [expandedProjectRoot, setExpandedProjectRoot] = useState<string | null>(null);
-  // v0.12.4：最爱项目行也可展开（悬停星号换 >，点击选中并逐级展开树，行为与项目分类相同）
-  const [favExpandedRoot, setFavExpandedRoot] = useState<string | null>(null);
+  // v0.12.4：最爱项目行也可展开（悬停星号换 >，点击选中并逐级展开树，行为与项目分类相同）——v0.12.8 最爱分区已撤除
   const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; project: ProjectMeta } | null>(null);
   const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -760,14 +774,13 @@ export default function Sidebar(props: Props) {
   const visibleProjects = projects.filter((project) =>
     project.name.toLowerCase().includes(projectQuery.trim().toLowerCase()),
   );
-  const favoriteProjects = projects.filter((project) => project.favorite);
 
   const renderProjectActions = () => (
     <div className="notion-project-tree">
       {/* v0.11.79：最爱项目区挪到侧栏顶层（最近之后、项目之前），不再嵌在项目树里 */}
       {favorites.length > 0 && (
         <div className="notion-sidebar-section">
-          <p className="notion-sidebar-label">收藏页面</p>
+          <p className="notion-sidebar-label">收藏</p>
           {favorites.map((rel) => (
             <div key={rel} className="notion-nav-row group">
               <button
@@ -893,9 +906,15 @@ export default function Sidebar(props: Props) {
     }
     d.moved = true;
     setDockDragging(true);
-    const cx = Math.min(Math.max(d.baseCx + dx, DOCK_HALF), w - DOCK_HALF);
-    const cy = Math.min(Math.max(d.baseCy + dy, DOCK_HALF), h - DOCK_HALF);
-    const next: DockState = { ...dockRef.current, mode: "float", fx: cx / w, fy: cy / h };
+    // v0.12.8：拖动中按位移主方向实时切换横/竖（与 iOS 一致）；
+    // 并按药丸当前实际尺寸钳制中心点，拖动过程不会滑出工作区。
+    const vertical = Math.abs(dx) > Math.abs(dy);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const halfW = rect.width / 2;
+    const halfH = rect.height / 2;
+    const cx = Math.min(Math.max(d.baseCx + dx, halfW + 6), w - halfW - 6);
+    const cy = Math.min(Math.max(d.baseCy + dy, halfH + 6), h - halfH - 6);
+    const next: DockState = { ...dockRef.current, mode: "float", fx: cx / w, fy: cy / h, vertical };
     dockRef.current = next;
     setDock(next);
   };
@@ -944,6 +963,15 @@ export default function Sidebar(props: Props) {
           onPointerUp={onDockPointerUp}
           onPointerCancel={() => { dockDragRef.current = null; setDockDragging(false); }}
         >
+          {/* v0.12.8：拖动手柄——与 iOS 一致，仅作视觉提示；拖动仍由整条药丸的指针事件处理，
+              长按/点击该区域不会弹出任何菜单 */}
+          <span className={`notion-dock-handle${dockPos?.vertical ? " is-v" : ""}`} aria-hidden>
+            <svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor">
+              <circle cx="3" cy="4" r="1.1" /><circle cx="7" cy="4" r="1.1" />
+              <circle cx="3" cy="8" r="1.1" /><circle cx="7" cy="8" r="1.1" />
+              <circle cx="3" cy="12" r="1.1" /><circle cx="7" cy="12" r="1.1" />
+            </svg>
+          </span>
           {/* v0.11.94：AI 按钮独立入口；v0.12.8 改为开关式——面板展开时灰底反白，再点收起 */}
           <button
             className={`notion-tool-button${aiOpen ? " is-active" : ""}`}
@@ -1064,7 +1092,7 @@ export default function Sidebar(props: Props) {
                     onOpenFile(f.rel);
                   }}
                 >
-                  <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}><FileTypeIcon fileName={f.rel} /></span>
+                  <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}>{recentGlyph(f.rel)}</span>
                   <span className="min-w-0 flex-1 truncate text-left">{f.rel.split("/").pop()}</span>
                   <span className="ml-1 shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
                     {projects.find((p) => p.root === f.root)?.name}
@@ -1075,54 +1103,22 @@ export default function Sidebar(props: Props) {
           );
         })()}
 
-        {/* v0.11.79：项目「最爱」与「最近」同级，位于最近之后、项目之前。
-            v0.12.4：最爱行升级为可展开树——悬停星号换成 >（与项目行同槽代替语义），
-            点击 > 选中该项目并在最爱分类下逐级展开其目录树，行为与项目分类一致 */}
-        {favoriteProjects.length > 0 && (
-          <div className="notion-sidebar-section">
-            <p className="notion-sidebar-label">最爱</p>
-            {favoriteProjects.map((item) => {
-              const selected = item.root === activeRoot;
-              const expanded = selected && favExpandedRoot === item.root;
-              return (
-                <div key={item.root}>
-                  <div className={`notion-project-row group ${selected ? "is-active" : ""}`}>
-                    <span className="notion-project-icon-slot">
-                      <button
-                        className={`notion-project-chevron ${expanded ? "is-expanded" : ""}`}
-                        aria-label={expanded ? `折叠 ${item.name}` : `展开 ${item.name}`}
-                        aria-expanded={expanded}
-                        onClick={() => {
-                          onSelect(item.root);
-                          setFavExpandedRoot((current) => (current === item.root ? null : item.root));
-                        }}
-                      >
-                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
-                      </button>
-                      <span className="notion-project-glyph notion-nav-star" style={{ width: 18, height: 18 }}>★</span>
-                    </span>
-                    <button className="notion-project-select" onClick={() => onSelect(item.root)} title={item.root}>
-                      <span className="truncate">{item.name}</span>
-                    </button>
-                  </div>
-                  {expanded && (
-                    <div className="notion-project-tree">
-                      <TreeRows items={tree} depth={0} ctx={{
-                        open, toggle, chevronToggle, onOpenFile, onContext, onOpenGallery, bundleOpen, favSet: new Set(favorites), editing, editValue,
-                        setEditValue, submitEdit: () => void submitEdit(), cancelEdit,
-                      }} />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        {/* v0.12.8：「最爱」项目分区撤除（用户定案，与 iOS 两端统一）——项目星标仍可在
+            项目右键菜单设置，侧栏统一用「收藏」（文件/目录收藏）呈现。 */}
 
         <div className="notion-sidebar-section">
           <div className="notion-sidebar-heading">
             <p className="notion-sidebar-label">项目</p>
             <div className="flex items-center gap-0.5">
+              {/* v0.12.8：全库 WebDAV 同步入口（与 iOS 一致，放在项目分区「+」旁） */}
+              <button className="notion-row-action" onClick={onOpenSync} title="WebDAV 同步（全部项目）" aria-label="WebDAV 同步">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M13.2 6.3A5.4 5.4 0 0 0 4 4.7" />
+                  <path d="M3.6 1.9v2.9h2.9" />
+                  <path d="M2.8 9.7a5.4 5.4 0 0 0 9.2 1.6" />
+                  <path d="M12.4 14.1v-2.9H9.5" />
+                </svg>
+              </button>
               {/* v0.11.77：lucide-folder-plus 图标（原 ＋ 字形）；v0.11.78：新建项目按钮撤除（用户定案） */}
               <button className="notion-row-action" onClick={onOpenProject} title="打开项目目录" aria-label="打开项目目录">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>

@@ -13,45 +13,200 @@ struct FavoriteGalleryRoute: Hashable {
     let rel: String
 }
 
-/// v0.8.1：详情列常驻的侧栏开关。HomeView 在 padDetail 上注入环境，任意层级的
-/// 推入页面（项目 / 子目录画廊 / 文档 / AI 对话）只要挂上本 modifier 就能显示同一按钮，
-/// 侧栏收起时也常驻（图标变为 sidebar.left），保证随时召唤回侧栏。
-struct PadSidebarToggleToolbar: ViewModifier {
-    @Environment(\.padSidebarToggle) private var toggle
-    @Environment(\.padSidebarVisible) private var visible
+/// v0.8.2：全局悬浮条的下发参数。iOS 26/27 的 NavigationStack 推入页不继承栈外层
+/// 环境/叠加层，且推入页不会随父状态重渲染；因此这里只下发两种朝向的按钮与停靠回写，
+/// 拖动位移、实时朝向、吸附全部由每页的 PadBarHost 用本地状态处理（不会冻结）。
+struct PadBarChrome {
+    let horizontalButtons: AnyView
+    let verticalButtons: AnyView
+    let edge: PadBarEdge
+    /// 松手吸附后回写全局停靠边（AppStorage）。
+    let onCommitEdge: (PadBarEdge) -> Void
+}
 
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if let toggle {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: toggle) {
-                        Image(systemName: visible ? "sidebar.right" : "sidebar.left")
+/// v0.8.2：侧栏开关（放详情列导航栏左上角，由 HomeView 显式逐层下发）。
+struct PadSidebarControl {
+    let collapsed: Bool
+    let action: () -> Void
+}
+
+/// v0.8.2：悬浮条宿主——停靠菜单、跟手拖动、实时横/竖、越界限制全部本地化。
+/// 拖拽采用「锚点定位」：起手时固定条中心，随后按手指位移移动，方向翻转时
+/// 只换朝向、不再按停靠边重新居中，因此始终贴在手指下；高优先级拖动手势
+/// 保证从按钮上起手也能拖。
+struct PadBarHost: View {
+    let chrome: PadBarChrome
+    @State private var offset: CGSize = .zero
+    @State private var barSize: CGSize = .zero
+    @State private var localEdge: PadBarEdge?
+    @State private var previewVertical: Bool?
+    @State private var dragAnchor: CGPoint?
+
+    private var edge: PadBarEdge { localEdge ?? chrome.edge }
+    private var vertical: Bool { previewVertical ?? edge.isVertical }
+
+    var body: some View {
+        GeometryReader { geo in
+            PadDockBar(
+                axis: vertical ? .vertical : .horizontal,
+                buttons: vertical ? chrome.verticalButtons : chrome.horizontalButtons,
+                onDock: { target in dock(to: target) }
+            )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { barSize = proxy.size }
+                        .onChange(of: proxy.size) { _, newSize in barSize = newSize }
+                }
+            )
+            .position(center(in: geo.size))
+            .opacity(barSize == .zero ? 0 : 1)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { value in
+                        if dragAnchor == nil {
+                            dragAnchor = baseCenter(in: geo.size)
+                        }
+                        offset = value.translation
+                        previewVertical = abs(value.translation.width) > abs(value.translation.height)
                     }
-                    .keyboardShortcut("\\", modifiers: [.command])
-                    .accessibilityLabel(visible ? "收起侧栏" : "展开侧栏")
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        let target: PadBarEdge? = max(abs(dx), abs(dy)) > 40
+                            ? (abs(dx) > abs(dy)
+                                ? (dx > 0 ? .right : .left)
+                                : (dy > 0 ? .bottom : .top))
+                            : nil
+                        let newEdge = target ?? edge
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            offset = .zero
+                            dragAnchor = nil
+                            localEdge = newEdge
+                            previewVertical = newEdge.isVertical
+                        } completion: {
+                            previewVertical = nil
+                        }
+                        if let target { chrome.onCommitEdge(target) }
+                    }
+            )
+        }
+    }
+
+    private func dock(to target: PadBarEdge) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            localEdge = target
+            offset = .zero
+            dragAnchor = nil
+            previewVertical = nil
+        }
+        chrome.onCommitEdge(target)
+    }
+
+    /// 停靠边对应的「静止中心点」。
+    private func baseCenter(in size: CGSize) -> CGPoint {
+        guard barSize.width > 0, barSize.height > 0 else {
+            return CGPoint(x: size.width / 2, y: size.height / 2)
+        }
+        let inset: CGFloat = 12
+        switch edge {
+        case .bottom:
+            return CGPoint(x: size.width / 2, y: size.height - barSize.height / 2 - inset)
+        case .top:
+            return CGPoint(x: size.width / 2, y: barSize.height / 2 + inset)
+        case .left:
+            return CGPoint(x: barSize.width / 2 + inset, y: size.height / 2)
+        case .right:
+            return CGPoint(x: size.width - barSize.width / 2 - inset, y: size.height / 2)
+        }
+    }
+
+    /// 拖动中＝锚点 + 手指位移（按条尺寸钳制在工作区内）；静止时回到停靠边中心。
+    private func center(in size: CGSize) -> CGPoint {
+        let base = baseCenter(in: size)
+        guard dragAnchor != nil || offset != .zero else { return base }
+        let anchor = dragAnchor ?? base
+        let rawX = anchor.x + offset.width
+        let rawY = anchor.y + offset.height
+        let halfW = max(barSize.width / 2, 20) + 8
+        let halfH = max(barSize.height / 2, 20) + 8
+        return CGPoint(
+            x: min(max(rawX, halfW), max(size.width - halfW, halfW)),
+            y: min(max(rawY, halfH), max(size.height - halfH, halfH))
+        )
+    }
+}
+
+/// v0.8.2：停靠坞本体（手柄 + 按钮 + 停靠菜单）。菜单只挂按钮区，手柄仅用于拖动。
+struct PadDockBar: View {
+    let axis: Axis
+    let buttons: AnyView
+    let onDock: (PadBarEdge) -> Void
+
+    var body: some View {
+        let layout: AnyLayout = axis == .horizontal
+            ? AnyLayout(HStackLayout(spacing: 2))
+            : AnyLayout(VStackLayout(spacing: 2))
+        layout {
+            PadDragHandle(axis: axis)
+            buttons
+                .contextMenu {
+                    ForEach(PadBarEdge.allCases, id: \.self) { target in
+                        Button {
+                            onDock(target)
+                        } label: {
+                            Label("停靠到\(target.title)", systemImage: target.symbol)
+                        }
+                    }
+                }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+    }
+}
+
+/// v0.8.2：六点拖动手柄（横向停靠时在最左，纵向停靠时在最上）。
+struct PadDragHandle: View {
+    let axis: Axis
+
+    var body: some View {
+        VStack(spacing: 2.5) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2.5) {
+                    Circle().frame(width: 2.5, height: 2.5)
+                    Circle().frame(width: 2.5, height: 2.5)
                 }
             }
         }
+        .foregroundStyle(Color.secondary.opacity(0.55))
+        .frame(width: axis == .horizontal ? 18 : 50, height: axis == .horizontal ? 50 : 18)
+        .contentShape(Rectangle())
+        .accessibilityLabel("拖动工具条")
     }
 }
 
-private struct PadSidebarToggleKey: EnvironmentKey {
-    static let defaultValue: (() -> Void)? = nil
-}
+/// v0.8.2：详情列左上角的侧栏开关（导航栏 leading；任意推入层级、侧栏收起后都在）。
+struct PadSidebarToolbar: ViewModifier {
+    let control: PadSidebarControl?
 
-private struct PadSidebarVisibleKey: EnvironmentKey {
-    static let defaultValue: Bool = true
-}
-
-extension EnvironmentValues {
-    var padSidebarToggle: (() -> Void)? {
-        get { self[PadSidebarToggleKey.self] }
-        set { self[PadSidebarToggleKey.self] = newValue }
-    }
-
-    var padSidebarVisible: Bool {
-        get { self[PadSidebarVisibleKey.self] }
-        set { self[PadSidebarVisibleKey.self] = newValue }
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if let control {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: control.action) {
+                        Image(systemName: control.collapsed ? "sidebar.left" : "sidebar.right")
+                    }
+                    .keyboardShortcut("\\", modifiers: [.command])
+                    .accessibilityLabel(control.collapsed ? "展开侧栏" : "收起侧栏")
+                }
+            }
+        }
     }
 }
 
@@ -67,7 +222,7 @@ private enum PadSelection: Hashable {
 
 /// v0.7.3：iPad 全局悬浮工具条的停靠边缘。拖到哪条边就吸附到哪条边，
 /// 也可用长按菜单直接选；位置持久化在 AppStorage。
-private enum PadBarEdge: String, CaseIterable {
+enum PadBarEdge: String, CaseIterable {
     case bottom, top, left, right
 
     var title: String {
@@ -104,11 +259,10 @@ private enum PadBarEdge: String, CaseIterable {
     }
     /// 停靠左右边缘时悬浮条改纵向排布。
     var barAxis: Axis {
-        switch self {
-        case .bottom, .top: return .horizontal
-        case .left, .right: return .vertical
-        }
+        isVertical ? .vertical : .horizontal
     }
+
+    var isVertical: Bool { self == .left || self == .right }
 }
 
 struct HomeView: View {
@@ -147,8 +301,6 @@ struct HomeView: View {
     @State private var padProjectFilter = ""
     /// v0.7.3：悬浮工具条停靠边缘（详情列四边缘），拖动或长按菜单切换。
     @AppStorage("rf.pad.barEdge") private var padBarEdgeRaw = PadBarEdge.bottom.rawValue
-    /// 拖动悬浮条过程中的实时位移（松手归零，吸附动画接管）。
-    @GestureState private var padBarDrag: CGSize = .zero
 
     /// 当前停靠边缘（AppStorage 原始串兜底解析）。
     private var padBarEdge: PadBarEdge {
@@ -160,6 +312,13 @@ struct HomeView: View {
         let project: ResearchProject
         let file: FileNode
         var id: String { "\(project.id.uuidString)::\(file.relativePath)" }
+    }
+
+    /// v0.8.1：最近列表按「文档所属类型」出图标——文献用书、笔记用笔记本，其余沿用文件图标。
+    private func recentSymbol(for file: FileNode) -> String {
+        if file.relativePath.hasPrefix("literature/") { return "book" }
+        if file.relativePath.hasPrefix("notes/") { return "note.text" }
+        return file.symbol
     }
 
     /// v0.8.1：悬浮条所在的「项目上下文」——选中项目（含从其推入的子目录/文档）时非 nil。
@@ -328,7 +487,30 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.2), value: store.notice)
         .animation(.easeInOut(duration: 0.2), value: store.syncInProgress)
         .animation(.easeInOut(duration: 0.2), value: store.quickNoteProgress)
-        .task { store.refreshProjectAppearances() }
+        .task {
+            store.refreshProjectAppearances()
+            #if DEBUG
+            // 本地 UI 验证用：SIMCTL_CHILD_RF_DEBUG_GALLERY=literature
+            // SIMCTL_CHILD_RF_DEBUG_PROJECT="Nonlocal Hamiltonian" 启动后直达子目录画廊；
+            // 只给 RF_DEBUG_PROJECT 则直达项目页。
+            if let wanted = ProcessInfo.processInfo.environment["RF_DEBUG_PROJECT"] {
+                let dir = ProcessInfo.processInfo.environment["RF_DEBUG_GALLERY"] ?? ""
+                if let project = store.projects.first(where: { $0.name == wanted }) {
+                    if dir.isEmpty {
+                        padSelection = .project(project.id)
+                    } else {
+                        padSelection = .gallery(projectID: project.id, rel: dir)
+                    }
+                    // SIMCTL_CHILD_RF_DEBUG_FILE=literature/xxx/paper.md 直接推入文档页。
+                    if let rel = ProcessInfo.processInfo.environment["RF_DEBUG_FILE"], !rel.isEmpty {
+                        let name = (rel as NSString).lastPathComponent
+                        let node = FileNode(relativePath: rel, name: name, isDirectory: false, children: nil)
+                        activeDocument = DocumentRoute(project: project, file: node)
+                    }
+                }
+            }
+            #endif
+        }
     }
 
     private var errorPresented: Binding<Bool> {
@@ -378,12 +560,8 @@ struct HomeView: View {
         } detail: {
             // v0.8.1：全局统一一条悬浮工具条（用户定案）——首页 / 项目 / 子目录画廊 / 文档
             // 全部常驻；项目页自己的工具条在 regular 宽度不再渲染，避免叠两条。
+            // v0.8.2：悬浮条改为显式参数下发（见 PadBarChrome），推入页不再丢失。
             padDetail
-                .overlay(alignment: padBarEdge.alignment) {
-                    padDockableBar
-                }
-                .environment(\.padSidebarToggle, { togglePadSidebar() })
-                .environment(\.padSidebarVisible, padColumnVisibility != .detailOnly)
         }
         .onChange(of: padSelection) { _, selection in
             // 与 iPhone 点进项目同一行为：记入最近打开的项目。
@@ -421,37 +599,19 @@ struct HomeView: View {
     /// v0.7.3：详情列上的可停靠悬浮条。拖动换边（按位移主方向吸附到
     /// 上/下/左/右），或长按条背景弹出四边停靠菜单；停靠边缘持久化，
     /// 重启后保持在原位。
-    private var padDockableBar: some View {
-        quickToolsBar(axis: padBarEdge.barAxis)
-            .offset(padBarDrag)
-            .padding(padBarEdge.padding)
-            .contextMenu {
-                ForEach(PadBarEdge.allCases, id: \.self) { edge in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { padBarEdge = edge }
-                    } label: {
-                        Label("停靠到\(edge.title)", systemImage: edge.symbol)
-                    }
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 18)
-                    .updating($padBarDrag) { value, state, _ in
-                        state = value.translation
-                    }
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard max(abs(dx), abs(dy)) > 30 else { return }
-                        let target: PadBarEdge = abs(dx) > abs(dy)
-                            ? (dx > 0 ? .right : .left)
-                            : (dy > 0 ? .bottom : .top)
-                        guard target != padBarEdge else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            padBarEdge = target
-                        }
-                    }
-            )
+    private var padSidebarControl: PadSidebarControl {
+        PadSidebarControl(collapsed: padColumnVisibility == .detailOnly) {
+            togglePadSidebar()
+        }
+    }
+
+    private var padBarChrome: PadBarChrome {
+        PadBarChrome(
+            horizontalButtons: AnyView(quickToolButtons(axis: .horizontal)),
+            verticalButtons: AnyView(quickToolButtons(axis: .vertical)),
+            edge: padBarEdge,
+            onCommitEdge: { padBarEdge = $0 }
+        )
     }
 
     /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，库级操作
@@ -486,6 +646,7 @@ struct HomeView: View {
                 Text("ResearchFusion")
                     .font(.system(size: 20, weight: .bold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.72)
                 Spacer(minLength: 0)
                 Menu {
                     Button { runLibrarySync(.merge) } label: {
@@ -514,8 +675,33 @@ struct HomeView: View {
                 .disabled(store.syncInProgress)
                 .accessibilityLabel("更多功能")
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, 37) // 与「全部项目」分区头的加号对齐
             .padding(.vertical, 12)
+            // v0.8.1：筛选框从系统 searchable（会顶到 RF 行上方）改为自绘，
+            // 顺序为 RF 行 → 筛选框 → 分区列表（用户定案）。
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("筛选项目", text: $padProjectFilter)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                if !padProjectFilter.isEmpty {
+                    Button { padProjectFilter = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除筛选")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
                 List(selection: $padSelection) {
                 Section {
                     Label("首页", systemImage: "house")
@@ -528,7 +714,7 @@ struct HomeView: View {
                             .foregroundStyle(.tertiary)
                     } else {
                         ForEach(pages.prefix(5)) { item in
-                            Label(item.file.name.deletingPathExtension, systemImage: item.file.symbol)
+                            Label(item.file.name.deletingPathExtension, systemImage: recentSymbol(for: item.file))
                                 .tag(PadSelection.page(projectID: item.project.id, rel: item.file.relativePath))
                         }
                     }
@@ -606,7 +792,6 @@ struct HomeView: View {
                 }
             }
             .listStyle(.sidebar)
-            .searchable(text: $padProjectFilter, prompt: "筛选项目")
             }
         // v0.7.1：移除系统默认加在侧栏的收起按钮——详情列已有我们自己的收起按钮（⌘\），
         // 只留那一个（iOS 17 起官方 API toolbar(removing: .sidebarToggle)）。
@@ -622,9 +807,11 @@ struct HomeView: View {
                 switch selection {
                 case .home:
                     padHome
+                        .overlay { PadBarHost(chrome: padBarChrome) }
+                        .modifier(PadSidebarToolbar(control: padSidebarControl))
                 case .project(let id):
                     if let project = store.project(id: id) {
-                        ProjectDetailView(projectID: project.id)
+                        ProjectDetailView(projectID: project.id, padBar: padBarChrome, padSidebar: padSidebarControl)
                     } else {
                         ContentUnavailableView(
                             "项目不存在",
@@ -636,7 +823,7 @@ struct HomeView: View {
                     if let item = recentPageItems.first(where: {
                         $0.project.id == projectID && $0.file.relativePath == rel
                     }) {
-                        DocumentView(project: item.project, file: item.file)
+                        DocumentView(project: item.project, file: item.file, padBar: padBarChrome, padSidebar: padSidebarControl)
                     } else {
                         ContentUnavailableView(
                             "页面不存在",
@@ -647,7 +834,7 @@ struct HomeView: View {
                 case .gallery(let projectID, let rel):
                     // v0.8.0：侧栏收藏的目录直达子目录画廊。
                     if store.project(id: projectID) != nil {
-                        SubdirGalleryView(projectID: projectID, dirRel: rel)
+                        SubdirGalleryView(projectID: projectID, dirRel: rel, padBar: padBarChrome, padSidebar: padSidebarControl)
                     } else {
                         ContentUnavailableView(
                             "项目不存在",
@@ -658,14 +845,11 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(item: $activeDocument) { route in
-                DocumentView(project: route.project, file: route.file)
+                DocumentView(project: route.project, file: route.file, padBar: padBarChrome, padSidebar: padSidebarControl)
             }
             .navigationDestination(item: $activeChat) { route in
-                AgentChatView(route: route)
+                AgentChatView(route: route, padBar: padBarChrome, padSidebar: padSidebarControl)
             }
-            // v0.8.1：侧栏开关改为各层级页面自带（见 PadSidebarToggleToolbar），
-            // 这里只给详情列根内容挂上；推入页面在自己的 body 里挂同一 modifier。
-            .modifier(PadSidebarToggleToolbar())
         }
     }
 
@@ -706,7 +890,7 @@ struct HomeView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack(spacing: 8) {
-                                        Image(systemName: item.file.symbol)
+                                        Image(systemName: recentSymbol(for: item.file))
                                             .font(.system(size: 15, weight: .medium))
                                             .foregroundStyle(Color.accentColor)
                                         Text(item.file.name.deletingPathExtension)
@@ -917,7 +1101,7 @@ struct HomeView: View {
                     activeDocument = DocumentRoute(project: item.project, file: item.file)
                 } label: {
                     NotionRow(
-                        symbol: item.file.symbol,
+                        symbol: recentSymbol(for: item.file),
                         title: item.file.name.deletingPathExtension,
                         accessory: .chevron
                     )
@@ -1027,12 +1211,26 @@ struct HomeView: View {
         }
     }
 
-    /// v0.7.3：axis 参数供 iPad 停靠左/右边缘时纵向排布；iPhone 恒为横向（默认实参，调用处不变）。
+    /// v0.7.3：axis 参数供停靠左/右边缘时纵向排布；iPhone 恒为横向（默认实参，调用处不变）。
+    /// v0.8.2：iPad 的可停靠条改由 PadBarHost/PadDockBar 负责手柄与停靠菜单，这里只供 iPhone 使用。
     private func quickToolsBar(axis: Axis = .horizontal) -> some View {
+        quickToolButtons(axis: axis)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+    }
+
+    @ViewBuilder
+    private func quickToolButtons(axis: Axis) -> some View {
         let layout: AnyLayout = axis == .horizontal
             ? AnyLayout(HStackLayout(spacing: 2))
             : AnyLayout(VStackLayout(spacing: 2))
-        return layout {
+        layout {
             // v0.8.1：项目上下文（项目页 / 子目录 / 文档）常驻「新建笔记」，
             // 与桌面工具坞一致；首页（无项目上下文）不显示。
             if padActiveProject != nil {
@@ -1080,7 +1278,7 @@ struct HomeView: View {
                     Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
                 }
                 Button { pendingMirror = .mirrorRemote } label: {
-                    Label("以远程为准（同步全部）", systemImage: "arrow.down.to.line")
+                    Label("以远端为准（同步全部）", systemImage: "arrow.down.to.line")
                 }
             } label: {
                 quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
@@ -1103,14 +1301,6 @@ struct HomeView: View {
             .disabled(store.syncInProgress)
             .accessibilityLabel("更多功能")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 
     private func quickToolLabel(symbol: String, title: String, active: Bool = false) -> some View {

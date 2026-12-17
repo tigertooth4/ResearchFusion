@@ -17,6 +17,10 @@ struct ProjectDetailView: View {
     /// v0.8.1：iPad（regular）用详情列全局悬浮条，这里不再叠项目工具条；iPhone 保留。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let projectID: UUID
+    /// v0.8.2：全局悬浮条（推入页不继承外层叠加层，由 HomeView 逐级显式下发）。
+    var padBar: PadBarChrome? = nil
+    /// v0.8.2：详情列左上角的侧栏开关。
+    var padSidebar: PadSidebarControl? = nil
     @State private var nodes: [FileNode] = []
     @State private var loadError: String?
     @State private var showNewFile = false
@@ -61,7 +65,12 @@ struct ProjectDetailView: View {
 
     var body: some View {
         presentationStage
-            .modifier(PadSidebarToggleToolbar())
+            .overlay {
+                if let padBar {
+                    PadBarHost(chrome: padBar)
+                }
+            }
+            .modifier(PadSidebarToolbar(control: padSidebar))
     }
 
     private var navigationStage: some View {
@@ -149,11 +158,11 @@ struct ProjectDetailView: View {
             }
         }
         .navigationDestination(item: $activeDocument) { route in
-            DocumentView(project: route.project, file: route.file)
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
         }
         // v0.7.4：卡片模式下目录卡 → 子目录画廊
         .navigationDestination(for: String.self) { rel in
-            SubdirGalleryView(projectID: projectID, dirRel: rel)
+            SubdirGalleryView(projectID: projectID, dirRel: rel, padBar: padBar, padSidebar: padSidebar)
         }
         .task(id: project?.relativePath) {
             reload()
@@ -1451,6 +1460,10 @@ struct SubdirGalleryView: View {
     @EnvironmentObject private var store: LibraryStore
     let projectID: UUID
     let dirRel: String
+    /// v0.8.2：全局悬浮条（由 HomeView / 上层页面显式下发）。
+    var padBar: PadBarChrome? = nil
+    /// v0.8.2：侧栏开关。
+    var padSidebar: PadSidebarControl? = nil
     @State private var nodes: [FileNode] = []
     @State private var viewMode: GalleryViewMode = (UserDefaults.standard.string(forKey: galleryViewModeKey) ?? "list") == "cards" ? .cards : .list
     @State private var expandedBundles: Set<String> = []
@@ -1715,7 +1728,12 @@ struct SubdirGalleryView: View {
 
     var body: some View {
         galleryStage2
-            .modifier(PadSidebarToggleToolbar())
+            .overlay {
+                if let padBar {
+                    PadBarHost(chrome: padBar)
+                }
+            }
+            .modifier(PadSidebarToolbar(control: padSidebar))
     }
 
     private var galleryStage1: some View {
@@ -1774,10 +1792,10 @@ struct SubdirGalleryView: View {
             }
         }
         .navigationDestination(item: $activeDocument) { route in
-            DocumentView(project: route.project, file: route.file)
+            DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
         }
         .navigationDestination(for: String.self) { rel in
-            SubdirGalleryView(projectID: projectID, dirRel: rel)
+            SubdirGalleryView(projectID: projectID, dirRel: rel, padBar: padBar, padSidebar: padSidebar)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
             guard let project, case .success(let urls) = result else { return }
@@ -1928,7 +1946,7 @@ struct SubdirGalleryView: View {
     private func tableContent(project: ResearchProject) -> some View {
         VStack(spacing: 0) {
             tableHeader
-            Divider()
+            hairline
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if sortedNodes.isEmpty {
@@ -1940,7 +1958,7 @@ struct SubdirGalleryView: View {
                     } else {
                         ForEach(sortedNodes) { (node: FileNode) in
                             tableRow(node, project: project)
-                            Divider()
+                            hairline
                         }
                     }
                     importRow
@@ -1957,18 +1975,25 @@ struct SubdirGalleryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
             sortHeader("关联笔记", key: "related")
-                .frame(width: 64, alignment: .leading)
+                .frame(width: GalleryTableMetrics.related, alignment: .leading)
             sortHeader("导入日期", key: "date")
-                .frame(width: 88, alignment: .leading)
+                .frame(width: GalleryTableMetrics.date, alignment: .leading)
             Text("作者")
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: GalleryTableMetrics.authors, alignment: .leading)
             Text("更多")
-                .frame(width: 40, alignment: .leading)
+                .frame(width: GalleryTableMetrics.more, alignment: .leading)
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+
+    /// 表格行分隔线（用户要求每行可见，用显式细线替代 Divider 的默认极浅色）。
+    private var hairline: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.09))
+            .frame(height: 0.5)
     }
 
     private func sortHeader(_ title: String, key: String) -> some View {
@@ -2058,10 +2083,10 @@ struct SubdirGalleryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: 64, alignment: .leading)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: 88, alignment: .leading)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: 40, height: 1)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.related, alignment: .leading)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.date, alignment: .leading)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.authors, alignment: .leading)
+            Color.clear.frame(width: GalleryTableMetrics.more, height: 1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -2199,6 +2224,14 @@ private func bundleMenuItems(
     Button(role: .destructive, action: delete) { Label("删除条目…", systemImage: "trash") }
 }
 
+/// v0.8.1：列表表格各栏固定宽度（表头与数据行共用，保证对齐）。
+private enum GalleryTableMetrics {
+    static let related: CGFloat = 64
+    static let date: CGFloat = 96
+    static let authors: CGFloat = 180
+    static let more: CGFloat = 40
+}
+
 /// v0.8.1：列表模式的一行（桌面 v0.12.7 列表列：名称 / 关联笔记 / 导入日期 / 作者 / 更多）
 private struct BundleTableRow: View {
     @EnvironmentObject private var store: LibraryStore
@@ -2234,15 +2267,15 @@ private struct BundleTableRow: View {
             Text("\(relatedCount)")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .leading)
+                .frame(width: GalleryTableMetrics.related, alignment: .leading)
 
             Text(dateLabel ?? "—")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: 88, alignment: .leading)
+                .frame(width: GalleryTableMetrics.date, alignment: .leading)
 
             authorBubbles
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: GalleryTableMetrics.authors, alignment: .leading)
                 .clipped()
 
             Menu {
@@ -2251,7 +2284,7 @@ private struct BundleTableRow: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 40, height: 24)
+                    .frame(width: GalleryTableMetrics.more, height: 24)
                     .contentShape(Rectangle())
             }
         }

@@ -660,11 +660,13 @@ fn status_of(root: &str) -> Result<GitStatus, String> {
 
 #[tauri::command]
 fn git_status(root: String) -> Result<GitStatus, String> {
+    search::ensure_git_repo(&root)?;
     status_of(&root)
 }
 
 #[tauri::command]
 fn git_snapshot(root: String, message: Option<String>) -> Result<GitStatus, String> {
+    search::ensure_git_repo(&root)?;
     let st = status_of(&root)?;
     if !st.available {
         return Ok(st);
