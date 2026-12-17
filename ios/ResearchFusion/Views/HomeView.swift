@@ -7,6 +7,54 @@ struct DocumentRoute: Identifiable, Hashable {
     var id: String { "\(project.id.uuidString)::\(file.relativePath)" }
 }
 
+/// v0.8.1：iPhone 单栏侧栏「收藏」分区点开目录收藏的导航值。
+struct FavoriteGalleryRoute: Hashable {
+    let projectID: UUID
+    let rel: String
+}
+
+/// v0.8.1：详情列常驻的侧栏开关。HomeView 在 padDetail 上注入环境，任意层级的
+/// 推入页面（项目 / 子目录画廊 / 文档 / AI 对话）只要挂上本 modifier 就能显示同一按钮，
+/// 侧栏收起时也常驻（图标变为 sidebar.left），保证随时召唤回侧栏。
+struct PadSidebarToggleToolbar: ViewModifier {
+    @Environment(\.padSidebarToggle) private var toggle
+    @Environment(\.padSidebarVisible) private var visible
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if let toggle {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: toggle) {
+                        Image(systemName: visible ? "sidebar.right" : "sidebar.left")
+                    }
+                    .keyboardShortcut("\\", modifiers: [.command])
+                    .accessibilityLabel(visible ? "收起侧栏" : "展开侧栏")
+                }
+            }
+        }
+    }
+}
+
+private struct PadSidebarToggleKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+private struct PadSidebarVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    var padSidebarToggle: (() -> Void)? {
+        get { self[PadSidebarToggleKey.self] }
+        set { self[PadSidebarToggleKey.self] = newValue }
+    }
+
+    var padSidebarVisible: Bool {
+        get { self[PadSidebarVisibleKey.self] }
+        set { self[PadSidebarVisibleKey.self] = newValue }
+    }
+}
+
 /// v0.7.0 iPad 侧栏选中项。项目用 UUID 承载——重命名/换图标后选中态仍稳定命中；
 /// 最近页面用「项目 ID＋相对路径」解析，避免整份 FileNode 漂移导致选中失效。
 private enum PadSelection: Hashable {
@@ -85,6 +133,9 @@ struct HomeView: View {
     @State private var projectToRename: ResearchProject?
     @State private var renameText = ""
     @State private var iconProject: ResearchProject?
+    /// v0.8.1：全局悬浮条的「新建笔记」（项目上下文中常驻可用）。
+    @State private var showGlobalNewNote = false
+    @State private var globalNoteName = ""
 
     // MARK: - iPad 桌面构型状态（v0.7.0）
 
@@ -109,6 +160,40 @@ struct HomeView: View {
         let project: ResearchProject
         let file: FileNode
         var id: String { "\(project.id.uuidString)::\(file.relativePath)" }
+    }
+
+    /// v0.8.1：悬浮条所在的「项目上下文」——选中项目（含从其推入的子目录/文档）时非 nil。
+    private var padActiveProject: ResearchProject? {
+        guard case .project(let id) = padSelection ?? .home else { return nil }
+        return store.project(id: id)
+    }
+
+    /// v0.8.1：AI 助理开关状态（抽屉打开或对话页推入中）。
+    private var aiAssistantActive: Bool {
+        quickTool == .askAI || activeChat != nil
+    }
+
+    /// AI 助理为开关式：激活时再点关闭（抽屉收起 / 对话页出栈），否则打开问 AI 抽屉。
+    private func toggleAskAI() {
+        if activeChat != nil {
+            activeChat = nil
+            return
+        }
+        if quickTool == .askAI {
+            quickTool = nil
+            return
+        }
+        pendingDocument = nil
+        pendingChat = nil
+        quickTool = .askAI
+    }
+
+    private func createGlobalNote() {
+        guard let project = padActiveProject else { return }
+        let name = globalNoteName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let file = store.createMarkdown(project: project, name: name) else { return }
+        globalNoteName = ""
+        activeDocument = DocumentRoute(project: project, file: file)
     }
 
     private var recentPageItems: [RecentPageItem] {
@@ -141,6 +226,14 @@ struct HomeView: View {
         }
         .sheet(item: $iconProject) { project in
             IconPickerSheet(project: project)
+        }
+        // v0.8.1：全局悬浮条「新建笔记」——保存到当前项目的 notes 目录并直接打开。
+        .alert("新建 Markdown 笔记", isPresented: $showGlobalNewNote) {
+            TextField("笔记名称", text: $globalNoteName)
+            Button("取消", role: .cancel) { globalNoteName = "" }
+            Button("创建并打开") { createGlobalNote() }
+        } message: {
+            Text("保存到当前项目的 notes 目录。")
         }
         .alert("重命名项目", isPresented: Binding(
             get: { projectToRename != nil },
@@ -255,6 +348,11 @@ struct HomeView: View {
                 .navigationDestination(for: ResearchProject.self) { project in
                     ProjectDetailView(projectID: project.id)
                 }
+                .navigationDestination(for: FavoriteGalleryRoute.self) { route in
+                    if store.project(id: route.projectID) != nil {
+                        SubdirGalleryView(projectID: route.projectID, dirRel: route.rel)
+                    }
+                }
                 .navigationDestination(item: $activeDocument) { route in
                     DocumentView(project: route.project, file: route.file)
                 }
@@ -278,29 +376,20 @@ struct HomeView: View {
             padSidebar
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 380)
         } detail: {
-            // v0.7.3：悬浮工具条停靠在「详情列」的四条边上（上/下/左/右），
-            // 叠在 split 整体底部会盖到侧栏——故 overlay 挂在详情列上。
+            // v0.8.1：全局统一一条悬浮工具条（用户定案）——首页 / 项目 / 子目录画廊 / 文档
+            // 全部常驻；项目页自己的工具条在 regular 宽度不再渲染，避免叠两条。
             padDetail
                 .overlay(alignment: padBarEdge.alignment) {
-                    // v0.7.2 起：项目详情/最近文档页自带底部悬浮条时隐藏全局条，避免叠两层。
-                    if !padSelectionHasOwnBar {
-                        padDockableBar
-                    }
+                    padDockableBar
                 }
+                .environment(\.padSidebarToggle, { togglePadSidebar() })
+                .environment(\.padSidebarVisible, padColumnVisibility != .detailOnly)
         }
         .onChange(of: padSelection) { _, selection in
             // 与 iPhone 点进项目同一行为：记入最近打开的项目。
             if case .project(let id) = selection, let project = store.project(id: id) {
                 store.recordOpen(project)
             }
-        }
-    }
-
-    /// 详情列选中项是否自带底部悬浮条（v0.7.2：据此决定是否再叠全局工具条）。
-    private var padSelectionHasOwnBar: Bool {
-        switch padSelection ?? .home {
-        case .project, .page, .gallery: return true
-        case .home: return false
         }
     }
 
@@ -444,18 +533,8 @@ struct HomeView: View {
                         }
                     }
                 }
-                Section("最爱") {
-                    let favorites = filteredProjects(store.favoriteProjects)
-                    if favorites.isEmpty {
-                        Text("长按项目，可将常用项目加入最爱")
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        ForEach(favorites) { project in
-                            padProjectRow(project)
-                                .tag(PadSelection.project(project.id))
-                        }
-                    }
-                }
+                // v0.8.1：去掉「最爱」分区（用户定案）——常用项目直接加星标即可，
+                // 侧栏以「收藏」（目录收藏）取代原来的最爱入口。
                 // v0.8.0：画廊目录收藏（子目录画廊面包屑上的 ☆），跨项目聚合列出。
                 Section("收藏") {
                     let items = galleryFavoriteItems
@@ -492,9 +571,29 @@ struct HomeView: View {
                 } header: {
                     // v0.7.2：「全部项目」分区头右侧常驻「新建项目」＋按钮，
                     // 与桌面版侧栏同构，不必退回首页或顶栏菜单。
-                    HStack(spacing: 6) {
+                    HStack(spacing: 2) {
                         Text("全部项目")
                         Spacer(minLength: 0)
+                        // v0.8.1：全库同步入口挪到「新建项目＋」旁（用户定案）。
+                        Menu {
+                            Button { runLibrarySync(.merge) } label: {
+                                Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
+                            }
+                            Button { pendingMirror = .mirrorLocal } label: {
+                                Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
+                            }
+                            Button { pendingMirror = .mirrorRemote } label: {
+                                Label("以远端为准（同步全部）", systemImage: "arrow.down.to.line")
+                            }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.syncInProgress)
+                        .accessibilityLabel("同步全部项目")
                         Button { showNewProject = true } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 13, weight: .bold))
@@ -564,16 +663,9 @@ struct HomeView: View {
             .navigationDestination(item: $activeChat) { route in
                 AgentChatView(route: route)
             }
-            .toolbar {
-                // 收起/展开侧栏：按钮常驻详情列（⌘\），与桌面版侧边栏折叠同一语义。
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: togglePadSidebar) {
-                        Image(systemName: padColumnVisibility == .detailOnly ? "sidebar.left" : "sidebar.right")
-                    }
-                    .keyboardShortcut("\\", modifiers: [.command])
-                    .accessibilityLabel(padColumnVisibility == .detailOnly ? "展开侧栏" : "收起侧栏")
-                }
-            }
+            // v0.8.1：侧栏开关改为各层级页面自带（见 PadSidebarToggleToolbar），
+            // 这里只给详情列根内容挂上；推入页面在自己的 body 里挂同一 modifier。
+            .modifier(PadSidebarToggleToolbar())
         }
     }
 
@@ -737,8 +829,9 @@ struct HomeView: View {
                     recentContent
                 }
 
-                NotionSection(title: "最爱", systemImage: "star", isExpanded: $favoritesExpanded) {
-                    favoritesContent
+                // v0.8.1：「最爱」分区移除（用户定案，两端统一），以「收藏」取代。
+                NotionSection(title: "收藏", systemImage: "star", isExpanded: $favoritesExpanded) {
+                    galleryFavoritesContent
                 }
 
                 NotionSection(title: "全部项目", systemImage: "square.grid.2x2", isExpanded: $projectsExpanded) {
@@ -836,12 +929,34 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var favoritesContent: some View {
-        if store.favoriteProjects.isEmpty {
-            NotionHintRow(text: "长按项目，可将常用项目加入最爱")
+    /// v0.8.1：iPhone 侧栏「收藏」分区（目录收藏；取代原来的「最爱」项目分区）。
+    private var galleryFavoritesContent: some View {
+        let items = galleryFavoriteItems
+        if items.isEmpty {
+            NotionHintRow(text: "在画廊面包屑点 ☆ 收藏常用目录")
         } else {
-            ForEach(store.favoriteProjects) { project in
-                projectLink(project, favorite: true)
+            ForEach(items, id: \.rel) { item in
+                NavigationLink(value: FavoriteGalleryRoute(projectID: item.projectID, rel: item.rel)) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.yellow)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.dirName)
+                                .font(.system(size: 17))
+                                .lineLimit(1)
+                            Text(item.projectName)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -918,17 +1033,43 @@ struct HomeView: View {
             ? AnyLayout(HStackLayout(spacing: 2))
             : AnyLayout(VStackLayout(spacing: 2))
         return layout {
-            ForEach([QuickTool.search, .askAI, .quickNote]) { tool in
+            // v0.8.1：项目上下文（项目页 / 子目录 / 文档）常驻「新建笔记」，
+            // 与桌面工具坞一致；首页（无项目上下文）不显示。
+            if padActiveProject != nil {
                 Button {
-                    pendingDocument = nil
-                    pendingChat = nil
-                    quickTool = tool
+                    showGlobalNewNote = true
                 } label: {
-                    quickToolLabel(symbol: tool.symbol, title: tool.title)
+                    quickToolLabel(symbol: "square.and.pencil", title: "新建笔记")
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(tool.title)
+                .accessibilityLabel("新建笔记")
             }
+            Button {
+                pendingDocument = nil
+                pendingChat = nil
+                quickTool = .search
+            } label: {
+                quickToolLabel(symbol: QuickTool.search.symbol, title: QuickTool.search.title)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(QuickTool.search.title)
+            // v0.8.1：AI 助理独立成开关按钮（用户定案）——激活时高亮，再点关闭。
+            Button {
+                toggleAskAI()
+            } label: {
+                quickToolLabel(symbol: "sparkles", title: "问 AI", active: aiAssistantActive)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(aiAssistantActive ? "关闭 AI 助理" : "问 AI")
+            Button {
+                pendingDocument = nil
+                pendingChat = nil
+                quickTool = .quickNote
+            } label: {
+                quickToolLabel(symbol: QuickTool.quickNote.symbol, title: QuickTool.quickNote.title)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(QuickTool.quickNote.title)
             // v0.6.10：倒数第二「同步」——可选三种同步方向（与右上角菜单同一条链路）；
             // 双向合并立即执行，两种镜像模式仍先弹确认对话框
             Menu {
@@ -972,7 +1113,7 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 
-    private func quickToolLabel(symbol: String, title: String) -> some View {
+    private func quickToolLabel(symbol: String, title: String, active: Bool = false) -> some View {
         VStack(spacing: 4) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
@@ -980,8 +1121,12 @@ struct HomeView: View {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(active ? Color.accentColor : Color.primary)
         .frame(width: 58, height: 50)
+        .background(
+            active ? Color.accentColor.opacity(0.12) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
         .contentShape(Rectangle())
     }
 }

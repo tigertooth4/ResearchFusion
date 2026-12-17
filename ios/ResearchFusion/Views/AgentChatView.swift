@@ -73,6 +73,7 @@ struct AgentChatView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(session?.title ?? route.title)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(PadSidebarToggleToolbar())
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {

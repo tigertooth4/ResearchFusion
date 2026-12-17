@@ -14,6 +14,8 @@ private let galleryViewModeKey = "researchfusion.ios.galleryView"
 struct ProjectDetailView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    /// v0.8.1：iPad（regular）用详情列全局悬浮条，这里不再叠项目工具条；iPhone 保留。
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let projectID: UUID
     @State private var nodes: [FileNode] = []
     @State private var loadError: String?
@@ -59,6 +61,7 @@ struct ProjectDetailView: View {
 
     var body: some View {
         presentationStage
+            .modifier(PadSidebarToggleToolbar())
     }
 
     private var navigationStage: some View {
@@ -97,6 +100,39 @@ struct ProjectDetailView: View {
                     Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
                 }
                 .accessibilityLabel(viewMode == .list ? "切换为卡片显示" : "切换为列表显示")
+            }
+            // v0.8.1：项目级操作从底部工具条迁到右上「更多」（iPad 上底部只留全局悬浮条）。
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Section("同步本项目") {
+                        Button("双向合并（不传播删除）") { synchronize() }
+                        Button("以本地为准（先预览）") { previewMirror(.mirrorLocal) }
+                        Button("以远端为准（先预览）") { previewMirror(.mirrorRemote) }
+                    }
+                    Divider()
+                    Button("从 Zotero 导入") { showZotero = true }
+                    Button("导入文件（PDF/图像）…") {
+                        importTargetDir = ""
+                        showImporter = true
+                    }
+                    Button("更换图标") { showIconPicker = true }
+                    Button("更换封面") { showCoverPicker = true }
+                    Button("重建搜索索引") {
+                        if let project { store.rebuildIndex(for: project, showNotice: true) }
+                    }
+                    Button(isBackfillingLabels ? "正在补全定理块标签…" : "补全定理块标签（全库）") {
+                        backfillBlockLabels()
+                    }
+                    .disabled(isBackfillingLabels)
+                    Button("重命名项目") {
+                        name = project?.name ?? ""
+                        showRename = true
+                    }
+                    Button("删除项目", role: .destructive) { showDelete = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("更多项目操作")
             }
         }
     }
@@ -260,12 +296,14 @@ struct ProjectDetailView: View {
         .listStyle(.insetGrouped)
         .refreshable { reload() }
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                Spacer(minLength: 0)
-                actionBar
-                Spacer(minLength: 0)
+            if horizontalSizeClass == .compact {
+                HStack {
+                    Spacer(minLength: 0)
+                    actionBar
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 4)
             }
-            .padding(.bottom, 4)
         }
         }
     }
@@ -512,12 +550,14 @@ struct ProjectDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                Spacer(minLength: 0)
-                actionBar
-                Spacer(minLength: 0)
+            if horizontalSizeClass == .compact {
+                HStack {
+                    Spacer(minLength: 0)
+                    actionBar
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 4)
             }
-            .padding(.bottom, 4)
         }
     }
 
@@ -1675,6 +1715,7 @@ struct SubdirGalleryView: View {
 
     var body: some View {
         galleryStage2
+            .modifier(PadSidebarToggleToolbar())
     }
 
     private var galleryStage1: some View {
@@ -1694,17 +1735,7 @@ struct SubdirGalleryView: View {
                         }
                         .background(Color(uiColor: .systemGroupedBackground))
                     } else {
-                        List {
-                            ForEach(sortedNodes) { (node: FileNode) in
-                                AnyView(nodeContent(node, project: project))
-                            }
-                            // v0.8.0：与桌面「＋ 导入文件到此处…」底行同构
-                            Button { showImporter = true } label: {
-                                Label("导入文件到此处…", systemImage: "tray.and.arrow.down")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .listStyle(.insetGrouped)
+                        tableContent(project: project)
                     }
                 }
             } else {
@@ -1892,6 +1923,169 @@ struct SubdirGalleryView: View {
         }
     }
 
+    // MARK: - v0.8.1：列表模式＝表格（对齐桌面 v0.12.7 列表列，不显示封面截图）
+
+    private func tableContent(project: ResearchProject) -> some View {
+        VStack(spacing: 0) {
+            tableHeader
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if sortedNodes.isEmpty {
+                        Text("此目录还没有条目")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else {
+                        ForEach(sortedNodes) { (node: FileNode) in
+                            tableRow(node, project: project)
+                            Divider()
+                        }
+                    }
+                    importRow
+                }
+            }
+            .refreshable { reload(project: project) }
+        }
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    private var tableHeader: some View {
+        HStack(spacing: 10) {
+            sortHeader("引用名 / 名称", key: "name")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            sortHeader("关联笔记", key: "related")
+                .frame(width: 64, alignment: .leading)
+            sortHeader("导入日期", key: "date")
+                .frame(width: 88, alignment: .leading)
+            Text("作者")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("更多")
+                .frame(width: 40, alignment: .leading)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private func sortHeader(_ title: String, key: String) -> some View {
+        Button {
+            if sortKey == key {
+                sortAsc.toggle()
+            } else {
+                sortKey = key
+                sortAsc = true
+            }
+            if let project { persistActiveView(project: project) }
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                if sortKey == key {
+                    Text(sortAsc ? "↑" : "↓")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func tableRow(_ node: FileNode, project: ResearchProject) -> some View {
+        if node.isDirectory && node.isBundle {
+            BundleTableRow(
+                project: project,
+                node: node,
+                original: original(node.relativePath) ?? node,
+                relatedCount: relatedCounts[node.relativePath] ?? 0,
+                open: { file in
+                    store.recordPageOpen(project: project, file: file)
+                    activeDocument = DocumentRoute(project: project, file: file)
+                },
+                importHere: { showImporter = true },
+                delete: { pendingDeleteNode = node }
+            )
+        } else if node.isDirectory {
+            NavigationLink(value: node.relativePath) {
+                plainTableRow(node)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button { showImporter = true } label: { Label("导入文件到此处…", systemImage: "tray.and.arrow.down") }
+                Divider()
+                Button(role: .destructive) { pendingDeleteNode = node } label: { Label("删除目录及其中内容…", systemImage: "trash") }
+            }
+        } else {
+            Button {
+                store.recordPageOpen(project: project, file: node)
+                activeDocument = DocumentRoute(project: project, file: node)
+            } label: {
+                plainTableRow(node)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    store.recordPageOpen(project: project, file: node)
+                    activeDocument = DocumentRoute(project: project, file: node)
+                } label: { Label("打开", systemImage: "doc") }
+                if let url = try? store.repository.fileURL(project: project, file: node) {
+                    ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+                }
+                Divider()
+                Button(role: .destructive) { pendingDeleteNode = node } label: { Label("删除文件…", systemImage: "trash") }
+            }
+        }
+    }
+
+    private func plainTableRow(_ node: FileNode) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: node.symbol)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.accentColor)
+                Text(node.name)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                if node.isDirectory {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: 64, alignment: .leading)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: 88, alignment: .leading)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear.frame(width: 40, height: 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
+    }
+
+    private var importRow: some View {
+        Button { showImporter = true } label: {
+            Label("导入文件到此处…", systemImage: "plus")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
+                        .foregroundStyle(.tertiary)
+                )
+        }
+        .buttonStyle(.plain)
+        .padding(14)
+    }
+
     private func original(_ rel: String) -> FileNode? {
         func find(_ list: [FileNode]) -> FileNode? {
             for node in list {
@@ -1905,6 +2099,227 @@ struct SubdirGalleryView: View {
 
     private func reload(project: ResearchProject) {
         nodes = (try? store.repository.scan(project: project)) ?? []
+    }
+}
+
+// MARK: - v0.8.1：条目派生数据与菜单（表格行与卡片共用）
+
+private func bundleDateLabel(repository: ProjectRepository, project: ResearchProject, original: FileNode) -> String? {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    if let iso = repository.readBundleMeta(project: project, rel: original.relativePath, isDirectory: true)?.importedAt,
+       let date = ISO8601DateFormatter().date(from: iso) {
+        return formatter.string(from: date)
+    }
+    if let date = original.earliestModificationDate {
+        return formatter.string(from: date)
+    }
+    return nil
+}
+
+private func bundleAuthors(repository: ProjectRepository, project: ResearchProject, original: FileNode) -> [String] {
+    if let bib = original.bundleAux.first(where: { $0.name.lowercased().hasSuffix(".bib") }),
+       let text = try? repository.readText(project: project, file: bib),
+       let parsed = bibAuthors(from: text), !parsed.isEmpty {
+        return parsed
+    }
+    if let md = original.mainMarkdown,
+       let text = try? repository.readText(project: project, file: md),
+       let parsed = frontMatterAuthors(in: text), !parsed.isEmpty {
+        return parsed
+    }
+    return []
+}
+
+private func bibAuthors(from text: String) -> [String]? {
+    guard let re = try? NSRegularExpression(pattern: #"(?is)author\s*=\s*[{"](.*?)[}"]"#) else { return nil }
+    let nsRange = NSRange(text.startIndex..., in: text)
+    guard let match = re.firstMatch(in: text, range: nsRange), match.numberOfRanges > 1,
+          let r = Range(match.range(at: 1), in: text) else { return nil }
+    var body = String(text[r])
+        .replacingOccurrences(of: "{", with: "")
+        .replacingOccurrences(of: "}", with: "")
+    if let reAnd = try? NSRegularExpression(pattern: #"\s+and\s+"#, options: .caseInsensitive) {
+        body = reAnd.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "\n")
+    }
+    return body.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+}
+
+private func frontMatterAuthors(in text: String) -> [String]? {
+    var lines = text.components(separatedBy: "\n")
+    guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
+    lines.removeFirst()
+    for line in lines {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t == "---" { return nil }
+        for key in ["authors:", "author:"] where t.hasPrefix(key) {
+            var raw = String(t.dropFirst(key.count))
+            raw = raw.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
+                .replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "'", with: "")
+            return raw.components(separatedBy: CharacterSet(charactersIn: ",，;；"))
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+    }
+    return nil
+}
+
+/// 条目菜单（卡片省略号与表格行共用）。表格行不展示包内容，toggleExpand 传 nil 即不出现该入口。
+@ViewBuilder
+private func bundleMenuItems(
+    original: FileNode,
+    open: @escaping (FileNode) -> Void,
+    toggleExpand: (() -> Void)?,
+    isExpanded: (() -> Bool)?,
+    importHere: @escaping () -> Void,
+    delete: @escaping () -> Void
+) -> some View {
+    ForEach(original.bundleFacets) { facet in
+        if let file = (original.children ?? []).first(where: { $0.relativePath == facet.id }) {
+            Button { open(file) } label: {
+                Label("打开：\(facet.label)", systemImage: facet.kind == "pdf" ? "doc.richtext" : facet.kind == "image" ? "photo" : "text.alignleft")
+            }
+        }
+    }
+    let aux = original.bundleAux
+    if !aux.isEmpty {
+        Divider()
+        ForEach(aux, id: \.relativePath) { file in
+            Button { open(file) } label: { Label(file.name, systemImage: file.symbol) }
+        }
+    }
+    Divider()
+    if let toggleExpand, let isExpanded {
+        Button(action: toggleExpand) {
+            Label(isExpanded() ? "隐藏包内容" : "显示包内容", systemImage: "shippingbox")
+        }
+    }
+    Button(action: importHere) { Label("导入文件到此处…", systemImage: "tray.and.arrow.down") }
+    Divider()
+    Button(role: .destructive, action: delete) { Label("删除条目…", systemImage: "trash") }
+}
+
+/// v0.8.1：列表模式的一行（桌面 v0.12.7 列表列：名称 / 关联笔记 / 导入日期 / 作者 / 更多）
+private struct BundleTableRow: View {
+    @EnvironmentObject private var store: LibraryStore
+    let project: ResearchProject
+    let node: FileNode
+    let original: FileNode
+    let relatedCount: Int
+    let open: (FileNode) -> Void
+    let importHere: () -> Void
+    let delete: () -> Void
+    @State private var dateLabel: String?
+    @State private var authors: [String] = []
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.accentColor)
+                Text(original.bundleDisplayName)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                Text(original.bundleKindLabel)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .overlay(Capsule().stroke(Color.secondary.opacity(0.35), lineWidth: 0.7))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+
+            Text("\(relatedCount)")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+
+            Text(dateLabel ?? "—")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 88, alignment: .leading)
+
+            authorBubbles
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+
+            Menu {
+                menuContent
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, height: 24)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
+        .onTapGesture { openMain() }
+        .task(id: original.relativePath) {
+            dateLabel = bundleDateLabel(repository: store.repository, project: project, original: original)
+            authors = bundleAuthors(repository: store.repository, project: project, original: original)
+        }
+    }
+
+    private var iconName: String {
+        switch original.bundleKind {
+        case "literature": return "book"
+        case "note": return "note.text"
+        default: return "shippingbox"
+        }
+    }
+
+    @ViewBuilder
+    private var authorBubbles: some View {
+        if authors.isEmpty {
+            Text("—")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+        } else {
+            HStack(spacing: 4) {
+                ForEach(Array(authors.prefix(3).enumerated()), id: \.offset) { _, name in
+                    Text(name)
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.1), in: Capsule())
+                        .foregroundStyle(.secondary)
+                }
+                if authors.count > 3 {
+                    Text("+\(authors.count - 3)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .lineLimit(1)
+        }
+    }
+
+    private var menuContent: some View {
+        bundleMenuItems(
+            original: original,
+            open: open,
+            toggleExpand: nil,
+            isExpanded: nil,
+            importHere: importHere,
+            delete: delete
+        )
+    }
+
+    private func openMain() {
+        if let doc = original.mainMarkdown {
+            open(doc)
+        } else if let scan = original.scanPDF {
+            open(scan)
+        } else if let first = original.bundleFacets.first,
+                  let file = (original.children ?? []).first(where: { $0.relativePath == first.id }) {
+            open(file)
+        }
     }
 }
 
@@ -2049,8 +2464,8 @@ private struct SubdirBundleCard: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
         .task(id: original.relativePath) {
-            dateLabel = bundleDateLabel()
-            authors = loadAuthors()
+            dateLabel = bundleDateLabel(repository: store.repository, project: project, original: original)
+            authors = bundleAuthors(repository: store.repository, project: project, original: original)
         }
         .onTapGesture {
             if let doc = original.mainMarkdown {
@@ -2064,30 +2479,17 @@ private struct SubdirBundleCard: View {
     }
 
     /// v0.7.8：菜单内容（原长按 contextMenu 整体挪到省略号按钮的 Menu 里，与桌面右下角省略号同构；
-    /// 菜单按 facets / auxiliary 动态生成）
+    /// 菜单按 facets / auxiliary 动态生成）。v0.8.1：与表格行共用 bundleMenuItems。
     @ViewBuilder
     private var menuContent: some View {
-        ForEach(facets) { facet in
-            if let file = facetFile(facet) {
-                Button { open(file) } label: {
-                    Label("打开：\(facet.label)", systemImage: facet.kind == "pdf" ? "doc.richtext" : facet.kind == "image" ? "photo" : "text.alignleft")
-                }
-            }
-        }
-        let aux = original.bundleAux
-        if !aux.isEmpty {
-            Divider()
-            ForEach(aux, id: \.relativePath) { file in
-                Button { open(file) } label: { Label(file.name, systemImage: file.symbol) }
-            }
-        }
-        Divider()
-        Button(action: toggleExpand) {
-            Label(isExpanded() ? "隐藏包内容" : "显示包内容", systemImage: "shippingbox")
-        }
-        Button(action: importHere) { Label("导入文件到此处…", systemImage: "tray.and.arrow.down") }
-        Divider()
-        Button(role: .destructive, action: delete) { Label("删除条目…", systemImage: "trash") }
+        bundleMenuItems(
+            original: original,
+            open: open,
+            toggleExpand: toggleExpand,
+            isExpanded: isExpanded,
+            importHere: importHere,
+            delete: delete
+        )
     }
 
     private var authorLabel: String {
@@ -2112,69 +2514,6 @@ private struct SubdirBundleCard: View {
             flipping = false
         }
     }
-
-    /// v0.7.6：元数据 importedAt → 最早文件修改时间回退（加 ~）→ nil 不显示。
-    private func bundleDateLabel() -> String? {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        if let iso = store.repository.readBundleMeta(project: project, rel: original.relativePath, isDirectory: true)?.importedAt,
-           let date = ISO8601DateFormatter().date(from: iso) {
-            return formatter.string(from: date)
-        }
-        if let date = original.earliestModificationDate {
-            return "~" + formatter.string(from: date)
-        }
-        return nil
-    }
-
-    /// v0.7.7：作者 = bib `author={...}` 容错解析 → 主文稿 front matter authors/author 回退。
-    private func loadAuthors() -> [String] {
-        if let bib = original.bundleAux.first(where: { $0.name.lowercased().hasSuffix(".bib") }),
-           let url = try? store.repository.fileURL(project: project, file: bib),
-           let text = try? String(contentsOf: url, encoding: .utf8),
-           let parsed = bibAuthors(text), !parsed.isEmpty {
-            return parsed
-        }
-        if let md = original.mainMarkdown,
-           let text = try? store.repository.readText(project: project, file: md),
-           let parsed = frontMatterAuthors(text), !parsed.isEmpty {
-            return parsed
-        }
-        return []
-    }
-
-    private func bibAuthors(_ text: String) -> [String]? {
-        guard let re = try? NSRegularExpression(pattern: #"(?is)author\s*=\s*[{"](.*?)[}"]"#) else { return nil }
-        let nsRange = NSRange(text.startIndex..., in: text)
-        guard let match = re.firstMatch(in: text, range: nsRange), match.numberOfRanges > 1,
-              let r = Range(match.range(at: 1), in: text) else { return nil }
-        var body = String(text[r])
-            .replacingOccurrences(of: "{", with: "")
-            .replacingOccurrences(of: "}", with: "")
-        if let reAnd = try? NSRegularExpression(pattern: #"\s+and\s+"#, options: .caseInsensitive) {
-            body = reAnd.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "\n")
-        }
-        return body.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
-
-    private func frontMatterAuthors(_ text: String) -> [String]? {
-        var lines = text.components(separatedBy: "\n")
-        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
-        lines.removeFirst()
-        for line in lines {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t == "---" { return nil }
-            for key in ["authors:", "author:"] where t.hasPrefix(key) {
-                var raw = String(t.dropFirst(key.count))
-                raw = raw.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
-                    .replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "'", with: "")
-                return raw.components(separatedBy: CharacterSet(charactersIn: ",，;；"))
-                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            }
-        }
-        return nil
-    }
 }
 
 /// v0.7.7：facet 封面——image 直接读图；pdf 用 PDFKit 首页缩略图；markdown 回退图标占位。
@@ -2184,6 +2523,8 @@ private struct FacetCover: View {
     let node: FileNode
     let facet: RFBundleFacet?
     @State private var image: UIImage?
+    /// v0.8.1：markdown facet 的文稿微缩行
+    @State private var markdownLines: [String] = []
 
     var body: some View {
         Group {
@@ -2191,6 +2532,8 @@ private struct FacetCover: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+            } else if facet?.kind == "markdown", !markdownLines.isEmpty {
+                MarkdownPageThumbnail(lines: markdownLines)
             } else {
                 ZStack {
                     Color.accentColor.opacity(0.1)
@@ -2205,6 +2548,7 @@ private struct FacetCover: View {
 
     private func load() {
         image = nil
+        markdownLines = []
         guard let facet,
               let file = (node.children ?? []).first(where: { $0.relativePath == facet.id }),
               let url = try? store.repository.fileURL(project: project, file: file) else { return }
@@ -2215,8 +2559,52 @@ private struct FacetCover: View {
             if let page = PDFDocument(url: url)?.page(at: 0) {
                 image = page.thumbnail(of: CGSize(width: 320, height: 420), for: .cropBox)
             }
+        case "markdown":
+            if let text = try? store.repository.readText(project: project, file: file) {
+                markdownLines = markdownPreviewLines(text)
+            }
         default:
             break
         }
     }
+}
+
+/// v0.8.1：文稿微缩图——白色纸面 + 极小字号的首段内容，翻到 markdown facet 时替代图标占位。
+private struct MarkdownPageThumbnail: View {
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2.2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                Text(line)
+                    .font(.system(size: index == 0 ? 5 : 3.4, weight: index == 0 ? .semibold : .regular))
+                    .foregroundStyle(Color.black.opacity(index == 0 ? 0.82 : 0.55))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.white)
+    }
+}
+
+/// 去掉 front matter、标题符号与列表符，取有限行做微缩。
+private func markdownPreviewLines(_ text: String, limit: Int = 34) -> [String] {
+    var lines = text.components(separatedBy: "\n")
+    if lines.first?.trimmingCharacters(in: .whitespaces) == "---",
+       let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
+        lines.removeSubrange(0...end)
+    }
+    var out: [String] = []
+    for raw in lines {
+        var line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { continue }
+        line = line.replacingOccurrences(of: #"^#{1,6}\s*"#, with: "", options: .regularExpression)
+        line = line.replacingOccurrences(of: #"^([-*+]|\d+\.)\s+"#, with: "• ", options: .regularExpression)
+        line = line.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "[图]", options: .regularExpression)
+        if out.count >= limit { break }
+        out.append(line)
+    }
+    return out
 }

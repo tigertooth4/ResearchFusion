@@ -53,6 +53,7 @@ struct DocumentView: View {
         }
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(PadSidebarToggleToolbar())
         .toolbar {
             if kind.supportsEditing && kind != .markdown {
                 ToolbarItem(placement: .primaryAction) {
@@ -82,7 +83,9 @@ struct DocumentView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // v0.8.1：阅读/编辑、页面/连续控制条移到顶部（用户定案），
+        // 底部让位给全局悬浮工具条，不再互相遮挡。
+        .safeAreaInset(edge: .top, spacing: 0) {
             if kind == .markdown && loadError == nil {
                 HStack(spacing: 10) {
                     Picker("阅读或编辑", selection: Binding(
