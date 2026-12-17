@@ -73,10 +73,10 @@ struct PadBarHost: View {
                     .onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        // v0.8.2：松手按“离哪条边最近”吸附（而不是只看拖动方向），
-                        // 斜向拖到边缘时不会再莫名其妙停到另一条边。
                         let target: PadBarEdge? = max(abs(dx), abs(dy)) > 40
-                            ? nearestEdge(after: value.translation, in: geo.size)
+                            ? (abs(dx) > abs(dy)
+                                ? (dx > 0 ? .right : .left)
+                                : (dy > 0 ? .bottom : .top))
                             : nil
                         let newEdge = target ?? edge
                         withAnimation(.easeOut(duration: 0.18)) {
@@ -119,22 +119,6 @@ struct PadBarHost: View {
         case .right:
             return CGPoint(x: size.width - barSize.width / 2 - inset, y: size.height / 2)
         }
-    }
-
-    /// 松手时按最终位置离哪条边最近决定吸附目标。
-    private func nearestEdge(after translation: CGSize, in size: CGSize) -> PadBarEdge {
-        let anchor = dragAnchor ?? baseCenter(in: size)
-        let halfW = max(barSize.width / 2, 20) + 8
-        let halfH = max(barSize.height / 2, 20) + 8
-        let x = min(max(anchor.x + translation.width, halfW), max(size.width - halfW, halfW))
-        let y = min(max(anchor.y + translation.height, halfH), max(size.height - halfH, halfH))
-        let candidates: [(PadBarEdge, CGFloat)] = [
-            (.top, y),
-            (.bottom, size.height - y),
-            (.left, x),
-            (.right, size.width - x),
-        ]
-        return candidates.min { $0.1 < $1.1 }?.0 ?? edge
     }
 
     /// 拖动中＝锚点 + 手指位移（按条尺寸钳制在工作区内）；静止时回到停靠边中心。
@@ -187,26 +171,21 @@ struct PadDockBar: View {
     }
 }
 
-/// v0.8.2：六点拖动手柄（横排 2×3 在最左、竖排 3×2 在最上，均居中于条宽/条高）。
+/// v0.8.2：六点拖动手柄（横向停靠时在最左，纵向停靠时在最上）。
 struct PadDragHandle: View {
     let axis: Axis
 
     var body: some View {
-        let rows = axis == .horizontal ? 3 : 2
-        let cols = axis == .horizontal ? 2 : 3
         VStack(spacing: 2.5) {
-            ForEach(0..<rows, id: \.self) { _ in
+            ForEach(0..<3, id: \.self) { _ in
                 HStack(spacing: 2.5) {
-                    ForEach(0..<cols, id: \.self) { _ in
-                        Circle().frame(width: 2.5, height: 2.5)
-                    }
+                    Circle().frame(width: 2.5, height: 2.5)
+                    Circle().frame(width: 2.5, height: 2.5)
                 }
             }
         }
         .foregroundStyle(Color.secondary.opacity(0.55))
-        .frame(maxWidth: axis == .vertical ? .infinity : nil)
-        .frame(width: axis == .horizontal ? 18 : nil,
-               height: axis == .horizontal ? 50 : 18)
+        .frame(width: axis == .horizontal ? 18 : 50, height: axis == .horizontal ? 50 : 18)
         .contentShape(Rectangle())
         .accessibilityLabel("拖动工具条")
     }
