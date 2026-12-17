@@ -4,4 +4,5 @@ xcuserdata/
 *.xcworkspace/
 ResearchFusionCore/target/
 ResearchFusionCore/build/
+build/
 ResearchFusion.xcodeproj/xcshareddata/xcodecloud/
