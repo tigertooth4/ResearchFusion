@@ -644,6 +644,27 @@ struct ProjectRepository {
         try encoder.encode(state).write(to: url, options: .atomic)
     }
 
+    // MARK: - 命名视图注册表（v0.8.0，与桌面 v0.12.7 `.rfviews.json` 同构）
+
+    private func namedViewsURL(root: URL, dirRel: String) throws -> URL {
+        try safeURL(root: root, relativePath: dirRel.isEmpty ? ".rfviews.json" : "\(dirRel)/.rfviews.json")
+    }
+
+    func namedViews(project: ResearchProject, dirRel: String) -> RFNamedViewsFile? {
+        guard let root = try? rootURL(for: project),
+              let url = try? namedViewsURL(root: root, dirRel: dirRel),
+              let data = fileManager.contents(atPath: url.path) else { return nil }
+        return try? JSONDecoder().decode(RFNamedViewsFile.self, from: data)
+    }
+
+    func writeNamedViews(project: ResearchProject, dirRel: String, file: RFNamedViewsFile) throws {
+        let root = try rootURL(for: project)
+        let url = try namedViewsURL(root: root, dirRel: dirRel)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(file).write(to: url, options: .atomic)
+    }
+
     private func flatten(_ node: FileNode) -> [FileNode] {
         [node] + (node.children?.flatMap(flatten) ?? [])
     }

@@ -216,13 +216,65 @@ struct RFBundleMetaFile: Codable {
     var authors: [String]?
 }
 
-/// 目录级视图状态 `.rfview.json`（与桌面 v0.12.1 同构；sortKey/sortDir/order 供下阶段使用）。
+/// 排序规格（与桌面 v0.12.7 同构：嵌套 { key, dir }）。
+struct RFSortSpec: Codable, Hashable {
+    var key: String?
+    var dir: String?    // "asc" | "desc"
+}
+
+/// 命名视图条目（`.rfviews.json` views[i]，与桌面 v0.12.7 同构）。
+struct RFNamedView: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var view: String?      // "list" | "cards"
+    var sort: RFSortSpec?
+    var order: [String]?
+}
+
+/// 命名视图注册表 `.rfviews.json`（桌面端专属多视图清单；active 为当前激活视图 id）。
+struct RFNamedViewsFile: Codable {
+    var version: Int = 1
+    var active: String?
+    var views: [RFNamedView]?
+}
+
+/// 目录级激活视图镜像 `.rfview.json`（与桌面 v0.12.7 同构：嵌套 sort）。
+/// 解码宽容：兼容早期 iOS 写出的扁平 sortKey/sortDir。
 struct RFDirectoryViewState: Codable {
     var version: Int = 1
     var view: String?    // "list" | "cards"
-    var sortKey: String?
-    var sortDir: String?
+    var sort: RFSortSpec?
     var order: [String]?
+}
+
+extension RFDirectoryViewState {
+    private enum CodingKeys: String, CodingKey {
+        case version, view, sort, order, sortKey, sortDir
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        view = try c.decodeIfPresent(String.self, forKey: .view)
+        if let s = try c.decodeIfPresent(RFSortSpec.self, forKey: .sort) {
+            sort = s
+        } else {
+            // 旧版扁平格式兜底
+            sort = RFSortSpec(
+                key: try c.decodeIfPresent(String.self, forKey: .sortKey),
+                dir: try c.decodeIfPresent(String.self, forKey: .sortDir)
+            )
+        }
+        order = try c.decodeIfPresent([String].self, forKey: .order)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encodeIfPresent(view, forKey: .view)
+        try c.encodeIfPresent(sort, forKey: .sort)
+        try c.encodeIfPresent(order, forKey: .order)
+    }
 }
 
 /// 最近打开的项目页面记录，存 UserDefaults；relativePath 为项目内相对路径。

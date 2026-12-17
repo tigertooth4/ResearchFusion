@@ -13,6 +13,8 @@ private enum PadSelection: Hashable {
     case home
     case project(UUID)
     case page(projectID: UUID, rel: String)
+    /// v0.8.0：画廊收藏的目录直达（与桌面侧栏 ☆ 收藏目录同构）。
+    case gallery(projectID: UUID, rel: String)
 }
 
 /// v0.7.3：iPad 全局悬浮工具条的停靠边缘。拖到哪条边就吸附到哪条边，
@@ -100,7 +102,7 @@ struct HomeView: View {
     /// 当前停靠边缘（AppStorage 原始串兜底解析）。
     private var padBarEdge: PadBarEdge {
         get { PadBarEdge(rawValue: padBarEdgeRaw) ?? .bottom }
-        set { padBarEdgeRaw = newValue.rawValue }
+        nonmutating set { padBarEdgeRaw = newValue.rawValue }
     }
 
     private struct RecentPageItem: Identifiable {
@@ -297,8 +299,33 @@ struct HomeView: View {
     /// 详情列选中项是否自带底部悬浮条（v0.7.2：据此决定是否再叠全局工具条）。
     private var padSelectionHasOwnBar: Bool {
         switch padSelection ?? .home {
-        case .project, .page: return true
+        case .project, .page, .gallery: return true
         case .home: return false
+        }
+    }
+
+    /// v0.8.0：侧栏「收藏」分区的目录条目（跨项目聚合，按项目名+路径排序）。
+    private struct GalleryFavoriteItem {
+        let projectID: UUID
+        let projectName: String
+        let rel: String
+        var dirName: String { rel.split(separator: "/").last.map(String.init) ?? rel }
+    }
+
+    private var galleryFavoriteItems: [GalleryFavoriteItem] {
+        var items: [GalleryFavoriteItem] = []
+        for project in store.projects {
+            let rels: [String] = store.galleryFavorites(projectID: project.id)
+            for rel in rels {
+                items.append(GalleryFavoriteItem(projectID: project.id, projectName: project.name, rel: rel))
+            }
+        }
+        return items.sorted { lhs, rhs in
+            let projectOrder = lhs.projectName.localizedStandardCompare(rhs.projectName)
+            if projectOrder != .orderedSame {
+                return projectOrder == .orderedAscending
+            }
+            return lhs.rel.localizedStandardCompare(rhs.rel) == .orderedAscending
         }
     }
 
@@ -429,6 +456,28 @@ struct HomeView: View {
                         }
                     }
                 }
+                // v0.8.0：画廊目录收藏（子目录画廊面包屑上的 ☆），跨项目聚合列出。
+                Section("收藏") {
+                    let items = galleryFavoriteItems
+                    if items.isEmpty {
+                        Text("在画廊面包屑点 ☆ 收藏常用目录")
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(items, id: \.rel) { item in
+                            Label {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.dirName)
+                                    Text(item.projectName)
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            } icon: {
+                                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                            }
+                            .tag(PadSelection.gallery(projectID: item.projectID, rel: item.rel))
+                        }
+                    }
+                }
                 Section {
                     let projects = filteredProjects(store.sortedProjects)
                     if projects.isEmpty {
@@ -494,6 +543,17 @@ struct HomeView: View {
                             "页面不存在",
                             systemImage: "doc.questionmark",
                             description: Text("文件可能已被移动或删除，请从侧栏重新选择。")
+                        )
+                    }
+                case .gallery(let projectID, let rel):
+                    // v0.8.0：侧栏收藏的目录直达子目录画廊。
+                    if store.project(id: projectID) != nil {
+                        SubdirGalleryView(projectID: projectID, dirRel: rel)
+                    } else {
+                        ContentUnavailableView(
+                            "项目不存在",
+                            systemImage: "folder.badge.questionmark",
+                            description: Text("收藏目录所在的项目可能已被移除。")
                         )
                     }
                 }

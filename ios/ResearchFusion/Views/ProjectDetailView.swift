@@ -41,7 +41,7 @@ struct ProjectDetailView: View {
 
     private var project: ResearchProject? { store.project(id: projectID) }
 
-    var body: some View {
+    private var mainContent: some View {
         Group {
             if let project {
                 // v0.6.14：封面＋图标＋标题头部移出 List——insetGrouped 列表行的尺寸提案链
@@ -55,19 +55,30 @@ struct ProjectDetailView: View {
                 ContentUnavailableView("项目不存在", systemImage: "folder.badge.questionmark")
             }
         }
+    }
+
+    var body: some View {
+        presentationStage
+    }
+
+    private var navigationStage: some View {
+        mainContent
         .navigationTitle(project?.name ?? "项目")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if let project {
+                    let projectName = project.name
+                    let fallback = String(projectName.prefix(1))
+                    let typeSymbol = project.type.symbol
                     HStack(spacing: 6) {
                         ProjectIconView(
                             icon: project.icon,
-                            fallback: String(project.name.prefix(1)),
+                            fallback: fallback,
                             size: 18,
-                            fallbackSystemImage: project.type.symbol
+                            fallbackSystemImage: typeSymbol
                         )
-                        Text(project.name).font(.headline)
+                        Text(projectName).font(.headline)
                     }
                 } else {
                     Text("项目").font(.headline)
@@ -76,10 +87,11 @@ struct ProjectDetailView: View {
             // v0.7.4：列表 / 卡片（画廊）切换；v0.7.6 起同时落盘项目根 .rfview.json（每目录独立记忆）
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    viewMode = viewMode == .list ? .cards : .list
-                    UserDefaults.standard.set(viewMode.rawValue, forKey: galleryViewModeKey)
+                    let nextMode: GalleryViewMode = viewMode == .list ? .cards : .list
+                    viewMode = nextMode
+                    UserDefaults.standard.set(nextMode.rawValue, forKey: galleryViewModeKey)
                     if let project {
-                        try? store.repository.writeDirectoryViewState(project: project, dirRel: "", state: RFDirectoryViewState(view: viewMode.rawValue))
+                        try? store.repository.writeDirectoryViewState(project: project, dirRel: "", state: RFDirectoryViewState(view: nextMode.rawValue))
                     }
                 } label: {
                     Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
@@ -87,8 +99,12 @@ struct ProjectDetailView: View {
                 .accessibilityLabel(viewMode == .list ? "切换为卡片显示" : "切换为列表显示")
             }
         }
+    }
+
+    private var interactionStage: some View {
+        navigationStage
         // v0.7.4：子目录导入（文档选择器 → 拷贝进目录 → PDF 自动渲染 Markdown）
-        .fileImporter(isPresented: $showImporter, allowedTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
                 importFiles(urls: urls)
@@ -101,16 +117,22 @@ struct ProjectDetailView: View {
         }
         // v0.7.4：卡片模式下目录卡 → 子目录画廊
         .navigationDestination(for: String.self) { rel in
-            SubdirGalleryView(project: projectID, dirRel: rel)
+            SubdirGalleryView(projectID: projectID, dirRel: rel)
         }
         .task(id: project?.relativePath) {
             reload()
             loadAppearance()
+            // v0.8.0：画廊面包屑点项目名（目标 ""）链式返回的终点在这里——清掉目标。
+            if store.galleryPopTarget == "" { store.galleryPopTarget = nil }
             // v0.7.6：项目根目录的视图状态优先读 .rfview.json，全局 UserDefaults 只作回退
             if let project, let st = store.repository.directoryViewState(project: project, dirRel: ""), let v = st.view {
                 viewMode = v == "cards" ? .cards : .list
             }
         }
+    }
+
+    private var presentationStage: some View {
+        interactionStage
         .sheet(isPresented: $showIconPicker) {
             if let project { IconPickerSheet(project: project) }
         }
@@ -534,7 +556,7 @@ struct ProjectDetailView: View {
         VStack(spacing: 8) {
             Image(systemName: "folder.fill")
                 .font(.system(size: 40))
-                .foregroundStyle(.accent)
+                .foregroundStyle(Color.accentColor)
             Text(node.name)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
@@ -546,14 +568,14 @@ struct ProjectDetailView: View {
         .frame(height: 158)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
-        .contextMenu { nodeContextMenu(node, project: project) }
+        .contextMenu { if let project { nodeContextMenu(node, project: project) } }
     }
 
     private func fileCard(_ node: FileNode) -> some View {
         VStack(spacing: 8) {
             Image(systemName: node.symbol)
                 .font(.system(size: 34))
-                .foregroundStyle(.accent)
+                .foregroundStyle(Color.accentColor)
             Text(node.name)
                 .font(.system(size: 12))
                 .lineLimit(2)
@@ -564,7 +586,7 @@ struct ProjectDetailView: View {
         .padding(.horizontal, 6)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
-        .contextMenu { nodeContextMenu(node, project: project) }
+        .contextMenu { if let project { nodeContextMenu(node, project: project) } }
     }
 
     /// v0.7.4：子目录导入落盘 + PDF 自动转换 Markdown
@@ -1350,6 +1372,39 @@ private struct BundleCover: View {
     }
 }
 
+// MARK: - v0.8.0：命名视图辅助（与桌面 .rfviews.json 同构的读写/归一化）
+
+struct GalleryNamedViews {
+    static let defaultID = "default"
+
+    var file: RFNamedViewsFile
+
+    /// 读取并归一化：保证「默认」视图存在、active 指向存在的视图。
+    static func load(repo: ProjectRepository, project: ResearchProject, dirRel: String) -> GalleryNamedViews {
+        var f = repo.namedViews(project: project, dirRel: dirRel) ?? RFNamedViewsFile()
+        var views = f.views ?? []
+        if !views.contains(where: { $0.id == defaultID }) {
+            views.insert(RFNamedView(id: defaultID, name: "默认", view: nil, sort: nil, order: nil), at: 0)
+        }
+        f.views = views
+        if f.active == nil || !views.contains(where: { $0.id == f.active }) {
+            f.active = defaultID
+        }
+        return GalleryNamedViews(file: f)
+    }
+
+    func view(id: String) -> RFNamedView? { file.views?.first { $0.id == id } }
+
+    mutating func update(id: String, _ mutate: (inout RFNamedView) -> Void) {
+        guard let idx = file.views?.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&file.views![idx])
+    }
+
+    func save(repo: ProjectRepository, project: ResearchProject, dirRel: String) throws {
+        try repo.writeNamedViews(project: project, dirRel: dirRel, file: file)
+    }
+}
+
 // MARK: - v0.7.4：子目录画廊（卡片模式点目录卡进入）
 
 struct SubdirGalleryView: View {
@@ -1369,8 +1424,33 @@ struct SubdirGalleryView: View {
     @State private var itemDates: [String: Date] = [:]
     /// v0.7.8：引用本条目的笔记显示名（卡片 @slug 气泡用），条目 rel → [@笔记名, …]
     @State private var relatedNotes: [String: [String]] = [:]
+    // v0.8.0：命名视图（与桌面 v0.12.7 .rfviews.json 同构）
+    @State private var namedViews = GalleryNamedViews(file: RFNamedViewsFile())
+    @State private var activeViewID = GalleryNamedViews.defaultID
+    @State private var showSaveViewSheet = false
+    @State private var newViewName = ""
+    @State private var viewToRename: RFNamedView?
+    @State private var renameText = ""
+    @Environment(\.dismiss) private var dismiss
 
     private var project: ResearchProject? { store.project(id: projectID) }
+
+    /// v0.8.0：面包屑路径段（rel 前缀累积）。
+    private struct PathSeg: Identifiable {
+        let name: String
+        let rel: String
+        var id: String { rel }
+    }
+
+    private var pathSegments: [PathSeg] {
+        var out: [PathSeg] = []
+        var acc = ""
+        for part in dirRel.split(separator: "/").map(String.init) {
+            acc = acc.isEmpty ? part : "\(acc)/\(part)"
+            out.append(PathSeg(name: part, rel: acc))
+        }
+        return out
+    }
 
     private var directory: FileNode? {
         func find(_ list: [FileNode]) -> FileNode? {
@@ -1407,13 +1487,77 @@ struct SubdirGalleryView: View {
         return sortAsc ? sorted : Array(sorted.reversed())
     }
 
-    /// v0.7.7：视图状态（视图/排序）写回 .rfview.json。
-    private func persistViewState(project: ResearchProject) {
+    /// v0.8.0：当前排序规格（嵌套，与桌面同构）。
+    private var currentSort: RFSortSpec { RFSortSpec(key: sortKey, dir: sortAsc ? "asc" : "desc") }
+
+    /// v0.8.0：把当前 viewMode/sortKey/sortAsc 写回激活视图，并双写
+    /// `.rfviews.json`（注册表）与 `.rfview.json`（激活视图镜像，桌面/iOS 互通）。
+    private func persistActiveView(project: ResearchProject) {
+        namedViews.update(id: activeViewID) { v in
+            v.view = viewMode.rawValue
+            v.sort = currentSort
+        }
+        try? namedViews.save(repo: store.repository, project: project, dirRel: dirRel)
         try? store.repository.writeDirectoryViewState(
             project: project,
             dirRel: dirRel,
-            state: RFDirectoryViewState(view: viewMode.rawValue, sortKey: sortKey, sortDir: sortAsc ? "asc" : "desc")
+            state: RFDirectoryViewState(view: viewMode.rawValue, sort: currentSort)
         )
+    }
+
+    /// v0.8.0：应用一份目录视图状态到本地控件（不写盘）。
+    private func applyState(_ st: RFDirectoryViewState) {
+        if let v = st.view { viewMode = v == "cards" ? .cards : .list }
+        if let k = st.sort?.key { sortKey = k }
+        if let d = st.sort?.dir { sortAsc = d != "desc" }
+    }
+
+    private func activateView(id: String, project: ResearchProject) {
+        activeViewID = id
+        namedViews.file.active = id
+        // 缺字段的视图（如刚建的）以当前状态填充
+        namedViews.update(id: id) { v in
+            if v.view == nil { v.view = viewMode.rawValue }
+            if v.sort == nil { v.sort = currentSort }
+        }
+        if let v = namedViews.view(id: id) {
+            applyState(RFDirectoryViewState(view: v.view, sort: v.sort))
+        }
+        persistActiveView(project: project)
+    }
+
+    /// v0.8.0：把当前视图另存为命名视图（含默认最多 7 个，与桌面上限一致）。
+    private func saveCurrentAsView(name: String, project: ResearchProject) {
+        let named = (namedViews.file.views ?? []).filter { $0.id != GalleryNamedViews.defaultID }
+        guard named.count < 6, !name.isEmpty else { return }
+        let id = "v" + String(Int(Date().timeIntervalSince1970 * 1000), radix: 36)
+        var views = namedViews.file.views ?? []
+        views.append(RFNamedView(id: id, name: name, view: viewMode.rawValue, sort: currentSort, order: nil))
+        namedViews.file.views = views
+        activateView(id: id, project: project)
+    }
+
+    private func deleteView(id: String, project: ResearchProject) {
+        guard id != GalleryNamedViews.defaultID else { return }
+        namedViews.file.views = (namedViews.file.views ?? []).filter { $0.id != id }
+        if activeViewID == id {
+            activeViewID = GalleryNamedViews.defaultID
+            namedViews.file.active = activeViewID
+            if let v = namedViews.view(id: activeViewID) {
+                applyState(RFDirectoryViewState(view: v.view, sort: v.sort))
+            }
+        }
+        persistActiveView(project: project)
+    }
+
+    /// v0.8.0：面包屑跳转——目标非本目录则逐层 dismiss，目标即本目录则清目标。
+    private func handlePopTarget() {
+        guard let target = store.galleryPopTarget else { return }
+        if target == dirRel {
+            store.galleryPopTarget = nil
+        } else {
+            dismiss()
+        }
     }
 
     /// v0.7.7：关联笔记计数（扫 notes/**/*.md 的 @slug，排除内部坐标前缀）＋日期缓存。
@@ -1463,26 +1607,105 @@ struct SubdirGalleryView: View {
     private func flattenNode(_ node: FileNode) -> [FileNode] {
         [node] + (node.children ?? []).flatMap(flattenNode)
     }
-    var body: some View {
-        Group {
-            if let project {
-                if viewMode == .cards {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                            ForEach(sortedNodes) { node in
-                                nodeContent(node, project: project)
+    /// v0.8.0：面包屑行（项目名 + 路径段 + ☆收藏）。点击段设跳转目标，靠 handlePopTarget 链式返回。
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Button { store.galleryPopTarget = "" } label: {
+                    Text(project?.name ?? "项目")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+                ForEach(pathSegments) { seg in
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                    Button { store.galleryPopTarget = seg.rel } label: {
+                        Text(seg.name).font(.subheadline).lineLimit(1)
+                    }
+                }
+                Spacer().frame(width: 4)
+                Button { store.toggleGalleryFavorite(projectID: projectID, rel: dirRel) } label: {
+                    Image(systemName: store.isGalleryFavorite(projectID: projectID, rel: dirRel) ? "star.fill" : "star")
+                        .foregroundStyle(.yellow)
+                }
+                .accessibilityLabel("收藏此目录")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+
+    /// v0.8.0：命名视图标签条（与桌面视图页签同构；长按可重命名/删除）。
+    private var viewsTabStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(namedViews.file.views ?? []) { v in
+                    Button { if let project { activateView(id: v.id, project: project) } } label: {
+                        Text(v.name)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule().fill(activeViewID == v.id ? Color.accentColor.opacity(0.18) : Color(uiColor: .systemGroupedBackground))
+                            )
+                            .overlay(Capsule().stroke(activeViewID == v.id ? Color.accentColor : Color.clear, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if v.id != GalleryNamedViews.defaultID {
+                            Button { viewToRename = v; renameText = v.name } label: { Label("重命名", systemImage: "pencil") }
+                            Divider()
+                            Button(role: .destructive) { if let project { deleteView(id: v.id, project: project) } } label: {
+                                Label("删除视图", systemImage: "trash")
                             }
                         }
-                        .padding(14)
                     }
-                    .background(Color(uiColor: .systemGroupedBackground))
-                } else {
-                    List {
-                        ForEach(sortedNodes) { node in
-                            nodeContent(node, project: project)
+                }
+                Button { newViewName = ""; showSaveViewSheet = true } label: {
+                    Label("存为视图", systemImage: "plus")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+    }
+
+    var body: some View {
+        galleryStage2
+    }
+
+    private var galleryStage1: some View {
+        Group {
+            if let project {
+                VStack(spacing: 0) {
+                    breadcrumbBar
+                    viewsTabStrip
+                    if viewMode == .cards {
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                                ForEach(sortedNodes) { (node: FileNode) in
+                                    AnyView(nodeContent(node, project: project))
+                                }
+                            }
+                            .padding(14)
                         }
+                        .background(Color(uiColor: .systemGroupedBackground))
+                    } else {
+                        List {
+                            ForEach(sortedNodes) { (node: FileNode) in
+                                AnyView(nodeContent(node, project: project))
+                            }
+                            // v0.8.0：与桌面「＋ 导入文件到此处…」底行同构
+                            Button { showImporter = true } label: {
+                                Label("导入文件到此处…", systemImage: "tray.and.arrow.down")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .listStyle(.insetGrouped)
                     }
-                    .listStyle(.insetGrouped)
                 }
             } else {
                 ContentUnavailableView("项目不存在", systemImage: "folder.badge.questionmark")
@@ -1509,10 +1732,11 @@ struct SubdirGalleryView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    viewMode = viewMode == .list ? .cards : .list
-                    UserDefaults.standard.set(viewMode.rawValue, forKey: galleryViewModeKey)
-                    // v0.7.6/0.7.7：每目录独立记忆视图与排序（.rfview.json 一次写全，避免丢排序键）
-                    if let project { persistViewState(project: project) }
+                    let nextMode: GalleryViewMode = viewMode == .list ? .cards : .list
+                    viewMode = nextMode
+                    UserDefaults.standard.set(nextMode.rawValue, forKey: galleryViewModeKey)
+                    // v0.8.0：每目录独立记忆视图与排序（.rfviews.json 注册表 + .rfview.json 镜像双写）
+                    if let project { persistActiveView(project: project) }
                 } label: {
                     Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
                 }
@@ -1522,9 +1746,9 @@ struct SubdirGalleryView: View {
             DocumentView(project: route.project, file: route.file)
         }
         .navigationDestination(for: String.self) { rel in
-            SubdirGalleryView(project: projectID, dirRel: rel)
+            SubdirGalleryView(projectID: projectID, dirRel: rel)
         }
-        .fileImporter(isPresented: $showImporter, allowedTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf, .image], allowsMultipleSelection: true) { result in
             guard let project, case .success(let urls) = result else { return }
             Task {
                 do {
@@ -1540,6 +1764,10 @@ struct SubdirGalleryView: View {
                 }
             }
         }
+    }
+
+    private var galleryStage2: some View {
+        galleryStage1
         .alert("删除项目内容？", isPresented: Binding(
             get: { pendingDeleteNode != nil },
             set: { if !$0 { pendingDeleteNode = nil } }
@@ -1558,14 +1786,15 @@ struct SubdirGalleryView: View {
         .task(id: project?.relativePath) {
             if let project {
                 reload(project: project)
-                // v0.7.6：本目录的视图状态优先读 .rfview.json，全局 UserDefaults 只作回退
-                if let st = store.repository.directoryViewState(project: project, dirRel: dirRel), let v = st.view {
-                    viewMode = v == "cards" ? .cards : .list
+                // v0.8.0：命名视图注册表 → 激活视图；.rfview.json 镜像覆盖（桌面/iOS 互通）
+                namedViews = GalleryNamedViews.load(repo: store.repository, project: project, dirRel: dirRel)
+                activeViewID = namedViews.file.active ?? GalleryNamedViews.defaultID
+                if let v = namedViews.view(id: activeViewID) {
+                    applyState(RFDirectoryViewState(view: v.view, sort: v.sort))
                 }
-                // v0.7.7：排序键与方向同样来自 .rfview.json
+                // v0.7.6/0.8.0：本目录的 .rfview.json 镜像优先于注册表里的激活视图快照
                 if let st = store.repository.directoryViewState(project: project, dirRel: dirRel) {
-                    if let k = st.sortKey { sortKey = k }
-                    if let d = st.sortDir { sortAsc = d != "desc" }
+                    applyState(st)
                 }
                 // v0.7.6：陈列即给缺元数据的条目盖章 .rfbundle.json（已有不覆盖）
                 for node in prepared where node.isBundle {
@@ -1576,10 +1805,34 @@ struct SubdirGalleryView: View {
             }
         }
         .onChange(of: sortKey) { _, _ in
-            if let project { persistViewState(project: project) }
+            if let project { persistActiveView(project: project) }
         }
         .onChange(of: sortAsc) { _, _ in
-            if let project { persistViewState(project: project) }
+            if let project { persistActiveView(project: project) }
+        }
+        // v0.8.0：面包屑链式返回（目标在栈中逐层 dismiss；onChange 兜底目标设置时已可见的情形）
+        .onAppear { handlePopTarget() }
+        .onChange(of: store.galleryPopTarget) { _, _ in handlePopTarget() }
+        .alert("存为视图", isPresented: $showSaveViewSheet) {
+            TextField("视图名称", text: $newViewName)
+            Button("保存") { if let project { saveCurrentAsView(name: newViewName.trimmingCharacters(in: .whitespaces), project: project) } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("把当前的视图方式与排序保存为一个命名视图（最多 6 个，与桌面端互通）。")
+        }
+        .alert("重命名视图", isPresented: Binding(
+            get: { viewToRename != nil },
+            set: { if !$0 { viewToRename = nil } }
+        )) {
+            TextField("视图名称", text: $renameText)
+            Button("保存") {
+                if let v = viewToRename, let project {
+                    namedViews.update(id: v.id) { $0.name = renameText.trimmingCharacters(in: .whitespaces) }
+                    try? namedViews.save(repo: store.repository, project: project, dirRel: dirRel)
+                }
+                viewToRename = nil
+            }
+            Button("取消", role: .cancel) { viewToRename = nil }
         }
     }
 
@@ -1960,7 +2213,7 @@ private struct FacetCover: View {
             image = UIImage(contentsOfFile: url.path)
         case "pdf":
             if let page = PDFDocument(url: url)?.page(at: 0) {
-                image = page.thumbnail(of: CGSize(width: 320, height: 420))
+                image = page.thumbnail(of: CGSize(width: 320, height: 420), for: .cropBox)
             }
         default:
             break

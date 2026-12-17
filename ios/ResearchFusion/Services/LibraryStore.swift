@@ -27,6 +27,35 @@ final class LibraryStore: ObservableObject {
 
     @Published private(set) var recentPages: [RecentPage] = []
 
+    /// 画廊面包屑「回项目根」跳转目标：非 nil 时，栈中每个 SubdirGalleryView 的
+    /// onAppear 发现自身 dirRel 与目标不符就 dismiss，链式返回直到目标目录（v0.8.0）。
+    @Published var galleryPopTarget: String?
+
+    /// 画廊目录收藏（v0.8.0，与桌面 ☆ 收藏互通：桌面存同一份目录的收藏，
+    /// 这里仅存 iOS 侧(UserDefaults)；桌面侧存 localStorage，两端不互同步，各自独立）。
+    private let galleryFavoritesKey = "rf.ios.galleryFavorites"
+
+    func galleryFavorites(projectID: UUID) -> [String] {
+        (defaults.dictionary(forKey: galleryFavoritesKey) as? [String: [String]])?[projectID.uuidString] ?? []
+    }
+
+    func isGalleryFavorite(projectID: UUID, rel: String) -> Bool {
+        galleryFavorites(projectID: projectID).contains(rel)
+    }
+
+    func toggleGalleryFavorite(projectID: UUID, rel: String) {
+        var all = defaults.dictionary(forKey: galleryFavoritesKey) as? [String: [String]] ?? [:]
+        var list = all[projectID.uuidString] ?? []
+        if let idx = list.firstIndex(of: rel) {
+            list.remove(at: idx)
+        } else {
+            list.append(rel)
+        }
+        all[projectID.uuidString] = list
+        defaults.set(all, forKey: galleryFavoritesKey)
+        objectWillChange.send()
+    }
+
     var recentProjects: [ResearchProject] {
         projects.sorted { $0.lastOpenedAt > $1.lastOpenedAt }.prefix(3).map { $0 }
     }
