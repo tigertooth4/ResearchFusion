@@ -846,6 +846,11 @@ export default function Sidebar(props: Props) {
   const [dockBox, setDockBox] = useState({ w: 0, h: 0 });
   const dockBoxRef = useRef(dockBox);
   dockBoxRef.current = dockBox;
+  /** v0.12.8：药丸实测尺寸（朝向切换后由 ResizeObserver 更新，停靠定位不再依赖固定近似值） */
+  const [dockSize, setDockSize] = useState({ w: 0, h: 0 });
+  const dockSizeRef = useRef(dockSize);
+  dockSizeRef.current = dockSize;
+  const dockElRef = useRef<HTMLDivElement | null>(null);
   const dockDragRef = useRef<{ startX: number; startY: number; baseCx: number; baseCy: number; moved: boolean; pointerId: number; captured: boolean } | null>(null);
 
   // 工作区尺寸跟随（侧栏拖拽 / 窗口缩放 / AI 面板开合都触发重测）
@@ -858,19 +863,39 @@ export default function Sidebar(props: Props) {
     return () => ro.disconnect();
   }, [toolsDockEl]);
 
+  // v0.12.8：药丸尺寸跟随（横/竖朝向切换、主题字体变化都会触发），供停靠定位与吸附使用
+  useEffect(() => {
+    const el = dockElRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setDockSize((prev) =>
+        Math.abs(prev.w - rect.width) < 0.5 && Math.abs(prev.h - rect.height) < 0.5
+          ? prev
+          : { w: rect.width, h: rect.height },
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [toolsDockEl, dock.mode, dock.vertical, dock.edge]);
+
   const persistDock = (next: DockState) => {
     dockRef.current = next;
     setDock(next);
     try { localStorage.setItem(DOCK_KEY, JSON.stringify(next)); } catch { /* 私密模式 */ }
   };
 
-  // 停靠边 → 工作区内居中坐标
+  // 停靠边 → 工作区内居中坐标（用实测尺寸，横/竖朝向切换后自动贴合边缘）
   const dockCenter = (edge: DockEdge, w: number, h: number): { cx: number; cy: number } => {
+    const halfW = (dockSizeRef.current.w || DOCK_HALF * 2) / 2;
+    const halfH = (dockSizeRef.current.h || DOCK_HALF * 2) / 2;
     switch (edge) {
-      case "top": return { cx: w / 2, cy: DOCK_INSET + DOCK_HALF };
-      case "bottom": return { cx: w / 2, cy: h - DOCK_INSET - DOCK_HALF };
-      case "left": return { cx: DOCK_INSET + DOCK_HALF, cy: h / 2 };
-      case "right": return { cx: w - DOCK_INSET - DOCK_HALF, cy: h / 2 };
+      case "top": return { cx: w / 2, cy: DOCK_INSET + halfH };
+      case "bottom": return { cx: w / 2, cy: h - DOCK_INSET - halfH };
+      case "left": return { cx: DOCK_INSET + halfW, cy: h / 2 };
+      case "right": return { cx: w - DOCK_INSET - halfW, cy: h / 2 };
     }
   };
 
@@ -879,7 +904,7 @@ export default function Sidebar(props: Props) {
     if (!w || !h) return null;
     if (dock.mode === "edge") return { ...dockCenter(dock.edge, w, h), vertical: dock.edge === "left" || dock.edge === "right" };
     return { cx: dock.fx * w, cy: dock.fy * h, vertical: dock.vertical };
-  }, [dock, dockBox]);
+  }, [dock, dockBox, dockSize]);
 
   const onDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // v0.12.4 修复：WKWebView（macOS 端即 Tauri 内嵌）里在 pointerdown 阶段就
@@ -918,7 +943,7 @@ export default function Sidebar(props: Props) {
     dockRef.current = next;
     setDock(next);
   };
-  const onDockPointerUp = () => {
+  const onDockPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dockDragRef.current;
     dockDragRef.current = null;
     if (!d) return;
@@ -929,11 +954,17 @@ export default function Sidebar(props: Props) {
     const st = dockRef.current;
     const cx = st.fx * w;
     const cy = st.fy * h;
-    let snapEdge: DockEdge = "top";
-    let snapDist = cy;
-    if (h - cy < snapDist) { snapEdge = "bottom"; snapDist = h - cy; }
-    if (cx < snapDist) { snapEdge = "left"; snapDist = cx; }
-    if (w - cx < snapDist) { snapEdge = "right"; snapDist = w - cx; }
+    // v0.12.8：按「药丸边缘到工作区边缘」的距离选最近边（实测尺寸，纵向停靠也贴边）。
+    const rect = e.currentTarget.getBoundingClientRect();
+    const halfW = (rect.width || dockSizeRef.current.w || DOCK_HALF * 2) / 2;
+    const halfH = (rect.height || dockSizeRef.current.h || DOCK_HALF * 2) / 2;
+    const candidates: Array<[DockEdge, number]> = [
+      ["top", cy - halfH],
+      ["bottom", h - cy - halfH],
+      ["left", cx - halfW],
+      ["right", w - cx - halfW],
+    ];
+    const [snapEdge, snapDist] = candidates.reduce((a, b) => (b[1] < a[1] ? b : a));
     if (snapDist <= DOCK_SNAP) {
       persistDock({ ...st, mode: "edge", edge: snapEdge, vertical: snapEdge === "left" || snapEdge === "right" });
     } else {
@@ -949,6 +980,7 @@ export default function Sidebar(props: Props) {
   const toolsDock = toolsDockEl && dockVisible
     ? createPortal(
         <div
+          ref={dockElRef}
           className={`notion-project-tools is-dock${dockPos?.vertical ? " dock-v" : ""}`}
           role="toolbar"
           aria-label="项目工具（可拖动，靠近边缘自动磁吸停靠）"
