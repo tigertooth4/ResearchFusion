@@ -380,6 +380,30 @@ enum TablerIcons {
     }
 }
 
+/// v0.8.2：把项目图标渲染成 UIImage——SwiftUI Menu 里自定义字体字形会缺字（方框 ?），
+/// 改成栅格化图片放进菜单即可正确显示。
+enum ProjectIconRenderer {
+    static func menuImage(icon: String?, systemImage: String?, size: CGFloat = 14) -> UIImage? {
+        if let glyph = TablerIcons.character(icon),
+           let font = UIFont(name: "tabler-icons", size: size) {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: UIColor.label
+            ]
+            let string = NSAttributedString(string: glyph, attributes: attributes)
+            let bounds = string.size()
+            let canvas = CGSize(width: ceil(bounds.width) + 2, height: ceil(bounds.height) + 2)
+            let renderer = UIGraphicsImageRenderer(size: canvas)
+            let image = renderer.image { _ in string.draw(at: CGPoint(x: 1, y: 1)) }
+            return image.withRenderingMode(.alwaysTemplate)
+        }
+        if let systemImage {
+            return UIImage(systemName: systemImage)?.withRenderingMode(.alwaysTemplate)
+        }
+        return nil
+    }
+}
+
 struct ProjectIconView: View {
     let icon: String?
     let fallback: String

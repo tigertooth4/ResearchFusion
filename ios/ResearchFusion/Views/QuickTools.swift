@@ -889,26 +889,18 @@ struct PadQuickNotePanel: View {
                 ForEach(store.sortedProjects) { item in
                     Button { project = item } label: {
                         HStack(spacing: 8) {
-                            ProjectIconView(
-                                icon: item.icon,
-                                fallback: String(item.name.prefix(1)),
-                                size: 14,
-                                tint: .primary,
-                                fallbackSystemImage: item.type.symbol
-                            )
+                            if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
+                                Image(uiImage: image)
+                            }
                             Text(item.name)
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
-                    if let project {
-                        ProjectIconView(
-                            icon: project.icon,
-                            fallback: String(project.name.prefix(1)),
-                            size: 12,
-                            fallbackSystemImage: project.type.symbol
-                        )
+                    if let project,
+                       let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
+                        Image(uiImage: image)
                     }
                     Text(project?.name ?? "选择项目")
                 }
@@ -1323,26 +1315,18 @@ struct PadAskAIPanel: View {
                 ForEach(store.sortedProjects) { item in
                     Button { project = item } label: {
                         HStack(spacing: 8) {
-                            ProjectIconView(
-                                icon: item.icon,
-                                fallback: String(item.name.prefix(1)),
-                                size: 14,
-                                tint: .primary,
-                                fallbackSystemImage: item.type.symbol
-                            )
+                            if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
+                                Image(uiImage: image)
+                            }
                             Text(item.name)
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
-                    if let project {
-                        ProjectIconView(
-                            icon: project.icon,
-                            fallback: String(project.name.prefix(1)),
-                            size: 12,
-                            fallbackSystemImage: project.type.symbol
-                        )
+                    if let project,
+                       let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
+                        Image(uiImage: image)
                     }
                     Text(project?.name ?? "选择项目")
                 }
