@@ -31,7 +31,7 @@ import {
   pdfAudit,
   pdfAuditFix,
   pdfCheckPagination,
-  pdfPreflight,
+  pdfHealth,
   pdfRefReconcile,
   pickFolder,
   projCreate,
@@ -414,7 +414,7 @@ export default function App() {
       convertStart(noteRel, "AI 结构化：准备请求…", 5);
       try {
         const summary = await noteStructure(root, noteRel, cfg);
-        convertFinish(noteRel, true, summary);
+        convertFinish(noteRel, true, summary, root);
         // v0.10.63：结构化出了真标题 → 笔记文件按标题改名（单张拍摄/占位标题场景全覆盖）
         let msg = `笔记已结构化：${noteRel}（${summary}）`;
         try {
@@ -443,7 +443,7 @@ export default function App() {
       } catch (err) {
         // v0.11.18：失败标失败（不再假装「跳过/完成」），并指向同目录详细日志
         const stem = noteRel.split("/").pop()?.replace(/\.md$/i, "") ?? noteRel;
-        convertFinish(noteRel, false, `结构化失败：${errText(err)}（详细日志见同目录 ${stem}.structure.log）`);
+        convertFinish(noteRel, false, `结构化失败：${errText(err)}（详细日志见同目录 ${stem}.structure.log）`, root);
       }
     },
     [bumpTree],
@@ -481,7 +481,7 @@ export default function App() {
             // v0.11.29：校对页图 = 扫描版页图（JSON 框裁边 + 背景增白 + 锐化；2 页一块并发），
             // 原照片已删除；空数组（旧笔记/EditorPane 入口）回退旧的原照路径
             const corrected = await llmProofread(e.root, e.imageRel, cfg, ocrMd, e.scanPages ?? []);
-            convertFinish(e.imageRel, true, "校对完成，请在对照弹窗中确认");
+            convertFinish(e.imageRel, true, "校对完成，请在对照弹窗中确认", e.root);
             const slash = e.imageRel.lastIndexOf("/");
             // v0.10.62：批量合成笔记改名后 imageRel 是 <标题>.pdf——正则必须剥 pdf，否则 title 带后缀
             const stem = (slash >= 0 ? e.imageRel.slice(slash + 1) : e.imageRel).replace(/\.(png|jpe?g|pdf)$/i, "");
@@ -490,7 +490,7 @@ export default function App() {
           } catch (err) {
             // v0.11.22：只报一次——convertFinish 的失败气泡常驻角落（附结构化的善后说明），
             // 不再叠加 setError 快显 toast（v0.11.21 实测两条几乎相同的错误消息同时出现）
-            convertFinish(e.imageRel, false, `AI 校对失败：${errText(err)}（已转而对 OCR 原稿继续结构化）`);
+            convertFinish(e.imageRel, false, `AI 校对失败：${errText(err)}（已转而对 OCR 原稿继续结构化）`, e.root);
             // v0.11.19：校对失败不阻断结构化（结构化不依附校对，v0.10.59 设计本意）——
             // 否则校对一挂，用户连 Defn/Thm 围栏都见不到（上次实测正是如此）
             void structureNote(e.root, e.noteRel);
@@ -618,6 +618,16 @@ export default function App() {
           if (st.labeled > 0) bumpTree(); // 标签写盘，树与块索引失效重扫
         })
         .catch(() => {});
+      // v0.12.9：健康报告同时产出结构化数据与 Markdown 摘要；覆盖审计只提示疑似缺失。
+      const runHealth = async () => {
+        const health = await pdfHealth(e.root, e.mdPath, e.rel);
+        void debugLogAppend(e.root, e.mdPath, "确定性体检", health.markdown).catch(() => {});
+        const gaps = health.coverage?.missingSegments ?? 0;
+        if (gaps > 0) {
+          setInfo(`「${e.mdPath.split("/").pop() ?? e.mdPath}」PDF 覆盖审计发现 ${gaps} 行疑似缺失，已写入 .log 供复核（未自动改稿）`);
+        }
+        return health.markdown;
+      };
       const cfg = loadLlmConfig();
       if (!cfg) {
         setInfo("PDF 转换完成（未配置 LLM，跳过 AI 质检；在 设置 → 通用 填入后可自动质检）");
@@ -625,6 +635,8 @@ export default function App() {
         void pdfCheckPagination(e.root, e.mdPath).then((ok) => {
           if (!ok) warnBadPagination(e.mdPath);
         });
+        // 无 LLM 时也运行确定性体检与 PDF 覆盖审计。
+        void runHealth().catch(() => {});
         return;
       }
       // v0.10.81：设置可关闭 LLM 核查——跳过 AI 质检与一键修复；
@@ -635,11 +647,7 @@ export default function App() {
           if (!ok) warnBadPagination(e.mdPath);
         });
         // v0.10.85：确定性体检无 LLM、成本为零，关闭核查时也照跑（只落盘 .log）
-        void pdfPreflight(e.root, e.mdPath)
-          .then((pf) => {
-            if (pf) void debugLogAppend(e.root, e.mdPath, "确定性体检", pf).catch(() => {});
-          })
-          .catch(() => {});
+        void runHealth().catch(() => {});
         void (async () => {
           try {
             const reconciled = await pdfRefReconcile(e.root, e.mdPath).catch(() => "");
@@ -655,12 +663,9 @@ export default function App() {
         return;
       }
       const fileName = e.mdPath.split("/").pop() ?? e.mdPath;
-      // v0.10.85 确定性体检前置（无 LLM）：乱码/围栏平衡/$$ 奇偶/图片对账。
-      // 结果落盘 .log，并随质检 prompt 附上——LLM 复核清单而非从头找，降 token、减漏检。
-      const preflight = await pdfPreflight(e.root, e.mdPath).catch(() => "");
-      if (preflight) {
-        void debugLogAppend(e.root, e.mdPath, "确定性体检", preflight).catch(() => {});
-      }
+      // v0.10.85 确定性体检前置（无 LLM）：乱码/围栏平衡/$$ 奇偶/图片对账；
+      // v0.12.9 再附 PDF 文本覆盖审计。结果落盘 .log，并随质检 prompt 附上。
+      const preflight = await runHealth().catch(() => "");
       // v0.10.85：质检可用独立模型档位（设置 → AI 服务 → AI 质检模型，空 = 跟随主模型）
       const auditModel = loadSettings().apiKeys.llmAuditModel?.trim();
       const auditCfg = auditModel ? { ...cfg, model: auditModel } : cfg;

@@ -510,6 +510,95 @@ registerMdastRule({
   },
 });
 
+// ---------- 缝合预处理：未闭合 $$ 开栅栏处置（Zed 生态 mdstitch 思路的离线版，v0.12.8） ----------
+// OCR / AI 修复稿可能把 display 公式的闭栅栏 $$ 整行弄丢，全文 $$ 成奇数。实测 micromark
+// 对行首未闭合的 $$ 会把其后全文（跨空行、页锚、标题）吞进 math 节点直到 EOF——
+// 阅读模式整页标红。与其在解析后收拾坏状态，不如解析前把输入缝合成合法语法
+// （mdstitch 哲学：中间态永远是 well-formed markdown），三种处置：
+//  - 尾部是干净的公式体（守卫齐过）→ 补闭栅栏成 display 块；
+//  - 行首开栅栏但尾部脏（有空行/页锚/标题/围栏/非公式）→ 开栅栏转义成字面 $$，
+//    其余内容原样保留——降级原文原则，绝不让解析层吞稿；
+//  - 段中开栅栏（同行前有字）：尾部干净则拆行缝合（段中未闭合 $$ micromark 只会当
+//    字面文本，无吞稿风险），尾部脏则原样不动。
+// 幂等：缝合后 $$ 成偶数；转义后 \$\$ 不再含 $$ 子串，第二遍不再触发。
+function stitchUnclosedDisplayMath(md: string): string {
+  try {
+    const lines = md.split("\n");
+    let inFence = false;
+    let fenceCh = "";
+    let total = 0;
+    let lastLine = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const fm = lines[i].match(/^ {0,3}(`{3,}|~{3,})/);
+      if (fm) {
+        if (!inFence) {
+          inFence = true;
+          fenceCh = fm[1][0];
+        } else if (fm[1][0] === fenceCh) {
+          inFence = false;
+        }
+        continue; // 围栏行自身不含 $$
+      }
+      if (inFence) continue;
+      const n = (lines[i].match(/\$\$/g) ?? []).length;
+      if (n > 0) {
+        total += n;
+        lastLine = i;
+      }
+    }
+    if (total % 2 === 0 || lastLine < 0) return md;
+    // 公式体 = 最后一个 $$ 同行后文 + 其后所有行（段中开栅栏的体在同一行上，
+    // 只取后续行会误判「开栅栏后没有内容」）
+    const lastCol = lines[lastLine].lastIndexOf("$$");
+    const before = lines[lastLine].slice(0, lastCol);
+    const rest = lines[lastLine].slice(lastCol + 2);
+    const lineStart = /^[ \t]{0,3}$/.test(before); // 行首开栅栏才可能触发 flow 吞稿
+    const tail = (rest.trim() ? [rest, ...lines.slice(lastLine + 1)] : lines.slice(lastLine + 1)).join("\n");
+    // 尾行剥 {#eq:…} 标签（OCR 丢闭栅栏时常连标签一起留在体内）：缝合后标签跟在
+    // 闭栅栏之后，与引擎原生输出 `$$\nX\n$$ {#eq:…}` 拆分形态一致，eqtag 照常吃
+    let tag = "";
+    let body = tail;
+    const tagM = tail.match(/^([\s\S]*?)\n[ \t]*(\{#eq:[^}]+\})[ \t]*$/);
+    if (tagM) {
+      body = tagM[1];
+      tag = tagM[2];
+    }
+    const tailClean =
+      !!body.trim() &&
+      !/^\s*\{#[^}]*\}\s*$/.test(tail) &&
+      !/\n[ \t]*\n/.test(tail) && // 空行 = 后面可能还有正文，缝进去会吞稿
+      !/<!--|(^|\n)#{1,6}[ \t]|:::/.test(tail); // 页锚/注释、ATX 标题、Pandoc 围栏
+    const looksMath = body.trim().length >= 3 && /[\\{}^_]/.test(body);
+    if (looksMath && tailClean) {
+      if (tag) {
+        // 剥出的标签行从原文里拿掉，待会儿跟在闭栅栏之后（留在体内会被吞进公式体）
+        for (let i = lines.length - 1; i > lastLine; i--) {
+          if (lines[i].trim()) {
+            if (lines[i].trim() === tag) lines.splice(i, 1);
+            break;
+          }
+        }
+      }
+      if (before.trim()) {
+        // 段中开栅栏：前文拆成独立段，开栅栏顶到行首成 flow 块（同行补/行内跨行补
+        // 闭法实测被 micromark 当字面文本——closing 前是 softbreak 的行内 $$ 不成立）
+        lines[lastLine] = before.replace(/[ \t]+$/, "");
+        lines.splice(lastLine + 1, 0, "$$", ...(rest.trim() ? [rest.trim()] : []));
+      }
+      return lines.join("\n") + "\n$$" + (tag ? `\n\n${tag}` : "");
+    }
+    if (lineStart) {
+      // 行首未闭合 + 尾部不干净：micromark 会把其后全文吞进 math 节点直到 EOF（实测），
+      // 页锚/标题/正文全进公式体大面积标红。转义开栅栏成字面 $$，其余内容原样保留。
+      lines[lastLine] = before + "\\$\\$" + rest;
+      return lines.join("\n");
+    }
+    return md; // 段中开栅栏 + 脏尾部：micromark 本就当字面文本渲染，零风险不动
+  } catch {
+    return md; // 缝合自身失败兜底：原样进解析，绝不吃稿
+  }
+}
+
 // ---------- 入口 ----------
 export function normalizeViaMdast(md0: string): string {
   if (!mdastNormalizeEnabled() || !md0.trim()) return md0;
@@ -519,7 +608,9 @@ export function normalizeViaMdast(md0: string): string {
     // 要么整节点变成吞稿怪物：开栅栏吃掉后文直到下一个独占 $$（Ferapontov 1991 阅读模式
     // 大面积渲染错误根因，phantom 节点的 value 是整段散文）。标记前一律拆成 `$$\n{#eq:x}`，
     // 与 markdownRender.renderMdHtml 的 pre-fencesToHtml 拆分同口径，幂等。
-    const md = md0.replace(/^(\$\$)[ \t]*(\{#eq:[^}]+\})[ \t]*$/gm, "$1\n$2");
+    const md = stitchUnclosedDisplayMath(
+      md0.replace(/^(\$\$)[ \t]*(\{#eq:[^}]+\})[ \t]*$/gm, "$1\n$2"),
+    );
     const proc = unified().use(remarkParse).use(remarkMath);
     const tree = proc.parse(md) as Root;
     const ctx: MdastRuleCtx = {

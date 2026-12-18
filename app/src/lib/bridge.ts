@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AuditIssue, Backlink, BibConsolidateResult, FsItem, FusionNote, GitCommit, GitStatus, HandwritingImportResult, ImageEnhanceResult, ImportResult, IndexStats, NoteCompareAssets, NoteRefsPullResult, PdfConvertResult, PdfEngine, PdfEngineStatus, RefsPullResult, SearchHit, ZoteroItem } from "./types";
+import type { AuditIssue, Backlink, BibConsolidateResult, FsItem, FusionNote, GitCommit, GitStatus, HandwritingImportResult, ImageEnhanceResult, ImportResult, IndexStats, NoteCompareAssets, NoteRefsPullResult, PdfConvertResult, PdfEngine, PdfEngineStatus, PdfHealthReport, RefsPullResult, SearchHit, ZoteroItem } from "./types";
 import { loadSettings } from "./settings";
 
 /** 是否运行在 Tauri 里；浏览器演示模式走 localStorage 假数据 */
@@ -131,6 +131,24 @@ export async function projRemove(root: string, rel: string): Promise<void> {
 export async function projDelete(root: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_delete", { root });
   throw new Error("浏览器演示模式不支持删除项目");
+}
+
+/** v0.12.9：OCR 质检（桌面）——对 literature/<slug> 做 PDF vs Markdown 审计并写 .rfocr.json */
+export interface OcrHealthLite {
+  status: "ok" | "warn" | "fail" | "degraded";
+  coverage?: { overall: number };
+  warnings?: Array<{ code: string }>;
+  pdf?: { pages: number; hasTextLayer: boolean };
+}
+
+export async function ocrAudit(root: string, dirRel: string): Promise<OcrHealthLite | null> {
+  if (!isTauri) return null;
+  return invoke<OcrHealthLite>("ocr_audit", { root, dirRel });
+}
+
+export async function ocrHealth(root: string, dirRel: string): Promise<OcrHealthLite | null> {
+  if (!isTauri) return null;
+  return invoke<OcrHealthLite | null>("ocr_health", { root, dirRel });
 }
 
 export async function projRename(
@@ -332,6 +350,12 @@ export async function imageOcr(root: string, rel: string, engine: PdfEngine): Pr
  *   单张图像直接识别；note.pdf 走按页版（逐页调云端 API，全稿按页锚点拼接）
  * 云端结果落盘规则与 Rust 侧一致：同 stem 占位笔记（ocr: 待识别）原地更新，否则 <stem>-ocr.md。
  */
+/** 取消指定 PaddleOCR 任务的本地轮询与自动重试；不删除文件，也不承诺撤销云端 job。 */
+export async function paddleOcrCancel(root: string, rel: string): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("paddle_ocr_cancel", { root, rel });
+}
+
 export async function imageOcrSmart(root: string, rel: string): Promise<PdfConvertResult> {
   if (!isTauri) throw new Error("浏览器演示模式不支持手写识别");
   const { loadSettings } = await import("./settings");
@@ -841,6 +865,12 @@ export async function pdfAudit(cfg: LlmConfig, md: string, ocrJson: string, pref
 export async function pdfPreflight(root: string, rel: string): Promise<string> {
   if (!isTauri) throw new Error("浏览器演示模式不支持确定性体检");
   return invoke<string>("pdf_preflight", { root, rel });
+}
+
+/** v0.12.9：结构化健康报告 + PDF 文本覆盖审计（只读；疑似缺失不自动改稿） */
+export async function pdfHealth(root: string, rel: string, sourceRel?: string): Promise<PdfHealthReport> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 PDF 健康检查");
+  return invoke<PdfHealthReport>("pdf_health", { root, rel, sourceRel: sourceRel ?? null });
 }
 
 /** PDF 引用增强：LLM 给公式/定理插 {#…} 标签、改写序数引用（写盘；不变式校验失败则放弃） */

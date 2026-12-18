@@ -6,6 +6,7 @@ import {
   getConvertTasks,
   getToasts,
   requestAuditFix,
+  requestConvertCancel,
   subscribeAudit,
   subscribeConvert,
   toastDismiss,
@@ -88,13 +89,25 @@ function TaskCard({ t }: { t: ConvertTask }) {
               : t.detail ?? t.message}
           </span>
         </span>
-        <button
-          className="btn-ghost shrink-0 rounded px-1 opacity-50"
-          title={t.status === "running" ? "隐藏（任务仍在后台运行）" : "关闭"}
-          onClick={() => convertDismiss(t.rel)}
-        >
-          ✕
-        </button>
+        {t.status === "running" && t.cancelKind === "paddle" && t.root ? (
+          <button
+            className="btn-ghost shrink-0 rounded border px-1.5 py-0.5 text-[11px]"
+            style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+            disabled={t.cancelling}
+            title="停止本地轮询与自动重试；已提交的云端任务可能仍在服务端运行"
+            onClick={() => void requestConvertCancel(t.rel)}
+          >
+            {t.cancelling ? "取消中…" : "取消"}
+          </button>
+        ) : (
+          <button
+            className="btn-ghost shrink-0 rounded px-1 opacity-50"
+            title={t.status === "running" ? "隐藏（任务仍在后台运行）" : "关闭"}
+            onClick={() => convertDismiss(t.rel)}
+          >
+            ✕
+          </button>
+        )}
       </div>
       {t.status === "running" && <ProgressBar pct={t.pct} />}
     </div>

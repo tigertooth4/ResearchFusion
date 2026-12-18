@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "sourceSha256": "15d0c3d51364f1883ea5cc8d275823bbadf531cf9c7530ed76254de5edfaa602",
+  "normalizedSha256": "33c10113119072b33d1c33a33d4bee0a9cf72280a68fd1d1d8ff490fed876342",
+  "idempotent": true,
+  "pages": 3,
+  "pageAnchors": 3,
+  "headings": 4,
+  "displayMath": 4,
+  "katexErrors": 0,
+  "equationLabels": [
+    "{#eq:aligned}",
+    "{#eq:energy}"
+  ],
+  "equationReferences": [
+    "[@eq:energy]",
+    "[@eq:energy]"
+  ],
+  "theoremFences": 1,
+  "preservedProse": {
+    "This opening paragraph must survive every normalization pass": true,
+    "The conclusion of Theorem 1.1 remains ordinary prose": true,
+    "The sentence after the aligned environment must remain visible": true,
+    "This paragraph follows a Pandoc display delimiter": true,
+    "and this trailing sentence stays outside the display block": true,
+    "The final page contains a citation": true
+  }
+}

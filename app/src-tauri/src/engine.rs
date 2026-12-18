@@ -6,9 +6,12 @@
 
 use base64::Engine;
 use regex::Regex;
-use std::sync::LazyLock;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, LazyLock, Mutex,
+};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -135,6 +138,46 @@ pub struct PdfConvertResult {
     pub json_rel: Option<String>,
     /// v0.10.60：识别源（手写稿图像/PDF）改名后的新相对路径；未改名时为 None（调用方用原 rel）
     pub image_rel: Option<String>,
+}
+
+/// v0.12.9：确定性体检的结构化投影。Markdown 摘要仍供 AI 复核与 .log 使用，
+/// checks / coverage 则供前端、回归脚本和后续的本地重建管线消费。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfHealthCheck {
+    pub id: String,
+    pub status: String,
+    pub summary: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCoverageGap {
+    pub page: usize,
+    pub text: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCoverageReport {
+    /// pass / warn / unavailable / no-text-layer
+    pub status: String,
+    pub total_segments: usize,
+    pub covered_segments: usize,
+    pub missing_segments: usize,
+    pub gaps: Vec<PdfCoverageGap>,
+    pub detail: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfHealthReport {
+    pub schema_version: u32,
+    pub overall: String,
+    pub checks: Vec<PdfHealthCheck>,
+    pub coverage: Option<PdfCoverageReport>,
+    pub degradations: Vec<String>,
+    pub markdown: String,
 }
 
 // ---------- 工具目录 ----------
@@ -302,13 +345,13 @@ fn ensure_emphasis_script() -> Option<PathBuf> {
 /// 引擎输出更不可信，故重建优先用 PDF。
 /// v0.10.17：返回 Result 携带具体失败原因（脚本 stderr / JSON error 字段），
 /// 调用方写进文章目录 .log——v0.10.16 前返回 None 静默回退，用户无从诊断。
-fn pdf_page_texts(pdf: &Path) -> Result<Vec<Vec<String>>, String> {
-    let py = emphasis_python().map_err(|e| format!("{e}（分页重建依赖 PyMuPDF）"))?;
+fn pdf_text_lines(pdf: &Path, mode: &str) -> Result<Vec<Vec<String>>, String> {
+    let py = emphasis_python().map_err(|e| format!("{e}（PDF 文本证据依赖 PyMuPDF）"))?;
     let script = ensure_emphasis_script().ok_or("内部错误：无法写入 pdf_emphasis.py 工具脚本")?;
     let out = Command::new(&py)
         .arg(&script)
         .arg(pdf)
-        .arg("--page-texts")
+        .arg(mode)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -346,6 +389,11 @@ fn pdf_page_texts(pdf: &Path) -> Result<Vec<Vec<String>>, String> {
                 .unwrap_or_default()
         })
         .collect();
+    Ok(pages)
+}
+
+fn pdf_page_texts(pdf: &Path) -> Result<Vec<Vec<String>>, String> {
+    let pages = pdf_text_lines(pdf, "--page-texts")?;
     if pages.len() >= 2 {
         Ok(pages)
     } else {
@@ -2621,15 +2669,73 @@ pub struct PaddleOcrResult {
     pub md: String,
     pub json: String,
 }
+
+const PADDLE_CANCELLED_MESSAGE: &str = "已取消 PaddleOCR 识别：本地轮询与自动重试已停止；已提交的云端任务可能仍在服务端运行。";
+static PADDLE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn paddle_task_key(root: &str, rel: &str) -> String {
+    format!("{root}\n{rel}")
+}
+
+fn paddle_cancel_register(root: &str, rel: &str) -> Arc<AtomicBool> {
+    let mut tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let flag = tasks
+        .entry(paddle_task_key(root, rel))
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone();
+    flag.store(false, Ordering::Release);
+    flag
+}
+
+fn paddle_cancel_unregister(root: &str, rel: &str, expected: &Arc<AtomicBool>) {
+    let key = paddle_task_key(root, rel);
+    let mut tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if tasks.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, expected)) {
+        tasks.remove(&key);
+    }
+}
+
+/// 只设置本地取消标记：不打断已经发出的单个 HTTP 请求，也不会假装撤销云端 job。
+#[tauri::command]
+pub fn paddle_ocr_cancel(root: String, rel: String) -> bool {
+    let tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = tasks.get(&paddle_task_key(&root, &rel)) {
+        flag.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+fn emit_paddle_convert(app: &AppHandle, root: &str, rel: &str, msg: &str) {
+    let _ = app.emit(
+        "rh-convert",
+        serde_json::json!({ "rel": rel, "msg": msg, "root": root, "cancelKind": "paddle" }),
+    );
+}
+
 #[tauri::command]
 pub async fn paddle_ocr(app: AppHandle, root: String, rel: String, url: String, token: String) -> Result<PaddleOcrResult, String> {
-    tauri::async_runtime::spawn_blocking(move || paddle_ocr_work(Some(&app), &root, &rel, &url, &token))
-        .await
-        .map_err(|e| format!("OCR 任务异常：{e}"))?
+    let cancel = paddle_cancel_register(&root, &rel);
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = paddle_ocr_work(Some(&app), &root, &rel, &url, &token, &cancel);
+        paddle_cancel_unregister(&root, &rel, &cancel);
+        result
+    })
+    .await
+    .map_err(|e| format!("OCR 任务异常：{e}"))?
 }
 
 /// v0.10.58：app 用于进度心跳（轮询期间每 3 秒一次 rh-convert 事件）；out 子图落在图像同目录 imgs/
-fn paddle_ocr_work(app: Option<&AppHandle>, root: &str, rel: &str, url: &str, token: &str) -> Result<PaddleOcrResult, String> {
+fn paddle_ocr_work(
+    app: Option<&AppHandle>,
+    root: &str,
+    rel: &str,
+    url: &str,
+    token: &str,
+    cancel: &AtomicBool,
+) -> Result<PaddleOcrResult, String> {
     let img = crate::proj_abs(root, rel)?;
     let ext_ok = img
         .extension()
@@ -2647,11 +2753,15 @@ fn paddle_ocr_work(app: Option<&AppHandle>, root: &str, rel: &str, url: &str, to
         return Err("请先在 设置 → 通用 填入 PaddleOCR API URL 与 Token".to_string());
     }
     let out_dir = img.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    if let Some(app) = app {
+        emit_paddle_convert(app, root, rel, "PaddleOCR 云端识别中…（正在提交，可取消本地等待）");
+    }
     let (text, json) = paddle_one_image(
         &img,
         &url,
         &token,
         &out_dir,
+        cancel,
         |done, total, secs| {
             if let Some(app) = app {
                 let msg = if total > 0 {
@@ -2659,12 +2769,12 @@ fn paddle_ocr_work(app: Option<&AppHandle>, root: &str, rel: &str, url: &str, to
                 } else {
                     format!("PaddleOCR 云端识别中…（服务端排队/处理中，已等待 {secs} 秒）")
                 };
-                emit_convert(app, rel, &msg);
+                emit_paddle_convert(app, root, rel, &msg);
             }
         },
         |msg| {
             if let Some(app) = app {
-                emit_convert(app, rel, &msg);
+                emit_paddle_convert(app, root, rel, &msg);
             }
         },
     )?;
@@ -2736,6 +2846,7 @@ fn describe_paddle_error(body: &str) -> String {
 /// 参考：ai.baidu.com/ai-doc/AISTUDIO/fml7mozw5（异步 API 使用文档）。
 const PADDLE_JOB_MODEL: &str = "PaddleOCR-VL-1.6";
 const PADDLE_JOB_POLL_TIMEOUT_SECS: u64 = 600;
+const PADDLE_RETRY_AFTER_MAX_SECS: u64 = 120;
 
 /// v0.11.30：Paddle 调用错误的重试分诊——服务端偶发 500（用户 2026-11-23 实测：
 /// 任务被判 failed、errorMsg=「OCR服务请求失败，状态码 500」），整份识别直接报废。
@@ -2743,10 +2854,75 @@ const PADDLE_JOB_POLL_TIMEOUT_SECS: u64 = 600;
 struct PaddleCallError {
     msg: String,
     retryable: bool,
+    retry_after_secs: Option<u64>,
+}
+
+impl PaddleCallError {
+    fn new(msg: impl Into<String>, retryable: bool) -> Self {
+        Self { msg: msg.into(), retryable, retry_after_secs: None }
+    }
+
+    fn with_retry_after(mut self, retry_after_secs: Option<u64>) -> Self {
+        self.retry_after_secs = retry_after_secs;
+        self
+    }
+
+    fn cancelled() -> Self {
+        Self::new(PADDLE_CANCELLED_MESSAGE, false)
+    }
 }
 
 fn paddle_http_retryable(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Retry-After 同时接受秒数与 HTTP 日期；异常长等待封顶 120 秒，避免云端把本地任务挂死。
+fn paddle_retry_after_secs(
+    headers: &reqwest::header::HeaderMap,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<u64> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let secs = if let Ok(secs) = raw.parse::<u64>() {
+        secs
+    } else {
+        let at = chrono::DateTime::parse_from_rfc2822(raw).ok()?.with_timezone(&chrono::Utc);
+        (at - now).num_seconds().max(0) as u64
+    };
+    Some(secs.min(PADDLE_RETRY_AFTER_MAX_SECS))
+}
+
+fn paddle_check_cancel(cancel: Option<&AtomicBool>) -> Result<(), PaddleCallError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        Err(PaddleCallError::cancelled())
+    } else {
+        Ok(())
+    }
+}
+
+/// 可取消的短间隔睡眠：重试退避与三秒轮询都能及时响应本地取消。
+fn paddle_sleep_secs(secs: u64, cancel: Option<&AtomicBool>) -> Result<(), PaddleCallError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        paddle_check_cancel(cancel)?;
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(
+            deadline
+                .saturating_duration_since(now)
+                .min(std::time::Duration::from_millis(200)),
+        );
+    }
+}
+
+/// 官方文档的 data.resultUrl.jsonUrl 之外，兼容新版 resultJsonUrl 与字符串 resultUrl。
+fn paddle_result_json_url(v: &serde_json::Value) -> Option<&str> {
+    ["/data/resultUrl/jsonUrl", "/data/resultJsonUrl", "/data/resultUrl"]
+        .iter()
+        .find_map(|pointer| v.pointer(pointer).and_then(|x| x.as_str()))
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
 }
 
 /// 提交识别任务，返回 jobId
@@ -2772,7 +2948,7 @@ fn paddle_submit_job(
             reqwest::blocking::multipart::Part::bytes(file_bytes)
                 .file_name(file_name.to_string())
                 .mime_str(mime)
-                .map_err(|e| PaddleCallError { msg: format!("构建上传表单失败：{e}"), retryable: false })?,
+                .map_err(|e| PaddleCallError::new(format!("构建上传表单失败：{e}"), false))?,
         )
         .text("model", PADDLE_JOB_MODEL.to_string())
         .text("optionalPayload", optional.to_string());
@@ -2781,8 +2957,9 @@ fn paddle_submit_job(
         .header("Authorization", format!("bearer {token}"))
         .multipart(form)
         .send()
-        .map_err(|e| PaddleCallError { msg: format!("PaddleOCR 任务提交失败：{e}"), retryable: true })?;
+        .map_err(|e| PaddleCallError::new(format!("PaddleOCR 任务提交失败：{e}"), true))?;
     let status = resp.status();
+    let retry_after_secs = paddle_retry_after_secs(resp.headers(), chrono::Utc::now());
     let body = resp.text().unwrap_or_default();
     if !status.is_success() {
         let retryable = paddle_http_retryable(status);
@@ -2791,25 +2968,28 @@ fn paddle_submit_job(
         } else {
             "\n请核对 Token 是否有效（aistudio 账号设置 → Access Token）。".to_string()
         };
-        return Err(PaddleCallError {
-            msg: format!(
+        return Err(PaddleCallError::new(
+            format!(
                 "PaddleOCR 任务提交 HTTP {status}\n请求地址：{url}\n{}{hint}",
                 describe_paddle_error(&body)
             ),
             retryable,
-        });
+        )
+        .with_retry_after(retry_after_secs));
     }
     serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| v.pointer("/data/jobId").and_then(|x| x.as_str()).map(|s| s.to_string()))
-        .ok_or_else(|| PaddleCallError {
-            msg: format!("PaddleOCR 提交响应缺少 data.jobId：{}", body.chars().take(300).collect::<String>()),
-            retryable: true,
+        .ok_or_else(|| {
+            PaddleCallError::new(
+                format!("PaddleOCR 提交响应缺少 data.jobId：{}", body.chars().take(300).collect::<String>()),
+                true,
+            )
         })
 }
 
 /// v0.11.30：提交+轮询整体重试（每次换新 jobId，最多 attempts 次）——服务端 500 多为偶发，
-/// 自动重来比让用户手动重导一整组照片友好。重试间隔逐次拉长（5s/10s），进度经 on_notice 上报。
+/// 自动重来比让用户手动重导一整组照片友好。Retry-After 优先于本地 5s/10s 退避。
 fn paddle_submit_poll_with_retry(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -2818,23 +2998,29 @@ fn paddle_submit_poll_with_retry(
     file_name: &str,
     mime: &str,
     attempts: u32,
+    cancel: Option<&AtomicBool>,
     on_progress: &mut dyn FnMut(u32, u32),
     on_notice: &mut dyn FnMut(String),
 ) -> Result<String, String> {
     let mut last = String::new();
     for attempt in 1..=attempts {
+        paddle_check_cancel(cancel).map_err(|e| e.msg)?;
         match paddle_submit_job(client, url, token, file_bytes.clone(), file_name, mime)
-            .and_then(|job_id| paddle_poll_job(client, url, token, &job_id, |d, t| on_progress(d, t)))
+            .and_then(|job_id| paddle_poll_job(client, url, token, &job_id, cancel, |d, t| on_progress(d, t)))
         {
             Ok(jsonl) => return Ok(jsonl),
             Err(e) => {
+                let retry_after_secs = e.retry_after_secs;
                 last = e.msg;
                 if !e.retryable || attempt == attempts {
                     break;
                 }
-                let wait = 5 * attempt;
+                let wait = retry_after_secs
+                    .unwrap_or(5 * u64::from(attempt))
+                    .min(PADDLE_RETRY_AFTER_MAX_SECS)
+                    .max(1);
                 on_notice(format!("服务端报错（{last}），{wait} 秒后第 {}/{} 次重试…", attempt + 1, attempts));
-                std::thread::sleep(std::time::Duration::from_secs(wait as u64));
+                paddle_sleep_secs(wait, cancel).map_err(|e| e.msg)?;
             }
         }
     }
@@ -2847,47 +3033,65 @@ fn paddle_poll_job(
     url: &str,
     token: &str,
     job_id: &str,
+    cancel: Option<&AtomicBool>,
     mut on_progress: impl FnMut(u32, u32),
 ) -> Result<String, PaddleCallError> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(PADDLE_JOB_POLL_TIMEOUT_SECS);
     loop {
+        paddle_check_cancel(cancel)?;
         let resp = client
             .get(format!("{url}/{job_id}"))
             .header("Authorization", format!("bearer {token}"))
             .send()
-            .map_err(|e| PaddleCallError { msg: format!("PaddleOCR 状态查询失败：{e}"), retryable: true })?;
+            .map_err(|e| PaddleCallError::new(format!("PaddleOCR 状态查询失败：{e}"), true))?;
         let status = resp.status();
+        let retry_after_secs = paddle_retry_after_secs(resp.headers(), chrono::Utc::now());
         let body = resp.text().unwrap_or_default();
         if !status.is_success() {
-            return Err(PaddleCallError {
-                msg: format!("PaddleOCR 状态查询 HTTP {status}\n{}", describe_paddle_error(&body)),
-                retryable: paddle_http_retryable(status),
-            });
+            return Err(PaddleCallError::new(
+                format!("PaddleOCR 状态查询 HTTP {status}\n{}", describe_paddle_error(&body)),
+                paddle_http_retryable(status),
+            )
+            .with_retry_after(retry_after_secs));
         }
-        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| PaddleCallError {
-            msg: format!("PaddleOCR 状态响应非 JSON（{e}）：{}", body.chars().take(300).collect::<String>()),
-            retryable: true,
+        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+            PaddleCallError::new(
+                format!("PaddleOCR 状态响应非 JSON（{e}）：{}", body.chars().take(300).collect::<String>()),
+                true,
+            )
         })?;
         match v.pointer("/data/state").and_then(|x| x.as_str()).unwrap_or("") {
             "done" => {
-                let json_url = v
-                    .pointer("/data/resultUrl/jsonUrl")
-                    .and_then(|x| x.as_str())
-                    .ok_or_else(|| PaddleCallError {
-                        msg: format!("PaddleOCR 已完成但缺少 resultUrl.jsonUrl：{}", body.chars().take(300).collect::<String>()),
-                        retryable: true,
-                    })?;
-                return client
-                    .get(json_url)
+                let json_url = paddle_result_json_url(&v).map(str::to_string).ok_or_else(|| {
+                    PaddleCallError::new(
+                        format!("PaddleOCR 已完成但缺少结果 JSON 地址：{}", body.chars().take(300).collect::<String>()),
+                        true,
+                    )
+                })?;
+                paddle_check_cancel(cancel)?;
+                let resp = client
+                    .get(&json_url)
                     .send()
-                    .map_err(|e| PaddleCallError { msg: format!("下载识别结果失败：{e}"), retryable: true })?
+                    .map_err(|e| PaddleCallError::new(format!("下载识别结果失败：{e}"), true))?;
+                let status = resp.status();
+                let retry_after_secs = paddle_retry_after_secs(resp.headers(), chrono::Utc::now());
+                let body = resp
                     .text()
-                    .map_err(|e| PaddleCallError { msg: format!("读取识别结果失败：{e}"), retryable: true });
+                    .map_err(|e| PaddleCallError::new(format!("读取识别结果失败：{e}"), true))?;
+                if !status.is_success() {
+                    return Err(PaddleCallError::new(
+                        format!("下载识别结果 HTTP {status}\n{}", describe_paddle_error(&body)),
+                        paddle_http_retryable(status),
+                    )
+                    .with_retry_after(retry_after_secs));
+                }
+                paddle_check_cancel(cancel)?;
+                return Ok(body);
             }
             // v0.11.30：failed 多为服务端自身 500（偶发），判可重试由上层换新 jobId 重来
             "failed" => {
                 let msg = v.pointer("/data/errorMsg").and_then(|x| x.as_str()).unwrap_or("未知原因");
-                return Err(PaddleCallError { msg: format!("PaddleOCR 任务失败（jobId {job_id}）：{msg}"), retryable: true });
+                return Err(PaddleCallError::new(format!("PaddleOCR 任务失败（jobId {job_id}）：{msg}"), true));
             }
             "pending" | "running" => {
                 let total = v.pointer("/data/extractProgress/totalPages").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -2895,21 +3099,21 @@ fn paddle_poll_job(
                     v.pointer("/data/extractProgress/extractedPages").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
                 on_progress(done_pages, total);
                 if std::time::Instant::now() >= deadline {
-                    return Err(PaddleCallError {
-                        msg: format!("PaddleOCR 任务超时（{PADDLE_JOB_POLL_TIMEOUT_SECS} 秒未完成，jobId {job_id}）"),
-                        retryable: true,
-                    });
+                    return Err(PaddleCallError::new(
+                        format!("PaddleOCR 任务超时（{PADDLE_JOB_POLL_TIMEOUT_SECS} 秒未完成，jobId {job_id}）"),
+                        true,
+                    ));
                 }
-                std::thread::sleep(std::time::Duration::from_secs(3));
+                paddle_sleep_secs(3, cancel)?;
             }
             other => {
-                return Err(PaddleCallError {
-                    msg: format!(
+                return Err(PaddleCallError::new(
+                    format!(
                         "PaddleOCR 返回未知任务状态 \"{other}\"：{}",
                         body.chars().take(300).collect::<String>()
                     ),
-                    retryable: false,
-                });
+                    false,
+                ));
             }
         }
     }
@@ -3052,6 +3256,7 @@ fn paddle_one_image(
     url: &str,
     token: &str,
     out_dir: &Path,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(u32, u32, u64),
     mut on_notice: impl FnMut(String),
 ) -> Result<(String, String), String> {
@@ -3079,6 +3284,7 @@ fn paddle_one_image(
         &file_name,
         "image/jpeg",
         3,
+        Some(cancel),
         &mut on_progress,
         &mut on_notice,
     )?;
@@ -3116,40 +3322,46 @@ pub async fn paddle_ocr_doc(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "note.pdf".to_string());
+    let cancel = paddle_cancel_register(&root, &rel);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = fs::read(&pdf).map_err(|e| format!("读取笔记 PDF 失败：{e}"))?;
-        emit_convert(&app, &rel, "PaddleOCR 云端识别中…（已提交，等待服务端处理）");
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(180))
-            .build()
-            .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
-        let started = std::time::Instant::now();
-        // v0.11.30：服务端偶发 500（用户实测「OCR服务请求失败，状态码 500」）→ 整体重试 3 次
-        let mut on_progress = |done_pages: u32, total: u32| {
-            let secs = started.elapsed().as_secs();
-            if total > 0 {
-                emit_convert(&app, &rel, &format!("PaddleOCR 云端识别中…（服务端第 {done_pages}/{total} 页，已等待 {secs} 秒）"));
-            } else {
-                emit_convert(&app, &rel, &format!("PaddleOCR 云端识别中…（服务端排队/处理中，已等待 {secs} 秒）"));
-            }
-        };
-        let mut on_notice = |m: String| emit_convert(&app, &rel, &m);
-        let jsonl = paddle_submit_poll_with_retry(
-            &client,
-            &url,
-            &token,
-            bytes,
-            &file_name,
-            "application/pdf",
-            3,
-            &mut on_progress,
-            &mut on_notice,
-        )?;
-        // v0.10.58：子图（imgs/ 引用）从 JSON 提取落盘本地，md 引用改写到本地路径
-        let out_dir = pdf.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let pages = paddle_pages_localized(&jsonl, &out_dir)?;
-        Ok(PaddleOcrResult { md: md_with_page_anchors(&pages), json: jsonl })
+        let result: Result<PaddleOcrResult, String> = (|| {
+            let bytes = fs::read(&pdf).map_err(|e| format!("读取笔记 PDF 失败：{e}"))?;
+            emit_paddle_convert(&app, &root, &rel, "PaddleOCR 云端识别中…（正在提交，可取消本地等待）");
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(180))
+                .build()
+                .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+            let started = std::time::Instant::now();
+            // v0.11.30：服务端偶发 500（用户实测「OCR服务请求失败，状态码 500」）→ 整体重试 3 次
+            let mut on_progress = |done_pages: u32, total: u32| {
+                let secs = started.elapsed().as_secs();
+                if total > 0 {
+                    emit_paddle_convert(&app, &root, &rel, &format!("PaddleOCR 云端识别中…（服务端第 {done_pages}/{total} 页，已等待 {secs} 秒）"));
+                } else {
+                    emit_paddle_convert(&app, &root, &rel, &format!("PaddleOCR 云端识别中…（服务端排队/处理中，已等待 {secs} 秒）"));
+                }
+            };
+            let mut on_notice = |m: String| emit_paddle_convert(&app, &root, &rel, &m);
+            let jsonl = paddle_submit_poll_with_retry(
+                &client,
+                &url,
+                &token,
+                bytes,
+                &file_name,
+                "application/pdf",
+                3,
+                Some(&cancel),
+                &mut on_progress,
+                &mut on_notice,
+            )?;
+            // v0.10.58：子图（imgs/ 引用）从 JSON 提取落盘本地，md 引用改写到本地路径
+            let out_dir = pdf.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let pages = paddle_pages_localized(&jsonl, &out_dir)?;
+            Ok(PaddleOcrResult { md: md_with_page_anchors(&pages), json: jsonl })
+        })();
+        paddle_cancel_unregister(&root, &rel, &cancel);
+        result
     })
     .await
     .map_err(|e| format!("OCR 任务异常：{e}"))?
@@ -4754,6 +4966,26 @@ pub async fn pdf_preflight(root: String, rel: String) -> Result<String, String> 
     .map_err(|e| format!("确定性体检任务异常：{e}"))?
 }
 
+/// v0.12.9：结构化健康报告 + PDF 原生文本覆盖审计。
+/// 覆盖项只报告疑似缺失，绝不自动改稿；PDF/PyMuPDF 不可用时显式降级，不拖垮转换。
+#[tauri::command]
+pub async fn pdf_health(root: String, rel: String, source_rel: Option<String>) -> Result<PdfHealthReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let md_path = crate::proj_abs(&root, &rel)?;
+        let text = std::fs::read_to_string(&md_path).map_err(|e| format!("读取 Markdown 失败：{e}"))?;
+        let dir = md_path.parent().map(|p| p.to_path_buf());
+        // 融合稿名是 <slug>-fusion.md，不能机械换成 <slug>-fusion.pdf；调用方直接给源 PDF rel。
+        let pdf_path = match source_rel.as_deref() {
+            Some(rel) => crate::proj_abs(&root, rel)?,
+            None => md_path.with_extension("pdf"),
+        };
+        let coverage = pdf_coverage_audit(&text, &pdf_path);
+        Ok(build_pdf_health_report(&text, dir.as_deref(), Some(coverage)))
+    })
+    .await
+    .map_err(|e| format!("PDF 健康检查任务异常：{e}"))?
+}
+
 /// 围栏结构平衡（简化规则版）：`:::` 后还有非冒号内容 = 开层，纯冒号 = 闭合。
 /// 与 envseg 语义分类不同——这里不认种类也计层（未知 `{…}` 属性同样是 pandoc div 开层）。
 pub(crate) fn fence_balance_simple(s: &str) -> Result<(), String> {
@@ -5177,7 +5409,137 @@ fn plan_long_doc_fix_sections(
 }
 
 /// v0.10.85 确定性体检报告（中文 Markdown 列表，全过则「未发现明显问题」）。
+/// 覆盖审计使用保守归一化：吸收大小写、常见连字、空白和 Markdown 标记差异。
+/// 不做模糊语义匹配，也不把 PDF 原生公式文本自动回填到 Markdown。
+fn coverage_norm(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\u{fb00}' => out.push_str("ff"),
+            '\u{fb01}' => out.push_str("fi"),
+            '\u{fb02}' => out.push_str("fl"),
+            '\u{fb03}' => out.push_str("ffi"),
+            '\u{fb04}' => out.push_str("ffl"),
+            '‘' | '’' | '‚' | '‛' | '′' => out.push('\''),
+            '“' | '”' | '„' | '‟' => out.push('"'),
+            '–' | '—' | '−' | '‐' | '‑' | '‒' | '―' => out.push('-'),
+            c if c.is_whitespace() || matches!(c, '*' | '_' | '`' | '#' | '~' | '$') => {}
+            c => out.extend(c.to_lowercase()),
+        }
+    }
+    out
+}
+
+fn coverage_candidate(norm: &str) -> bool {
+    let chars: Vec<char> = norm.chars().collect();
+    if chars.len() < 12 {
+        return false;
+    }
+    let alpha = chars.iter().filter(|c| c.is_alphabetic()).count();
+    let han = chars.iter().filter(|c| matches!(**c, '\u{4e00}'..='\u{9fff}')).count();
+    // 只审计有稳定文字骨架的行；数学符号行、短编号和孤立标签不进入覆盖率分母。
+    alpha >= 6 || han >= 4
+}
+
+fn coverage_line_survives(line: &str, md_norm: &str) -> bool {
+    if md_norm.contains(line) {
+        return true;
+    }
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() < 48 {
+        return false;
+    }
+    // 长行允许一处局部 OCR 差异：首/中/尾三个 20 字符窗口至少两个仍在。
+    // 这比全文相等更少误报，同时不会把仅命中一个常见短语当作完整保留。
+    const W: usize = 20;
+    let starts = [0, chars.len().saturating_sub(W) / 2, chars.len() - W];
+    let hits = starts
+        .iter()
+        .filter(|start| {
+            let needle: String = chars[**start..**start + W].iter().collect();
+            !needle.is_empty() && md_norm.contains(&needle)
+        })
+        .count();
+    hits >= 2
+}
+
+/// PDF 原生文本层 → 最终 Markdown 的只读覆盖审计。
+/// 结果是「疑似缺失」而非自动判错：OCR 改写、断行与合法删节都需要人工或 AI 再复核。
+fn pdf_coverage_audit(md: &str, pdf: &Path) -> PdfCoverageReport {
+    let unavailable = |detail: String| PdfCoverageReport {
+        status: "unavailable".into(),
+        total_segments: 0,
+        covered_segments: 0,
+        missing_segments: 0,
+        gaps: Vec::new(),
+        detail: Some(detail),
+    };
+    if !pdf.is_file() {
+        return unavailable(format!("找不到同 stem 的源 PDF：{}", pdf.display()));
+    }
+    let pages = match pdf_text_lines(pdf, "--coverage-texts") {
+        Ok(p) => p,
+        Err(e) => return unavailable(e),
+    };
+    let mut candidates: Vec<(usize, String, String)> = Vec::new();
+    for (pi, lines) in pages.iter().enumerate() {
+        for raw in lines {
+            let norm = coverage_norm(raw);
+            if coverage_candidate(&norm) {
+                candidates.push((pi + 1, raw.clone(), norm));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return PdfCoverageReport {
+            status: "no-text-layer".into(),
+            total_segments: 0,
+            covered_segments: 0,
+            missing_segments: 0,
+            gaps: Vec::new(),
+            detail: Some("PDF 未提取到可审计的原生文本行（扫描件或文本层为空）".into()),
+        };
+    }
+    // 跨页重复行多为页眉页脚；为避免误报，它们不进入覆盖审计。
+    let mut pages_of: std::collections::HashMap<String, std::collections::HashSet<usize>> = Default::default();
+    for (page, _, norm) in &candidates {
+        pages_of.entry(norm.clone()).or_default().insert(*page);
+    }
+    let md_norm = coverage_norm(md);
+    let mut total = 0usize;
+    let mut covered = 0usize;
+    let mut gaps: Vec<PdfCoverageGap> = Vec::new();
+    for (page, raw, norm) in candidates {
+        if pages_of.get(&norm).map(|ps| ps.len() >= 2).unwrap_or(false) {
+            continue;
+        }
+        total += 1;
+        if coverage_line_survives(&norm, &md_norm) {
+            covered += 1;
+        } else if gaps.len() < 5 {
+            gaps.push(PdfCoverageGap { page, text: raw });
+        }
+    }
+    let missing = total.saturating_sub(covered);
+    PdfCoverageReport {
+        status: if missing == 0 { "pass" } else { "warn" }.into(),
+        total_segments: total,
+        covered_segments: covered,
+        missing_segments: missing,
+        gaps,
+        detail: None,
+    }
+}
+
 pub(crate) fn preflight_report(text: &str, md_dir: Option<&std::path::Path>) -> String {
+    build_pdf_health_report(text, md_dir, None).markdown
+}
+
+fn build_pdf_health_report(
+    text: &str,
+    md_dir: Option<&std::path::Path>,
+    coverage: Option<PdfCoverageReport>,
+) -> PdfHealthReport {
     let mut sections: Vec<String> = Vec::new();
 
     // 1) 乱码 / 替换符 / 控制字符
@@ -5294,13 +5656,77 @@ pub(crate) fn preflight_report(text: &str, md_dir: Option<&std::path::Path>) -> 
         )
     });
 
-    let clean = sections.iter().all(|s| s.starts_with("- ✅"));
+    let ids = ["garbled", "fences", "math-delimiters", "math-structure", "assets"];
+    let mut checks: Vec<PdfHealthCheck> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, summary)| PdfHealthCheck {
+            id: ids.get(i).unwrap_or(&"other").to_string(),
+            status: if summary.starts_with("- ❌") { "fail" } else { "pass" }.to_string(),
+            summary: summary.clone(),
+        })
+        .collect();
+    let mut degradations = Vec::new();
+    if let Some(cov) = &coverage {
+        let summary = match cov.status.as_str() {
+            "pass" => format!(
+                "- ✅ PDF 文本覆盖：{}/{} 行候选保留",
+                cov.covered_segments, cov.total_segments
+            ),
+            "warn" => {
+                let examples = cov
+                    .gaps
+                    .iter()
+                    .map(|g| format!("  - 第 {} 页：{}", g.page, g.text.chars().take(90).collect::<String>()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!(
+                    "- ⚠️ PDF 文本覆盖：{} 行疑似未保留（共审计 {} 行；仅供复核，不自动改稿）{}",
+                    cov.missing_segments,
+                    cov.total_segments,
+                    if examples.is_empty() { String::new() } else { format!("\n{examples}") }
+                )
+            }
+            "no-text-layer" => "- ⚠️ PDF 文本覆盖：扫描件或无文本层，跳过覆盖审计".to_string(),
+            _ => format!(
+                "- ⚠️ PDF 文本覆盖：审计不可用（{}）",
+                cov.detail.as_deref().unwrap_or("未知原因")
+            ),
+        };
+        if matches!(cov.status.as_str(), "unavailable" | "no-text-layer") {
+            degradations.push(format!(
+                "pdf_coverage_{}: {}",
+                cov.status,
+                cov.detail.as_deref().unwrap_or("无进一步说明")
+            ));
+        }
+        checks.push(PdfHealthCheck {
+            id: "pdf-coverage".into(),
+            status: if cov.status == "pass" { "pass" } else { "warn" }.into(),
+            summary: summary.clone(),
+        });
+        sections.push(summary);
+    }
+    let overall = if checks.iter().any(|c| c.status == "fail") {
+        "fail"
+    } else if checks.iter().any(|c| c.status == "warn") {
+        "warn"
+    } else {
+        "pass"
+    };
     let mut out = String::from("## 确定性体检（程序检查，供 AI 质检复核）\n\n");
     out.push_str(&sections.join("\n"));
-    if clean {
+    if overall == "pass" {
         out.push_str("\n\n未发现明显问题。");
     }
-    out
+    PdfHealthReport {
+        schema_version: 1,
+        overall: overall.to_string(),
+        checks,
+        coverage,
+        degradations,
+        markdown: out,
+    }
 }
 
 /// 长文档分段：在页锚点行切断，每段 ≤ max_chars（无锚点长文兜底硬切）。
@@ -10417,6 +10843,86 @@ Email address: f.l.schwenninger@utwente.nl"####;
     }
 
     #[test]
+    fn paddle_retry_after_supports_seconds_http_date_and_cap() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        let now = chrono::DateTime::parse_from_rfc2822("Fri, 18 Dec 2026 08:00:00 GMT")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("17"));
+        assert_eq!(paddle_retry_after_secs(&headers, now.clone()), Some(17));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("Fri, 18 Dec 2026 08:00:19 GMT"));
+        assert_eq!(paddle_retry_after_secs(&headers, now.clone()), Some(19));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("9999"));
+        assert_eq!(paddle_retry_after_secs(&headers, now.clone()), Some(PADDLE_RETRY_AFTER_MAX_SECS));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("not-a-date"));
+        assert_eq!(paddle_retry_after_secs(&headers, now.clone()), None);
+    }
+
+    #[test]
+    fn paddle_result_url_accepts_documented_and_compatible_shapes() {
+        for (body, expected) in [
+            (r#"{"data":{"resultUrl":{"jsonUrl":"https://example.test/a.jsonl"}}}"#, "https://example.test/a.jsonl"),
+            (r#"{"data":{"resultJsonUrl":"https://example.test/b.jsonl"}}"#, "https://example.test/b.jsonl"),
+            (r#"{"data":{"resultUrl":"https://example.test/c.jsonl"}}"#, "https://example.test/c.jsonl"),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(paddle_result_json_url(&v), Some(expected));
+        }
+        let missing: serde_json::Value = serde_json::from_str(r#"{"data":{"resultUrl":{"markdownUrl":"x"}}}"#).unwrap();
+        assert_eq!(paddle_result_json_url(&missing), None);
+    }
+
+    #[test]
+    fn paddle_cancel_interrupts_wait_without_retry() {
+        let flag = AtomicBool::new(true);
+        let err = paddle_sleep_secs(60, Some(&flag)).unwrap_err();
+        assert_eq!(err.msg, PADDLE_CANCELLED_MESSAGE);
+        assert!(!err.retryable);
+        flag.store(false, Ordering::Release);
+        assert!(paddle_sleep_secs(0, Some(&flag)).is_ok());
+    }
+
+    #[test]
+    fn coverage_normalization_and_long_line_matching_are_conservative() {
+        assert_eq!(coverage_norm("  **Efﬁcient** — “Operators”_ "), "efficient-\"operators\"");
+        assert!(coverage_candidate("a sufficiently long mathematical statement"));
+        assert!(!coverage_candidate("12.34 + 56.78"));
+        let line = coverage_norm(
+            "A sufficiently long mathematical statement with a beginning middle section and a final conclusion that remains stable",
+        );
+        let changed = line.replacen("middle section", "changed wording", 1);
+        assert!(coverage_line_survives(&line, &changed), "首/尾两个窗口仍在，局部 OCR 差异不应误报");
+        assert!(!coverage_line_survives(&line, "completely unrelated text that shares no stable windows"));
+    }
+
+    #[test]
+    fn health_report_is_structured_and_coverage_never_fails_document() {
+        let clean = build_pdf_health_report("# Title\n\n$$\nx^2\n$$\n", None, None);
+        assert_eq!(clean.schema_version, 1);
+        assert_eq!(clean.overall, "pass");
+        assert_eq!(clean.checks.len(), 5);
+
+        let coverage = PdfCoverageReport {
+            status: "warn".into(),
+            total_segments: 3,
+            covered_segments: 2,
+            missing_segments: 1,
+            gaps: vec![PdfCoverageGap { page: 2, text: "A missing native text line".into() }],
+            detail: None,
+        };
+        let report = build_pdf_health_report("# Title\n\n$$\nx^2\n$$\n", None, Some(coverage));
+        assert_eq!(report.overall, "warn");
+        assert_eq!(report.checks.last().map(|c| c.id.as_str()), Some("pdf-coverage"));
+        assert!(report.markdown.contains("仅供复核，不自动改稿"));
+        assert!(report.degradations.is_empty());
+
+        let broken = build_pdf_health_report("$$\n\\left{x\n$$\n", None, None);
+        assert_eq!(broken.overall, "fail");
+        assert!(broken.checks.iter().any(|c| c.status == "fail"));
+    }
+
+    #[test]
     fn describe_paddle_error_covers_gateway_and_service_shapes() {
         // 服务化部署格式：errorCode / errorMsg / logId
         let svc = r#"{"logId":"abc-123","errorCode":500,"errorMsg":"Internal Server Error"}"#;
@@ -10784,6 +11290,7 @@ pub fn mobile_paddle_ocr_doc_work(
         &file_name,
         "application/pdf",
         3,
+        None,
         &mut no_progress,
         &mut no_notice,
     )?;

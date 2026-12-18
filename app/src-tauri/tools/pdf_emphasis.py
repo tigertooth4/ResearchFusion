@@ -7,9 +7,11 @@
 
 用法: pdf_emphasis.py <pdf> <md>
       pdf_emphasis.py <pdf> --page-texts
+      pdf_emphasis.py <pdf> --coverage-texts
 第一种模式 stdout 最后一行输出 JSON 统计 {"items": N, "placed": M}；
 --page-texts 模式输出物理分页真源 {"pages": [[候选行...], ...]}
 （引擎 JSON 分块不可信时，Rust 侧用它重建 <!-- page N of M --> 锚点）。
+--coverage-texts 模式输出全部原生文本行，仅供只读覆盖审计，不改写 Markdown。
 """
 from __future__ import annotations  # v0.10.86：注解全部惰性化——mac 自带 Python 3.8/3.9 运行 `str | None`、list[...] 注解直接 TypeError
 
@@ -380,16 +382,10 @@ def _sq_norm(s: str) -> str:
     ).lower()
 
 
-def page_texts(pdf_path: str) -> list[list[str]]:
-    """物理分页真源：逐页提取页首定位候选行。
-
-    - 跳过纯页码行（阿拉伯/罗马数字）与过短行；
-    - 在 ≥2 页的前两行出现的行视为页眉/页脚，降级到候选尾部；
-    - 每页保留 ≤6 个候选，优先较长的行（信息量大、唯一性好）。
-    """
+def coverage_texts(pdf_path: str) -> list[list[str]]:
+    """逐页提取原生文本行，供 PDF → Markdown 覆盖审计（只读，不改写任何文件）。"""
     doc = fitz.open(pdf_path)
     raw: list[list[str]] = []
-    head_count: dict[str, int] = {}
     for page in doc:
         lines: list[str] = []
         for block in page.get_text("dict").get("blocks", []):
@@ -401,6 +397,18 @@ def page_texts(pdf_path: str) -> list[list[str]]:
                 if len(text) >= 3:
                     lines.append(text)
         raw.append(lines)
+    return raw
+
+
+def page_texts(pdf_path: str) -> list[list[str]]:
+    """物理分页真源：逐页提取页首定位候选行。
+
+    - 跳过纯页码行（阿拉伯/罗马数字）与过短行；
+    - 在 ≥2 页的前两行出现的行视为页眉/页脚，降级到候选尾部；
+    - 每页保留 ≤6 个候选，优先较长的行（信息量大、唯一性好）。
+    """
+    raw = coverage_texts(pdf_path)
+    head_count: dict[str, int] = {}
     # 页眉统计不含第 1 页：第 1 页的首行是真实页首（标题/作者），不能因与后续
     # 页运行页眉同文而降级（否则第 1 个候选落到次行，标题被挤出 page 1 块）
     for lines in raw[1:]:
@@ -429,12 +437,18 @@ def page_texts(pdf_path: str) -> list[list[str]]:
 
 def main() -> None:
     if len(sys.argv) != 3:
-        print(json.dumps({"error": "usage: pdf_emphasis.py <pdf> <md|--page-texts>"}))
+        print(json.dumps({"error": "usage: pdf_emphasis.py <pdf> <md|--page-texts|--coverage-texts>"}))
         return
     pdf_path = sys.argv[1]
     if sys.argv[2] == "--page-texts":
         try:
             print(json.dumps({"pages": page_texts(pdf_path)}))
+        except Exception as e:
+            print(json.dumps({"error": str(e)[:200]}))
+        return
+    if sys.argv[2] == "--coverage-texts":
+        try:
+            print(json.dumps({"pages": coverage_texts(pdf_path)}))
         except Exception as e:
             print(json.dumps({"error": str(e)[:200]}))
         return

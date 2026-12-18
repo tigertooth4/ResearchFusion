@@ -144,6 +144,39 @@ export interface PdfConvertResult {
   scanPages?: string[];
 }
 
+export type PdfHealthStatus = "pass" | "warn" | "fail";
+
+export interface PdfHealthCheck {
+  id: string;
+  status: PdfHealthStatus;
+  summary: string;
+}
+
+export interface PdfCoverageGap {
+  page: number;
+  text: string;
+}
+
+export interface PdfCoverageReport {
+  status: "pass" | "warn" | "unavailable" | "no-text-layer";
+  totalSegments: number;
+  coveredSegments: number;
+  /** 疑似缺失数：仅供人工/AI 复核，不代表自动改稿依据 */
+  missingSegments: number;
+  gaps: PdfCoverageGap[];
+  detail?: string | null;
+}
+
+export interface PdfHealthReport {
+  schemaVersion: number;
+  overall: PdfHealthStatus;
+  checks: PdfHealthCheck[];
+  coverage?: PdfCoverageReport | null;
+  degradations: string[];
+  /** 与原确定性体检兼容的 Markdown 投影，供 .log 与 AI 质检 prompt 使用 */
+  markdown: string;
+}
+
 // —— 派生索引与 git 历史 ——
 
 export interface IndexStats {

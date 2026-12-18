@@ -1,7 +1,7 @@
 // PDF 转换 / 手写识别的后台任务进度总线：
 // Rust 侧长耗时操作挪到 spawn_blocking 后，通过 "rh-convert" 事件推送阶段消息，
 // 前端在右下角浮层展示——不阻塞界面，转换期间可以继续读写笔记。
-import { isTauri } from "./bridge";
+import { isTauri, ocrAudit, paddleOcrCancel } from "./bridge";
 
 export interface ConvertTask {
   rel: string;
@@ -12,6 +12,10 @@ export interface ConvertTask {
   detail?: string;
   /** v0.11.18：确定性进度百分比（0-100，Rust 阶段事件驱动）；undefined = 不确定进度（跑马灯） */
   pct?: number;
+  /** PaddleOCR 云端任务支持取消本地轮询/重试；root 与 cancelKind 由 Rust 进度事件补齐。 */
+  root?: string;
+  cancelKind?: "paddle";
+  cancelling?: boolean;
 }
 
 let tasks: ConvertTask[] = [];
@@ -40,25 +44,74 @@ export function convertStart(rel: string, message: string, pct?: number) {
   notify();
 }
 
-export function convertProgress(rel: string, message: string, pct?: number) {
+export function convertProgress(
+  rel: string,
+  message: string,
+  pct?: number,
+  meta?: { root?: string; cancelKind?: "paddle" },
+) {
   const t = tasks.find((x) => x.rel === rel);
   if (!t || t.status !== "running") return;
-  tasks = tasks.map((x) => (x.rel === rel ? { ...x, message, pct: pct ?? x.pct } : x));
+  tasks = tasks.map((x) =>
+    x.rel === rel
+      ? { ...x, message, pct: pct ?? x.pct, root: meta?.root ?? x.root, cancelKind: meta?.cancelKind ?? x.cancelKind }
+      : x,
+  );
   notify();
 }
 
-export function convertFinish(rel: string, ok: boolean, detail: string) {
+/** 仅取消 PaddleOCR 的本地等待；真实任务状态仍由 invoke 的最终成功/失败回写。 */
+export async function requestConvertCancel(rel: string): Promise<void> {
+  const task = tasks.find((x) => x.rel === rel);
+  if (!task || task.status !== "running" || task.cancelKind !== "paddle" || !task.root || task.cancelling) return;
+  tasks = tasks.map((x) => (x.rel === rel ? { ...x, cancelling: true, message: "正在取消本地轮询与重试…" } : x));
+  notify();
+  try {
+    const found = await paddleOcrCancel(task.root, rel);
+    if (!found) {
+      tasks = tasks.map((x) =>
+        x.rel === rel && x.status === "running" ? { ...x, cancelling: false, message: "云端任务已结束，正在等待结果回写…" } : x,
+      );
+      notify();
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    tasks = tasks.map((x) =>
+      x.rel === rel && x.status === "running" ? { ...x, cancelling: false, message: `取消请求失败：${msg}` } : x,
+    );
+    notify();
+  }
+}
+
+export function convertFinish(rel: string, ok: boolean, detail: string, root?: string) {
   tasks = tasks.map((x) =>
     x.rel === rel ? { ...x, status: ok ? "ok" : "err", detail, message: ok ? "完成" : "失败", pct: ok ? 100 : x.pct } : x,
   );
   notify();
+  // v0.12.9：literature 转换成功后自动做一次 OCR 质检（PDF 原生文本 vs Markdown），
+  // 结果写入条目目录 .rfocr.json，并把摘要追加到气泡。
+  if (ok && root) {
+    const dirRel = rel.split("/").slice(0, -1).join("/");
+    if (dirRel.startsWith("literature/")) {
+      void ocrAudit(root, dirRel)
+        .then((health) => {
+          if (!health) return;
+          const coverage = health.coverage ? ` · 覆盖率 ${Math.round(health.coverage.overall * 100)}%` : "";
+          const warns = health.warnings?.length ? ` · ${health.warnings.length} 警告` : "";
+          const summary = ` · 质检 ${health.status}${coverage}${warns}`;
+          tasks = tasks.map((x) => (x.rel === rel ? { ...x, detail: `${detail}${summary}` } : x));
+          notify();
+        })
+        .catch(() => { /* 质检失败不影响转换结果 */ });
+    }
+  }
   // v0.11.18：成功的气泡短暂展示摘要后自动消失（「完成一个消失一个」）；
   // 失败的气泡保留等用户处理。延迟到点再核一次状态，同 rel 的新任务不会被误关。
   if (ok) {
     setTimeout(() => {
       const cur = tasks.find((x) => x.rel === rel);
       if (cur && cur.status === "ok") convertDismiss(rel);
-    }, 4000);
+    }, 6000);
   }
 }
 
@@ -71,9 +124,15 @@ export function convertDismiss(rel: string) {
 export async function startConvertListener(): Promise<void> {
   if (!isTauri) return;
   const { listen } = await import("@tauri-apps/api/event");
-  await listen<{ rel: string; msg: string; pct?: number | null }>("rh-convert", (e) => {
-    convertProgress(e.payload.rel, e.payload.msg, e.payload.pct ?? undefined);
-  });
+  await listen<{ rel: string; msg: string; pct?: number | null; root?: string; cancelKind?: "paddle" }>(
+    "rh-convert",
+    (e) => {
+      convertProgress(e.payload.rel, e.payload.msg, e.payload.pct ?? undefined, {
+        root: e.payload.root,
+        cancelKind: e.payload.cancelKind,
+      });
+    },
+  );
 }
 
 // —— PDF 转换完成通知（App 层据此编排 AI 质检） ——

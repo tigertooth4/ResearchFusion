@@ -18,13 +18,13 @@ export async function convertPdfItem(root: string, rel: string, pdfEngine: PdfEn
   convertStart(rel, "准备转换…");
   try {
     const r = await pdfConvert(root, rel, pdfEngine);
-    convertFinish(rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`);
+    convertFinish(rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`, root);
     hooks.onInfo(`转换完成：${r.mdPath}（正文 ${r.textChars} 字）`);
     emitPdfConverted({ root, rel, mdPath: r.mdPath, jsonRel: r.jsonRel ?? null });
     hooks.onMutate();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    convertFinish(rel, false, msg);
+    convertFinish(rel, false, msg, root);
     hooks.onError(`PDF 转换失败：${msg}`);
   }
 }
@@ -34,7 +34,7 @@ export async function ocrImageItem(root: string, rel: string, hooks: ImportHooks
   convertStart(rel, "手写识别中…");
   try {
     const r = await imageOcrSmart(root, rel);
-    convertFinish(rel, true, r.mdPath);
+    convertFinish(rel, true, r.mdPath, root);
     emitOcrDone({
       root,
       imageRel: r.imageRel ?? rel,
@@ -49,7 +49,7 @@ export async function ocrImageItem(root: string, rel: string, hooks: ImportHooks
     if (openResult) hooks.onOpenFile(r.mdPath);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    convertFinish(rel, false, msg);
+    convertFinish(rel, false, msg, root);
     hooks.onError(`手写识别失败：${msg}`);
   }
 }

@@ -28,6 +28,11 @@ await esbuild.build({
   platform: "node",
   format: "esm",
   logLevel: "silent",
+  // v0.12.8：yaml（frontMatter 依赖）的 CJS interop 会 dynamic require("process")，
+  // esbuild ESM 桩直接抛错——给一个真 require，桩里的 typeof require 判定走通
+  banner: {
+    js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);',
+  },
   loader: { ".css": "empty", ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "empty" },
 });
 const { renderPaper, setMdastNormalizeOverride, normalizeViaMdast } = await import(bundle);

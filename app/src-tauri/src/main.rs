@@ -13,6 +13,7 @@ mod envseg;
 mod evidence;
 mod imaging;
 mod notepdf;
+mod ocr_quality;
 mod search;
 mod segment;
 mod structpipe;
@@ -684,6 +685,24 @@ fn git_snapshot(root: String, message: Option<String>) -> Result<GitStatus, Stri
         let _ = git_stdout(&root, &["commit", "-m", &msg])?;
     }
     status_of(&root)
+}
+
+// ---------- OCR 质检（v0.12.9，桌面） ----------
+
+/// 对 literature/<slug> 做 PDF vs Markdown 质检并写 `.rfocr.json`。
+#[tauri::command]
+fn ocr_audit(root: String, dir_rel: String) -> Result<serde_json::Value, String> {
+    let health = ocr_quality::audit(&root, &dir_rel)?;
+    serde_json::to_value(health).map_err(|e| e.to_string())
+}
+
+/// 读取已有质检报告（无报告返回 None）。
+#[tauri::command]
+fn ocr_health(root: String, dir_rel: String) -> Result<Option<serde_json::Value>, String> {
+    match ocr_quality::read(&root, &dir_rel)? {
+        Some(health) => Ok(Some(serde_json::to_value(health).map_err(|e| e.to_string())?)),
+        None => Ok(None),
+    }
 }
 
 // ---------- Zotero 文献导入 ----------
@@ -3794,11 +3813,13 @@ fn main() {
             engine::image_ocr,
             engine::paddle_ocr,
             engine::paddle_ocr_doc,
+            engine::paddle_ocr_cancel,
             engine::llm_proofread,
             engine::note_structure,
             engine::normalize_library_names,
             engine::pdf_audit,
             engine::pdf_preflight,
+            engine::pdf_health,
             engine::pdf_refine,
             envseg::env_refine,
             zotweb::zotero_web_list,
@@ -3821,6 +3842,8 @@ fn main() {
             search::index_rebuild,
             search::index_search,
             search::git_log,
+            ocr_audit,
+            ocr_health,
             search::git_show_names,
             search::git_show_file,
             search::git_restore_file,

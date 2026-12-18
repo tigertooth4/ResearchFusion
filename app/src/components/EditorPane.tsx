@@ -947,7 +947,7 @@ function ImageViewer({
     convertStart(rel, "手写识别中…");
     try {
       const r = await imageOcr(root, rel);
-      convertFinish(rel, true, r.mdPath);
+      convertFinish(rel, true, r.mdPath, root);
       // 通知 App 层编排后续流程（PaddleOCR → AI 校对；其余引擎仅作记录）
       emitOcrDone({
         root,
@@ -963,7 +963,7 @@ function ImageViewer({
       onOcrDone?.(r.mdPath);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      convertFinish(rel, false, msg);
+      convertFinish(rel, false, msg, root);
       if (onError) onError(`手写识别失败：${msg}`);
       else setErr(msg);
     } finally {
@@ -1211,13 +1211,13 @@ function PdfViewer({
       const { loadSettings } = await import("../lib/settings");
       const engine = loadSettings().pdfEngine ?? "mineru";
       const r = await pdfConvert(root, rel, engine);
-      convertFinish(rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`);
+      convertFinish(rel, true, `${r.mdPath}（约 ${r.pages} 页，图片 ${r.images} 张）`, root);
       // 通知 App 层编排后续流程（LLM 质检）
       emitPdfConverted({ root, rel, mdPath: r.mdPath, jsonRel: r.jsonRel ?? null });
       onConverted?.(r.mdPath);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      convertFinish(rel, false, msg);
+      convertFinish(rel, false, msg, root);
       if (onError) onError(`PDF 转换失败：${msg}`);
       else setErr(msg);
     } finally {

@@ -1058,12 +1058,12 @@ export default function Sidebar(props: Props) {
                   convertStart(group.pdf, `手写识别中…（${group.dir}，整份识别 ${group.pages.length} 页）`);
                   try {
                     const output = await ocrImportedGroup(activeRoot, group, (idx, total) => convertProgress(group.pdf, `手写识别中…（${group.dir} 第 ${idx}/${total} 页）`), (msg) => convertProgress(group.pdf, msg));
-                    convertFinish(group.pdf, true, output.mdPath);
+                    convertFinish(group.pdf, true, output.mdPath, activeRoot);
                     onInfo(`手写识别完成：${output.mdPath}（${output.pages} 页，${output.textChars} 字）`);
                     emitOcrDone({ root: activeRoot, imageRel: group.pdf, noteRel: output.mdPath, engine: output.engine, ocrMd: output.ocrMd, jsonRel: output.paddleJsonRel, scanPages: output.scanPages ?? [] });
                     onMutate();
                   } catch (error) {
-                    convertFinish(group.pdf, false, error instanceof Error ? error.message : String(error));
+                    convertFinish(group.pdf, false, error instanceof Error ? error.message : String(error), activeRoot);
                     onError(`${group.dir} 手写识别失败：${error instanceof Error ? error.message : String(error)}`);
                   }
                 }

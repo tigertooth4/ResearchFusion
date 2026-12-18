@@ -3,13 +3,34 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.7.9，iPhone/iPad 同一 App；iPad 宽屏启用桌面构型——可收起侧栏＋详情列＋悬浮工具条；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.8.2，iPhone/iPad 同一 App；iPad 宽屏启用桌面构型——可收起侧栏＋详情列＋悬浮工具条；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.8（2026-12-17）
+## 当前版本：v0.12.9（2026-12-18）
+
+### PaperForge-ocr 借鉴第一批：结构化体检 / 原生文本覆盖审计 / PaddleOCR 可靠性
+
+- **结构化健康报告**：新增 `pdf_health` 命令与前端类型，保留乱码、围栏、`$$` 奇偶、公式结构、图片引用五项确定性检查；同时返回结构化状态与 Markdown 摘要。未配置 LLM 或关闭 AI 质检时也会执行，摘要仍写入转换稿旁的 `.log`。
+- **PDF 原生文本覆盖审计（只读）**：用 PyMuPDF 逐页提取原生文本行，归一化大小写、连字、引号、空白与 Markdown 标记后核对最终稿；跨页重复行不进入分母，长行采用首／中／尾窗口降低局部 OCR 差异误报。结果只标记「疑似缺失」并写入日志，**不自动补写或覆盖 OCR／LaTeX**；源 PDF 缺失、无文本层或 PyMuPDF 不可用时显式降级。融合稿通过转换事件里的源 PDF 路径定位，不会误找 `<slug>-fusion.pdf`。
+- **PaddleOCR 可靠性**：提交、轮询与结果下载尊重 `Retry-After`（秒数／HTTP 日期，封顶 120 秒），无该头时沿用 5／10 秒退避；结果地址兼容 `resultUrl.jsonUrl`、`resultJsonUrl` 与字符串 `resultUrl`，下载先检查 HTTP 状态。手写流程继续使用方向识别与去畸变参数。
+- **本地取消**：PaddleOCR 任务的右下角进度气泡新增「取消」——停止本地轮询与自动重试，不删除导入文件；已发出的单个 HTTP 请求需等待返回，已提交的云端 job 不保证被服务端撤销。iOS 共享调用获得字段兼容与退避修复，本轮不改变 iOS UI。
+- **固定数学回归基线**：新增入库夹具与 `npm run test:math`，锁定 3 页页锚、4 个显示公式、0 个 KaTeX 错误、标题／定理围栏、公式标签与两处交叉引用、正文保留和归一化幂等性；保留 `stitch-check.mjs` 与真实文献 `mdast-repro.mjs` 两条回归链。
+
+## 早前版本：v0.12.8（2026-12-17）
+
+### 未闭合 $$ 开栅栏缝合（Zed / mdstitch 思路借鉴，mdast 归一化层预处理）
+
+调研 Zed 1.0 的 Markdown 渲染架构后落地的可借鉴点：mdstitch 的「解析前把输入缝合成合法语法，中间态永远 well-formed」哲学。OCR / AI 修复稿丢失 display 公式闭栅栏时全文 $$ 成奇数——实测 micromark 会把行首未闭合 $$ 之后**跨空行**的全文（页锚、标题、正文）吞进 math 节点直到 EOF，阅读模式整页标红。新增 `stitchUnclosedDisplayMath` 预处理（`mdastNormalize.ts`，解析前运行）：
+
+- **尾部是干净公式体**（无空行/页锚/标题/围栏、看像公式）→ 补闭栅栏成 display 块；段中开栅栏（同行前有字）先把前文拆成独立段再缝合；尾行 `{#eq:…}` 标签剥出跟在闭栅栏后（引擎原生形态）
+- **行首开栅栏但尾部脏** → 开栅栏转义成字面 `$$`，其余内容原样保留——降级原文，绝不让解析层吞稿
+- **段中开栅栏 + 脏尾部** → 原样不动（micromark 本就当字面文本渲染，零风险）
+- 围栏代码块内的 `$$` 不参与计数；缝合自身失败兜底原样进解析；全程幂等
+- 新增回归脚本 `scripts/stitch-check.mjs`（16 项）；`scripts/mdast-repro.mjs` 补 banner 修 yaml CJS interop；8 篇真实文献回归通过
+- **iOS v0.8.2 同步**：共享阅读管线随包获得本修复；同版合入远端 iPad 常驻导航 v0.8.1 内容
 
 ### 侧栏与编辑器路径导航对齐 iOS / 停靠坞交互补齐 / 快照仓库自愈
 
