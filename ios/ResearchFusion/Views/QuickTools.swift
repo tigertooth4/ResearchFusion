@@ -826,7 +826,16 @@ struct PadQuickNotePanel: View {
     @FocusState private var inputFocused: Bool
     /// v0.8.2：语音起始时间——过短（误触/未长按）直接丢弃，不落盘。
     @State private var voiceStartedAt: Date?
+    /// v0.8.2：长按录音 + 上滑到圆弧按钮（左取消 / 右保存）
+    @State private var recorderStarted = false
+    @State private var armWork: DispatchWorkItem?
+    @State private var holdStart: Date?
+    @State private var finger: CGPoint = .zero
+    @State private var inputSize: CGSize = .zero
+    @State private var voiceSelection: VoiceArcSelection?
     @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
+
+    private enum VoiceArcSelection { case cancel, save }
 
     init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
         self.onOpen = onOpen
@@ -836,10 +845,17 @@ struct PadQuickNotePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            // v0.8.2：长按录音后，抽屉上方出现「取消 / 保存」两个圆弧按钮，
+            // 手指划到左侧取消、划到右侧保存（按钮随手势高亮）。
+            if recorderStarted || voiceSelection != nil {
+                arcStrip
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
             inputRow
         }
         .padding(14)
         .frame(width: 470)
+        .animation(.easeOut(duration: 0.15), value: recorderStarted)
         .disabled(isSaving)
         .overlay {
             if isSaving { ProgressView("保存中…") }
@@ -928,16 +944,47 @@ struct PadQuickNotePanel: View {
             }
             .frame(minHeight: 40)
             .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            // v0.8.2：长按达到阈值才【开始】录音；抬手（任意手势结束）才结束录音。
-            // 旧实现用 pressing 状态，短按也会“开始→结束”从而多存一条语音记录。
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.35, maximumDistance: 60)
-                    .onEnded { _ in startVoice() }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { inputSize = proxy.size }
+                        .onChange(of: proxy.size) { _, newSize in inputSize = newSize }
+                }
             )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            // v0.8.2：按住输入框：0.35s 后开始录音并出现上方的取消/保存圆弧；
+            // 手指划到左弧（选中）松手＝取消，划到右弧（选中）松手＝保存；未划入任一侧松手＝保存。
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
-                    .onEnded { _ in finishVoice() }
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        if holdStart == nil {
+                            holdStart = .now
+                            scheduleVoiceArm()
+                        }
+                        finger = value.location
+                        if recorderStarted {
+                            voiceSelection = arcSelection(at: value.location)
+                        } else if hypot(value.translation.width, value.translation.height) > 40 {
+                            cancelVoiceArm()
+                        }
+                    }
+                    .onEnded { value in
+                        cancelVoiceArm()
+                        holdStart = nil
+                        guard recorderStarted else {
+                            voiceSelection = nil
+                            return
+                        }
+                        let selection = arcSelection(at: value.location)
+                        recorderStarted = false
+                        voiceSelection = nil
+                        switch selection {
+                        case .cancel:
+                            cancelRecording()
+                        case .save, .none:
+                            finishVoice()
+                        }
+                    }
             )
             .disabled(project == nil || isSaving)
 
@@ -995,6 +1042,71 @@ struct PadQuickNotePanel: View {
             isSaving = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: v0.8.2 录音圆弧交互
+
+    private var arcStrip: some View {
+        HStack {
+            Spacer(minLength: 0)
+            voiceArc(.cancel, symbol: "xmark", title: "取消")
+            Spacer(minLength: 0)
+            voiceArc(.save, symbol: "checkmark", title: "保存")
+            Spacer(minLength: 0)
+        }
+        .frame(height: 66)
+    }
+
+    private func voiceArc(_ kind: VoiceArcSelection, symbol: String, title: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 52, height: 52)
+                .background(
+                    voiceSelection == kind ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                    in: Circle()
+                )
+                .foregroundStyle(voiceSelection == kind ? Color.white : Color.secondary)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .animation(.easeOut(duration: 0.12), value: voiceSelection == kind)
+    }
+
+    /// 手势坐标（输入框本地坐标）→ 是否选中了某个圆弧按钮；上滑到输入框上方才参与判定。
+    private func arcSelection(at point: CGPoint) -> VoiceArcSelection? {
+        guard inputSize.width > 0, point.y < -8 else { return nil }
+        let centerY: CGFloat = -46
+        let radius: CGFloat = 56
+        let left = CGPoint(x: inputSize.width * 0.25, y: centerY)
+        let right = CGPoint(x: inputSize.width * 0.75, y: centerY)
+        let dl = hypot(point.x - left.x, point.y - left.y)
+        let dr = hypot(point.x - right.x, point.y - right.y)
+        if dl < radius, dl <= dr { return .cancel }
+        if dr < radius { return .save }
+        return nil
+    }
+
+    private func scheduleVoiceArm() {
+        armWork?.cancel()
+        let work = DispatchWorkItem {
+            guard holdStart != nil, project != nil, !recorder.isRecording else { return }
+            startVoice()
+            recorderStarted = true
+        }
+        armWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func cancelVoiceArm() {
+        armWork?.cancel()
+        armWork = nil
+    }
+
+    private func cancelRecording() {
+        if recorder.isRecording { _ = recorder.stop() }
+        voiceStartedAt = nil
     }
 
     private func startVoice() {
