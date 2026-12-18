@@ -25,6 +25,46 @@ let renderTicket = 0;
 let documentIdentity = "";
 let currentPaged = true;
 const flippedPages = new Set<number>();
+
+/// v0.8.2：定理/定义/注记等围栏的折叠状态（桌面在 React 里处理；移动端此前只有样式没有点击绑定）。
+/// 键：优先用块 id（锚点），否则用「类型+序号」；重渲染/翻页后按此恢复。
+const foldedKeys = new Set<string>();
+
+function foldTargetOf(control: Element): HTMLElement | null {
+  return control.closest<HTMLElement>(".pb-block, .fold-sec, .fold-code");
+}
+
+function foldKeyOf(block: HTMLElement): string {
+  if (block.id) return `#${block.id}`;
+  const group = block.classList.contains("pb-block")
+    ? ".pb-block"
+    : block.classList.contains("fold-sec")
+      ? ".fold-sec"
+      : ".fold-code";
+  const list = Array.from(block.ownerDocument.querySelectorAll<HTMLElement>(group));
+  return `${group}:${list.indexOf(block)}`;
+}
+
+function bindFoldToggles(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>("[data-fold-toggle], .fold-btn").forEach((control) => {
+    control.addEventListener("click", (event) => {
+      const target = foldTargetOf(event.currentTarget as Element);
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const folded = target.classList.toggle("is-folded");
+      const key = foldKeyOf(target);
+      if (folded) foldedKeys.add(key);
+      else foldedKeys.delete(key);
+    });
+  });
+}
+
+function applyFoldedState(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>(".pb-block, .fold-sec, .fold-code").forEach((block) => {
+    block.classList.toggle("is-folded", foldedKeys.has(foldKeyOf(block)));
+  });
+}
 const pdfPageCache = new Map<string, string>();
 const pdfPagePending = new Map<string, Promise<void>>();
 
@@ -289,6 +329,7 @@ window.renderMobileMarkdown = async (payload) => {
     if (identity !== documentIdentity) {
       documentIdentity = identity;
       flippedPages.clear();
+      foldedKeys.clear();
       pdfPageCache.clear();
       pdfPagePending.clear();
     }
@@ -333,6 +374,9 @@ window.renderMobileMarkdown = async (payload) => {
     symbols = postProcessPaper(doc, rootEls);
     renderOutline();
     host.replaceChildren(fragment);
+    // v0.8.2：绑定围栏折叠点击，并按已记状态恢复（翻页/重渲染不丢失）
+    bindFoldToggles(host);
+    applyFoldedState(host);
     const pageInput = document.getElementById("page-input") as HTMLInputElement;
     pageInput.max = String(Math.max(1, doc.pages.length));
     document.getElementById("page-form")!.hidden = !paged;
