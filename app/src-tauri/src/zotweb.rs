@@ -959,23 +959,29 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     if clean.is_empty() || clean.contains("..") || !clean.to_lowercase().ends_with(".zip") {
         return Err(format!("附件路径不合法：{path}"));
     }
-    // 已导入判定在下载之前：paper.md front matter 里的 source 标记是唯一凭据
-    // （slug 来自 zip 内 PDF 文件名，不下载无从得知，不能靠 slug 反查）
+    // 已导入判定在下载之前：主文稿（<slug>-fusion.md，兼容旧 paper.md）front matter
+    // 里的 source 标记是唯一凭据（slug 来自 zip 内 PDF 文件名，不下载无从得知，不能靠 slug 反查）
     let lit_root = crate::proj_abs(root, "literature")?;
     if lit_root.is_dir() {
         for entry in std::fs::read_dir(&lit_root).map_err(|e| format!("读取 literature 目录失败：{e}"))? {
             let Ok(entry) = entry else { continue };
-            let paper = entry.path().join("paper.md");
-            if !paper.is_file() {
+            let slug = entry.file_name().to_string_lossy().to_string();
+            let fusion = entry.path().join(format!("{slug}-fusion.md"));
+            let legacy = entry.path().join("paper.md");
+            let (name, path) = if fusion.is_file() {
+                (format!("{slug}-fusion.md"), fusion)
+            } else {
+                ("paper.md".to_string(), legacy)
+            };
+            if !path.is_file() {
                 continue;
             }
-            if let Ok(md) = std::fs::read_to_string(&paper) {
+            if let Ok(md) = std::fs::read_to_string(&path) {
                 if md.contains(&format!("zotero-webdav:{clean}")) {
-                    let slug = entry.file_name().to_string_lossy().to_string();
                     let rel_dir = format!("literature/{slug}");
                     return Ok(ImportResult {
                         slug: slug.clone(),
-                        rel_paper: format!("{rel_dir}/paper.md"),
+                        rel_paper: format!("{rel_dir}/{name}"),
                         rel_bib: format!("{rel_dir}/entry.bib"),
                         rel_dir,
                         already: true,
@@ -1028,9 +1034,15 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     let lit_rel = |s: &str| format!("literature/{s}");
     if crate::proj_abs(root, &lit_rel(&slug))?.is_dir() {
         let rel_dir = lit_rel(&slug);
+        let dir = crate::proj_abs(root, &rel_dir)?;
+        let name = if dir.join(format!("{slug}-fusion.md")).exists() {
+            format!("{slug}-fusion.md")
+        } else {
+            "paper.md".to_string()
+        };
         return Ok(ImportResult {
             slug: slug.clone(),
-            rel_paper: format!("{rel_dir}/paper.md"),
+            rel_paper: format!("{rel_dir}/{name}"),
             rel_bib: format!("{rel_dir}/entry.bib"),
             rel_dir,
             already: true,
@@ -1058,11 +1070,11 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     std::fs::write(dir.join("entry.bib"), bib).map_err(|e| e.to_string())?;
 
     let today = chrono::Local::now().format("%Y-%m-%d");
-    let meta_author = if author_raw.is_empty() { "（未知）".to_string() } else { author_raw.clone() };
+    // v0.12.9：融合稿 <slug>-fusion.md（元信息全在 frontmatter，正文只留 全文/读书笔记）
     let paper_md = format!(
-        "---\ntitle: \"{title}\"\nauthors: \"{author_raw}\"\nyear: \"{year}\"\nsource: \"zotero-webdav:{clean}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n## 元信息\n\n- 作者：{meta_author}\n- 年份：{year}\n- 来源：WebDAV Zotero 备份（{clean}）\n\n## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
+        "---\ntitle: \"{title}\"\nauthors: \"{author_raw}\"\nyear: \"{year}\"\nsource: \"zotero-webdav:{clean}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
     );
-    std::fs::write(dir.join("paper.md"), paper_md).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{final_slug}-fusion.md")), paper_md).map_err(|e| e.to_string())?;
 
     if let Ok(project_md_path) = crate::proj_abs(root, "project.md") {
         if let Ok(mut pm) = std::fs::read_to_string(&project_md_path) {
@@ -1073,7 +1085,7 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     }
 
     Ok(ImportResult {
-        rel_paper: format!("{}/paper.md", lit_rel(&final_slug)),
+        rel_paper: format!("{}/{}-fusion.md", lit_rel(&final_slug), final_slug),
         rel_bib: format!("{}/entry.bib", lit_rel(&final_slug)),
         rel_dir: lit_rel(&final_slug),
         slug: final_slug,
@@ -1124,9 +1136,15 @@ pub(crate) fn zotero_web_import_work(cfg: &ZotWebConfig, root: &str, key: &str) 
     let lit_rel = |s: &str| format!("literature/{s}");
     if crate::proj_abs(root, &lit_rel(&slug))?.is_dir() {
         let rel_dir = lit_rel(&slug);
+        let dir = crate::proj_abs(root, &rel_dir)?;
+        let name = if dir.join(format!("{slug}-fusion.md")).exists() {
+            format!("{slug}-fusion.md")
+        } else {
+            "paper.md".to_string()
+        };
         return Ok(ImportResult {
             slug: slug.clone(),
-            rel_paper: format!("{rel_dir}/paper.md"),
+            rel_paper: format!("{rel_dir}/{name}"),
             rel_bib: format!("{rel_dir}/entry.bib"),
             rel_dir,
             already: true,
@@ -1185,10 +1203,11 @@ pub(crate) fn zotero_web_import_work(cfg: &ZotWebConfig, root: &str, key: &str) 
         .map(|(l, f)| if f.is_empty() { l.clone() } else { format!("{f} {l}") })
         .collect::<Vec<_>>()
         .join(", ");
+    // v0.12.9：融合稿 <slug>-fusion.md（元信息全在 frontmatter，正文只留 全文/读书笔记）
     let paper_md = format!(
-        "---\ntitle: \"{title}\"\nauthors: \"{creators_line}\"\nyear: \"{year}\"\ndoi: \"{doi}\"\nzotero_key: \"{key}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n{pdf_note}## 元信息\n\n- 作者：{creators_line}\n- 年份：{year}\n- 类型：{item_type}\n- DOI：{doi}\n\n## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
+        "---\ntitle: \"{title}\"\nauthors: \"{creators_line}\"\nyear: \"{year}\"\ntype: {item_type}\ndoi: \"{doi}\"\nzotero_key: \"{key}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n{pdf_note}## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
     );
-    std::fs::write(dir.join("paper.md"), paper_md).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{final_slug}-fusion.md")), paper_md).map_err(|e| e.to_string())?;
 
     // project.md 常用参考文献声明区追加（与本地导入一致）
     if let Ok(project_md_path) = crate::proj_abs(root, "project.md") {
@@ -1205,7 +1224,7 @@ pub(crate) fn zotero_web_import_work(cfg: &ZotWebConfig, root: &str, key: &str) 
     }
 
     Ok(ImportResult {
-        rel_paper: format!("{}/paper.md", lit_rel(&final_slug)),
+        rel_paper: format!("{}/{}-fusion.md", lit_rel(&final_slug), final_slug),
         rel_bib: format!("{}/entry.bib", lit_rel(&final_slug)),
         rel_dir: lit_rel(&final_slug),
         slug: final_slug,

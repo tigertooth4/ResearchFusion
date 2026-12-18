@@ -41,10 +41,11 @@ import {
   projWrite,
 } from "./lib/bridge";
 import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
+import { migrateLiteratureFusion } from "./lib/literatureFusion";
 import ProofreadDialog from "./components/ProofreadDialog";
 import ConvertBanner from "./components/ConvertBanner";
 import { convertFinish, convertStart, toastDismissKey, toastPush } from "./lib/convertBus";
-import { loadRecentFiles, pushRecentFile, saveRecentFiles, type RecentFile } from "./lib/recentFiles";
+import { loadRecentFiles, pushRecentFile, remapFusedRel, saveRecentFiles, type RecentFile } from "./lib/recentFiles";
 import {
   auditClear,
   auditPatch,
@@ -286,6 +287,27 @@ export default function App() {
     setRefreshTree((n) => n + 1);
     bumpBlockIndex(); // v0.11.72：块引用标签索引随树变化失效
   }, []);
+
+  // v0.12.9：项目激活时迁移 literature 条目为 <slug>-fusion.md（幂等：改名 + 元信息进 frontmatter + 粘贴转换稿）
+  const migratedRoots = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const project of projects) {
+      if (migratedRoots.current.has(project.root)) continue;
+      migratedRoots.current.add(project.root);
+      void migrateLiteratureFusion(project.root)
+        .then((changed) => {
+          if (!changed) return;
+          // 迁移后把最近记录里的 paper.md 指向新的融合稿，避免点开即失效
+          setRecentFiles((list) => {
+            const next = list.map((f) => (f.root === project.root ? { ...f, rel: remapFusedRel(f.rel) } : f));
+            saveRecentFiles(next);
+            return next;
+          });
+          bumpTree();
+        })
+        .catch(() => { /* 迁移失败不阻塞主流程 */ });
+    }
+  }, [projects, bumpTree]);
 
   const removeProjectFromLibrary = useCallback((root: string) => {
     setProjects((items) => items.filter((item) => item.root !== root));

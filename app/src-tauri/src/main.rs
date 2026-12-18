@@ -1289,13 +1289,24 @@ fn zotero_import(root: String, zotero_dir: String, key: String) -> Result<Import
 
     // 目标目录 literature/<slug>，重名时 -2/-3…
     let lit_rel = |s: &str| format!("literature/{s}");
+    // v0.12.9：literature 条目的主文稿改为 <slug>-fusion.md（融合稿，详见迁移函数）
+    let fusion_name = |s: &str| format!("{s}-fusion.md");
     // v0.10.63：同一文献已拉取过 → 不重复入库（保持一份），直接返回现有目录。
     // 放在命令内部而非仅 @拉取 预检，Zotero 面板/编辑器 @ 补全等所有入口统一受益。
     if proj_abs(&root, &lit_rel(&slug))?.is_dir() {
         let rel_dir = lit_rel(&slug);
+        let dir = proj_abs(&root, &rel_dir)?;
+        // 兼容尚未迁移的旧 paper.md
+        let main_name = if dir.join(fusion_name(&slug)).exists() {
+            fusion_name(&slug)
+        } else if dir.join("paper.md").exists() {
+            "paper.md".to_string()
+        } else {
+            fusion_name(&slug)
+        };
         return Ok(ImportResult {
             slug: slug.clone(),
-            rel_paper: format!("{rel_dir}/paper.md"),
+            rel_paper: format!("{rel_dir}/{main_name}"),
             rel_bib: format!("{rel_dir}/entry.bib"),
             rel_dir,
             already: true,
@@ -1348,7 +1359,8 @@ fn zotero_import(root: String, zotero_dir: String, key: String) -> Result<Import
     bib += "}\n";
     fs::write(dir.join("entry.bib"), bib).map_err(|e| e.to_string())?;
 
-    // paper.md 骨架（全文转换由阶段 2 管线完成）
+    // v0.12.9：融合稿骨架 <slug>-fusion.md——元信息全部进 frontmatter（含 type），
+    // 正文只保留 全文 / 读书笔记；转换完成后把 <slug>.md 内容并入「## 全文」。
     let today = Local::now().format("%Y-%m-%d");
     let creators_line = creators
         .iter()
@@ -1356,9 +1368,9 @@ fn zotero_import(root: String, zotero_dir: String, key: String) -> Result<Import
         .collect::<Vec<_>>()
         .join(", ");
     let paper_md = format!(
-        "---\ntitle: \"{title}\"\nauthors: \"{creators_line}\"\nyear: \"{year}\"\ndoi: \"{doi}\"\nzotero_key: \"{key}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n{pdf_note}## 元信息\n\n- 作者：{creators_line}\n- 年份：{year}\n- 类型：{item_type}\n- DOI：{doi}\n\n## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
+        "---\ntitle: \"{title}\"\nauthors: \"{creators_line}\"\nyear: \"{year}\"\ntype: {item_type}\ndoi: \"{doi}\"\nzotero_key: \"{key}\"\nimported: {today}\nstatus: 未转换\n---\n\n# {title}\n\n{pdf_note}## 全文\n\n<!-- PDF → Markdown 转换后填入（阶段 2 管线）；原文件：{final_slug}.pdf -->\n\n## 读书笔记\n\n"
     );
-    fs::write(dir.join("paper.md"), paper_md).map_err(|e| e.to_string())?;
+    fs::write(dir.join(fusion_name(&final_slug)), paper_md).map_err(|e| e.to_string())?;
 
     // Zotero 标注随导入一并拉取（annotations.md，重导入即刷新）；拉取失败不阻断导入
     let anns = zot_annotations(&conn, item_id).unwrap_or_default();
@@ -1380,7 +1392,7 @@ fn zotero_import(root: String, zotero_dir: String, key: String) -> Result<Import
     Ok(ImportResult {
         slug: final_slug.clone(),
         rel_dir: lit_rel(&final_slug),
-        rel_paper: format!("literature/{final_slug}/paper.md"),
+        rel_paper: format!("literature/{final_slug}/{}", fusion_name(&final_slug)),
         rel_bib: format!("literature/{final_slug}/entry.bib"),
         already: false,
     })
@@ -1863,7 +1875,7 @@ fn title_of_text(text: &str) -> Option<String> {
 fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
     let base = proj_abs(&root, "")?;
     let mut out = Vec::new();
-    // literature/<slug>/paper.md
+    // literature/<slug>/<slug>-fusion.md（兼容旧 paper.md）
     let lit = base.join("literature");
     if let Ok(rd) = fs::read_dir(&lit) {
         for e in rd.flatten() {
@@ -1872,13 +1884,19 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
                 continue;
             }
             let slug = e.file_name().to_string_lossy().to_string();
-            let md = p.join("paper.md");
+            let fusion = p.join(format!("{slug}-fusion.md"));
+            let legacy = p.join("paper.md");
+            let (rel, md) = if fusion.exists() {
+                (format!("literature/{slug}/{slug}-fusion.md"), fusion)
+            } else {
+                (format!("literature/{slug}/paper.md"), legacy)
+            };
             let title = fs::read_to_string(&md)
                 .ok()
                 .and_then(|t| title_of_text(&t))
                 .unwrap_or_else(|| slug.clone());
             out.push(RefCandidate {
-                rel: format!("literature/{slug}/paper.md"),
+                rel,
                 slug,
                 title,
                 kind: "literature".into(),
@@ -2296,7 +2314,10 @@ fn target_slugs(rel: &str) -> Vec<String> {
         return Vec::new();
     }
     let parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() == 3 && parts[0] == "literature" && parts[2] == "paper.md" {
+    if parts.len() == 3
+        && parts[0] == "literature"
+        && (parts[2] == "paper.md" || parts[2] == format!("{}-fusion.md", parts[1]))
+    {
         return vec![parts[1].to_string()];
     }
     if parts.len() == 3 && parts[0] == "notes" && parts[2] == "note.md" {

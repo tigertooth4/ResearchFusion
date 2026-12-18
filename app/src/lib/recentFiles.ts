@@ -29,3 +29,9 @@ export function saveRecentFiles(list: RecentFile[]) {
 export function pushRecentFile(list: RecentFile[], root: string, rel: string): RecentFile[] {
   return [{ root, rel, at: Date.now() }, ...list.filter((f) => !(f.root === root && f.rel === rel))].slice(0, MAX);
 }
+
+/** v0.12.9：literature/<slug>/paper.md → literature/<slug>/<slug>-fusion.md */
+export function remapFusedRel(rel: string): string {
+  const m = rel.match(/^literature\/([^/]+)\/paper\.md$/);
+  return m ? `literature/${m[1]}/${m[1]}-fusion.md` : rel;
+}

@@ -115,10 +115,11 @@ struct FileNode: Identifiable, Hashable {
         return name.replacingOccurrences(of: #"^\d{6}-"#, with: "", options: .regularExpression)
     }
 
-    /// 主文稿：与目录同名 md → paper.md → 第一个非隐藏 md
+    /// 主文稿：v0.8.2 起优先 <目录名>-fusion.md（融合稿）→ 与目录同名 md → paper.md → 第一个非隐藏 md
     var mainMarkdown: FileNode? {
         let mds = (children ?? []).filter { !$0.isDirectory && $0.name.lowercased().hasSuffix(".md") && !$0.name.hasPrefix(".") && !$0.name.lowercased().hasSuffix(".raw.md") }
-        return mds.first(where: { $0.name.lowercased() == "\(name.lowercased()).md" })
+        return mds.first(where: { $0.name.lowercased() == "\(name.lowercased())-fusion.md" })
+            ?? mds.first(where: { $0.name.lowercased() == "\(name.lowercased()).md" })
             ?? mds.first(where: { $0.name == "paper.md" })
             ?? mds.first
     }

@@ -237,7 +237,7 @@ export default function ZoteroDialog({ project, prefs, onSavePrefs, onImported, 
         </div>
 
         <p className="border-t px-4 py-2 text-[11px]" style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}>
-          导入到 <code>literature/作者年份/</code>：PDF 按引用名命名（v0.10.60 起 <code>&lt;slug&gt;.pdf</code>，转换产物 <code>&lt;slug&gt;.md</code> 同名）+ entry.bib + paper.md 骨架 + annotations.md（Zotero 标注，随导入自动拉取），并在 project.md 参考文献声明区追加 @短标签。行内「标注」可对已导入条目重拉标注；全文 PDF→MD 转换由阶段 2 管线完成。
+          导入到 <code>literature/作者年份/</code>：PDF 按引用名命名（v0.10.60 起 <code>&lt;slug&gt;.pdf</code>，转换产物 <code>&lt;slug&gt;.md</code> 同名）+ entry.bib + <code>&lt;slug&gt;-fusion.md</code> 融合稿骨架 + annotations.md（Zotero 标注，随导入自动拉取），并在 project.md 参考文献声明区追加 @短标签。行内「标注」可对已导入条目重拉标注；全文 PDF→MD 转换由阶段 2 管线完成。
           {items !== null && (
             <span className="ml-2">
               共 {items.length} 条{loadedAt ? ` · 读取于 ${loadedAt}` : ""}

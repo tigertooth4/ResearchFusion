@@ -29,9 +29,9 @@ export interface BlockLabelInfo {
   contentMd: string;
 }
 
-/** rel → 限定名：论文转换稿用 slug（与 @提及同一命名空间），其余用 rel */
+/** rel → 限定名：论文转换稿（<slug>-fusion.md 或旧 paper.md）用 slug，其余用 rel */
 export function qualOfRel(rel: string): string {
-  const m = rel.match(/^literature\/([^/]+)\/paper\.md$/i);
+  const m = rel.match(/^literature\/([^/]+)\/(?:paper|[^/]+-fusion)\.md$/i);
   return m ? m[1] : rel;
 }
 

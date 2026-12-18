@@ -77,6 +77,24 @@ final class LibraryStore: ObservableObject {
             load()
             loadRecentPages()
             removeMissingProjects()
+            // v0.8.2：启动时迁移 literature 条目为 <slug>-fusion.md（幂等）
+            for project in projects {
+                if repository.migrateLiteratureFusion(project: project) {
+                    // 迁移后把「最近打开」里的 paper.md 指向新的融合稿
+                    var touched = false
+                    recentPages = recentPages.map { page in
+                        guard page.projectID == project.id else { return page }
+                        let parts = page.relativePath.split(separator: "/")
+                        guard parts.count == 3, parts[0] == "literature", parts[2] == "paper.md" else { return page }
+                        var updated = page
+                        updated.relativePath = "literature/\(parts[1])/\(parts[1])-fusion.md"
+                        updated.title = "\(parts[1])-fusion"
+                        touched = true
+                        return updated
+                    }
+                    if touched { saveRecentPages() }
+                }
+            }
         } catch {
             fatalError("无法建立 ResearchFusion 文档库：\(error.localizedDescription)")
         }

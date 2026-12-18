@@ -167,7 +167,7 @@ export function mainMdItem(item: FsItem): FsItem | null {
   const mds = files.filter(
     (c) => lower(c.name).endsWith(".md") && !lower(c.name).endsWith(".raw.md") && lower(c.name) !== "annotations.md",
   );
-  return prefer(mds, [`${lower(item.name)}.md`, "paper.md", "note.md", "main.md"]);
+  return prefer(mds, [`${lower(item.name)}-fusion.md`, `${lower(item.name)}.md`, "paper.md", "note.md", "main.md"]);
 }
 
 function itemNode(item: FsItem, parentRel: string): BundleNode {

@@ -44,6 +44,8 @@ export function bundleInfo(item: FsItem): BundleInfo {
 
   const mds = files.filter((c) => lower(c.name).endsWith(".md") && !hidden(c.name) && !lower(c.name).endsWith(".raw.md"));
   const md =
+    // v0.12.9：融合稿优先（literature/<slug>/<slug>-fusion.md）
+    mds.find((c) => lower(c.name) === `${lower(item.name)}-fusion.md`) ??
     mds.find((c) => lower(c.name) === `${lower(item.name)}.md`) ??
     mds.find((c) => c.name === "paper.md") ??
     mds[0] ??

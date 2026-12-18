@@ -414,7 +414,8 @@ struct ProjectRepository {
             .first
     }
 
-    /// v0.6.0：@引文本地解析——literature/<slug>/ 下的 paper.md（没有则第一个 .md）；不存在返回 nil
+    /// v0.6.0：@引文本地解析——literature/<slug>/ 下的主文稿；
+    /// v0.8.2：优先 <slug>-fusion.md（融合稿），旧 paper.md 兜底，再退第一个 .md
     func citePaper(project: ResearchProject, slug: String) throws -> FileNode? {
         let root = try rootURL(for: project)
         let relDir = "literature/\(slug)"
@@ -423,11 +424,133 @@ struct ProjectRepository {
         guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         guard let names = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return nil }
         let mds = names.filter { $0.hasSuffix(".md") && !$0.hasPrefix(".") }
-        guard let name = mds.first(where: { $0 == "paper.md" }) ?? mds.sorted().first else { return nil }
+        let fusion = "\(slug)-fusion.md"
+        guard let name = mds.first(where: { $0 == fusion })
+            ?? mds.first(where: { $0 == "paper.md" })
+            ?? mds.sorted().first else { return nil }
         return FileNode(relativePath: "\(relDir)/\(name)", name: name, isDirectory: false, children: nil)
     }
 
-    func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
+    // MARK: - v0.8.2：literature 融合稿迁移（paper.md → <slug>-fusion.md）
+
+/// 迁移单个项目：literature/<slug>/paper.md → <slug>-fusion.md。
+/// - 元信息段并入 frontmatter（补 type 等字段）并从正文删除；
+/// - 同目录 <slug>.md（PDF 转换稿）正文粘贴进「## 全文」段（仅当该段为空/占位）；
+/// - 幂等：已有 fusion 时仅在全文仍为占位时补全。
+@discardableResult
+func migrateLiteratureFusion(project: ResearchProject) -> Bool {
+    guard let root = try? rootURL(for: project) else { return false }
+    let lit = root.appendingPathComponent("literature", isDirectory: true)
+    guard let dirs = try? fileManager.contentsOfDirectory(at: lit, includingPropertiesForKeys: [.isDirectoryKey]) else { return false }
+    var changed = false
+    for dir in dirs {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+        let slug = dir.lastPathComponent
+        guard !slug.hasPrefix(".") else { continue }
+        let fusionURL = dir.appendingPathComponent("\(slug)-fusion.md")
+        let paperURL = dir.appendingPathComponent("paper.md")
+        let convertedURL = dir.appendingPathComponent("\(slug).md")
+        let slugBody = (try? String(contentsOf: convertedURL, encoding: .utf8)).map(Self.stripFrontmatter)
+        // v0.8.2：Fusion 高亮 sidecar 跟随主文稿改名（<slug>.rfhl.json → <slug>-fusion.rfhl.json）
+        let legacyHl = dir.appendingPathComponent("\(slug).rfhl.json")
+        let fusedHl = dir.appendingPathComponent("\(slug)-fusion.rfhl.json")
+        if fileManager.fileExists(atPath: legacyHl.path), !fileManager.fileExists(atPath: fusedHl.path),
+           let hlText = try? String(contentsOf: legacyHl, encoding: .utf8) {
+            try? hlText.write(to: fusedHl, atomically: true, encoding: .utf8)
+            try? fileManager.removeItem(at: legacyHl)
+            changed = true
+        }
+        if !fileManager.fileExists(atPath: fusionURL.path),
+           let source = try? String(contentsOf: paperURL, encoding: .utf8) {
+            let composed = Self.composeFusion(source, slugBody: slugBody)
+            try? composed.write(to: fusionURL, atomically: true, encoding: .utf8)
+            try? fileManager.removeItem(at: paperURL)
+            changed = true
+        } else if slugBody != nil,
+                  let current = try? String(contentsOf: fusionURL, encoding: .utf8) {
+            let next = Self.composeFusion(current, slugBody: slugBody)
+            if next != current {
+                try? next.write(to: fusionURL, atomically: true, encoding: .utf8)
+                changed = true
+            }
+        }
+    }
+    return changed
+}
+
+private static func splitFrontmatter(_ text: String) -> (fm: [String], body: [String]) {
+    var lines = text.components(separatedBy: "\n")
+    guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return ([], lines) }
+    guard let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else {
+        return ([], lines)
+    }
+    let fm = Array(lines[0...end])
+    lines.removeSubrange(0...end)
+    return (fm, lines)
+}
+
+static func stripFrontmatter(_ text: String) -> String {
+    let body = splitFrontmatter(text).body.joined(separator: "\n")
+    return body.replacingOccurrences(of: #"^\n+"#, with: "", options: .regularExpression)
+}
+
+private static func absorbMeta(fm: [String], body: [String]) -> (fm: [String], body: [String]) {
+    guard let start = body.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "## 元信息" }) else {
+        return (fm, body)
+    }
+    var end = start + 1
+    while end < body.count && !body[end].trimmingCharacters(in: .whitespaces).hasPrefix("## ") { end += 1 }
+    var fields: [String: String] = [:]
+    for line in body[(start + 1)..<end] {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("-"), let colon = trimmed.firstIndex(where: { $0 == "：" || $0 == ":" }) else { continue }
+        let key = String(trimmed[trimmed.index(after: trimmed.startIndex)..<colon]).trimmingCharacters(in: .whitespaces)
+        let value = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+        if key == "作者" { fields["authors"] = value }
+        else if key == "年份" { fields["year"] = value }
+        else if key == "类型" { fields["type"] = value }
+        else if key.uppercased() == "DOI" { fields["doi"] = value }
+    }
+    var newBody = Array(body[0..<start]) + Array(body[end...])
+    var newFm = fm
+    if !newFm.isEmpty {
+        let hasKey: (String) -> Bool = { key in
+            newFm.contains { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("\(key.lowercased()):") }
+        }
+        let missing = fields.filter { !hasKey($0.key) }.map { "\($0.key): \($0.value)" }
+        if !missing.isEmpty {
+            newFm.insert(contentsOf: missing, at: newFm.count - 1)
+        }
+    }
+    return (newFm, newBody)
+}
+
+private static func fillFullText(body: [String], slugBody: String?) -> [String] {
+    guard let slugBody, !slugBody.isEmpty else { return body }
+    guard let start = body.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "## 全文" }) else { return body }
+    var end = start + 1
+    while end < body.count && !body[end].trimmingCharacters(in: .whitespaces).hasPrefix("## ") { end += 1 }
+    let content = body[(start + 1)..<end].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    let placeholder = content.isEmpty
+        || content.contains("PDF → Markdown 转换后填入")
+        || content.hasPrefix("<!-- 原 PDF 未取到")
+        || content.hasPrefix("<!-- 原 PDF 未找到")
+    guard placeholder else { return body }
+    var lines = body
+    lines.replaceSubrange((start + 1)..<end, with: ["", slugBody.trimmingCharacters(in: .whitespacesAndNewlines), ""])
+    return lines
+}
+
+static func composeFusion(_ sourceText: String, slugBody: String?) -> String {
+    let split = splitFrontmatter(sourceText)
+    let absorbed = absorbMeta(fm: split.fm, body: split.body)
+    let lines = fillFullText(body: absorbed.body, slugBody: slugBody)
+    let joined = (absorbed.fm + lines).joined(separator: "\n")
+    return joined.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression) + (joined.hasSuffix("\n") ? "" : "\n")
+}
+
+func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
         let root = try rootURL(for: project)
         return try safeURL(root: root, relativePath: file.relativePath)
     }
