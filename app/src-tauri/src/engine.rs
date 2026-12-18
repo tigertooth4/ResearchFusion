@@ -9249,7 +9249,6 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
     }
 
     #[test]
-    #[test]
     fn promote_runin_headings_splits_runin_section_titles() {
         // v0.10.89 用户实测（Dubrovin–Novikov 1983）：OXR catalog 有 ## III 而无 I/II——
         // 跑版标题与正文同块拿不到 title_level，导致注记启发式块跨国节标题吞掉整节
@@ -10308,7 +10307,7 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
         assert!(out.contains("\\frac{h}{R}"), "{out}");
         assert!(inv_page_anchors(&md) == inv_page_anchors(&out));
         // 白名单外：同样的 find/replace 被拒（find 含受保护标记 $$）
-        let (out2, applied2, skipped2) = super::apply_audit_fixes(&md, &fixes, &[]);
+        let (_out2, applied2, skipped2) = super::apply_audit_fixes(&md, &fixes, &[]);
         assert!(applied2.is_empty());
         assert!(skipped2.iter().any(|s| s.contains("受保护标记")), "{skipped2:#?}");
         // 替换体仍不平衡：拒绝

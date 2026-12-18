@@ -1167,7 +1167,7 @@ mod tests {
         let (s6, n6) = strip_trailing_eq_no("we have (see also (12))");
         assert_eq!(n6, None);
         assert_eq!(s6, "we have (see also (12))");
-        let (s7, n7) = strip_trailing_eq_no("f(x)=(2)");
+        let (_s7, n7) = strip_trailing_eq_no("f(x)=(2)");
         assert_eq!(n7, None);
         // 归一化主函数端到端：多行块第二行行尾编号 → 闭块行贴标签
         let md = "$$\n\\partial_{1}a/a-b=3b\\mu\\qquad\\qquad\\qquad(28)\n$$";
