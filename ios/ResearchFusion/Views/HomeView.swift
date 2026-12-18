@@ -23,6 +23,8 @@ struct PadBarChrome {
     let trailingVertical: AnyView
     /// v0.8.2：iPad 速记原位面板（popover 内容，朝向由停靠边决定）。
     let quickNote: AnyView
+    /// v0.8.2：iPad「问 AI」原位聊天面板（同 popover 机制）。
+    let askAI: AnyView
     let edge: PadBarEdge
     /// 松手吸附后回写全局停靠边（AppStorage）。
     let onCommitEdge: (PadBarEdge) -> Void
@@ -56,6 +58,7 @@ struct PadBarHost: View {
                 leading: vertical ? chrome.leadingVertical : chrome.leadingHorizontal,
                 trailing: vertical ? chrome.trailingVertical : chrome.trailingHorizontal,
                 quickNote: chrome.quickNote,
+                askAI: chrome.askAI,
                 arrowEdge: edge.popoverArrow,
                 onDock: { target in dock(to: target) }
             )
@@ -151,9 +154,11 @@ struct PadDockBar: View {
     let leading: AnyView
     let trailing: AnyView
     let quickNote: AnyView
+    let askAI: AnyView
     let arrowEdge: Edge
     let onDock: (PadBarEdge) -> Void
     @State private var showQuickNote = false
+    @State private var showAskAI = false
 
     var body: some View {
         let layout: AnyLayout = axis == .horizontal
@@ -166,6 +171,17 @@ struct PadDockBar: View {
                 : AnyLayout(VStackLayout(spacing: 2))
             inner {
                 leading
+                Button {
+                    showAskAI = true
+                } label: {
+                    toolLabel(symbol: "sparkles", title: "问 AI", active: showAskAI)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("问 AI")
+                .popover(isPresented: $showAskAI, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
+                    askAI
+                        .presentationCompactAdaptation(.popover)
+                }
                 Button {
                     showQuickNote = true
                 } label: {
@@ -201,6 +217,9 @@ struct PadDockBar: View {
             #if DEBUG
             if ProcessInfo.processInfo.environment["RF_DEBUG_QUICKNOTE"] == "1" {
                 showQuickNote = true
+            }
+            if ProcessInfo.processInfo.environment["RF_DEBUG_ASKAI"] == "1" {
+                showAskAI = true
             }
             #endif
         }
@@ -674,12 +693,17 @@ struct HomeView: View {
 
     private var padBarChrome: PadBarChrome {
         PadBarChrome(
-            leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal)),
-            leadingVertical: AnyView(quickToolLeading(axis: .vertical)),
+            leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal, includeAI: false)),
+            leadingVertical: AnyView(quickToolLeading(axis: .vertical, includeAI: false)),
             trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
             trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
             quickNote: AnyView(
                 PadQuickNotePanel(initialProject: padContextProject) { route in
+                    activeDocument = route
+                }
+            ),
+            askAI: AnyView(
+                PadAskAIPanel(initialProject: padContextProject) { route in
                     activeDocument = route
                 }
             ),
@@ -1318,7 +1342,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func quickToolLeading(axis: Axis) -> some View {
+    private func quickToolLeading(axis: Axis, includeAI: Bool = true) -> some View {
         let layout: AnyLayout = axis == .horizontal
             ? AnyLayout(HStackLayout(spacing: 2))
             : AnyLayout(VStackLayout(spacing: 2))
@@ -1344,13 +1368,16 @@ struct HomeView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(QuickTool.search.title)
             // v0.8.1：AI 助理独立成开关按钮（用户定案）——激活时高亮，再点关闭。
-            Button {
-                toggleAskAI()
-            } label: {
-                quickToolLabel(symbol: "sparkles", title: "问 AI", active: aiAssistantActive)
+            // iPad 停靠坞由宿主自绘 AI popover 按钮，这里只给 iPhone 生成。
+            if includeAI {
+                Button {
+                    toggleAskAI()
+                } label: {
+                    quickToolLabel(symbol: "sparkles", title: "问 AI", active: aiAssistantActive)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(aiAssistantActive ? "关闭 AI 助理" : "问 AI")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(aiAssistantActive ? "关闭 AI 助理" : "问 AI")
         }
     }
 

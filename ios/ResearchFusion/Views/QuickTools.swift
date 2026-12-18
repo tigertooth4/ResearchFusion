@@ -1214,3 +1214,471 @@ struct PadQuickNotePanel: View {
         }
     }
 }
+
+// MARK: - v0.8.2 iPad「问 AI」原位聊天面板
+
+/// iPad 专用问 AI 面板（popover）：顶部关闭 / 清空 / 项目选择；中间问答气泡；
+/// 底部 保存聊天 | 长按语音/短按文字的输入框 | 发送。尺寸可用右/下拖拽手柄调整。
+struct PadAskAIPanel: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let onOpen: (DocumentRoute) -> Void
+
+    @State private var project: ResearchProject?
+    @State private var session: AgentSession?
+    @State private var input = ""
+    @State private var isSending = false
+    @State private var errorMessage: String?
+    @State private var panelWidth: CGFloat = 560
+    @State private var panelHeight: CGFloat = 420
+    @State private var widthBase: CGFloat?
+    @State private var heightBase: CGFloat?
+    @StateObject private var voice = VoiceInputController()
+    @FocusState private var inputFocused: Bool
+    @State private var recorderStarted = false
+    @State private var armWork: DispatchWorkItem?
+    @State private var holdStart: Date?
+    @State private var inputSize: CGSize = .zero
+    @State private var voiceSelection: AIVoiceArc?
+    @State private var typeTask: Task<Void, Never>?
+
+    private enum AIVoiceArc { case cancel, transcribe }
+
+    init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
+        self.onOpen = onOpen
+        _project = State(initialValue: initialProject)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            header
+            chatArea
+            if recorderStarted || voiceSelection != nil {
+                arcStrip
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+            inputRow
+        }
+        .padding(12)
+        .frame(width: panelWidth, height: panelHeight)
+        .animation(.easeOut(duration: 0.15), value: recorderStarted)
+        .overlay(alignment: .trailing) { widthHandle }
+        .overlay(alignment: .bottom) { heightHandle }
+        .onAppear {
+            if project == nil { project = store.sortedProjects.first }
+        }
+        .onChange(of: project) { _, _ in
+            session = nil
+        }
+        .onDisappear {
+            if voice.isRecording { voice.stop() }
+            typeTask?.cancel()
+        }
+        .alert("问 AI 失败", isPresented: .constant(errorMessage != nil)) {
+            Button("知道了", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    // MARK: 顶部
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭问 AI")
+            Spacer(minLength: 0)
+            Button { clearChat() } label: {
+                Label("清空", systemImage: "trash")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .disabled(isSending)
+            .accessibilityLabel("清空本次聊天")
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(store.sortedProjects) { item in
+                    Button { project = item } label: {
+                        Label(item.name, systemImage: item.type.symbol)
+                    }
+                }
+            } label: {
+                Label(project?.name ?? "选择项目", systemImage: "folder")
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("所属项目")
+        }
+    }
+
+    // MARK: 聊天区
+
+    private struct MessageRow: View {
+        let message: AgentMessage
+
+        var body: some View {
+            let isUser = message.role == .user
+            HStack(alignment: .top, spacing: 8) {
+                if isUser { Spacer(minLength: 24) }
+                if !isUser {
+                    avatar(symbol: "cpu.fill", background: Color(uiColor: .secondarySystemGroupedBackground))
+                }
+                Text(message.content)
+                    .font(.system(size: 13))
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        isUser ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                if isUser {
+                    avatar(symbol: "person.crop.circle.fill", background: Color.accentColor.opacity(0.18))
+                } else {
+                    Spacer(minLength: 24)
+                }
+            }
+        }
+
+        private func avatar(symbol: String, background: Color) -> some View {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .background(background, in: Circle())
+                .foregroundStyle(symbol == "cpu.fill" ? Color.secondary : Color.accentColor)
+        }
+    }
+
+    private var chatArea: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if session?.messages.isEmpty ?? true, !isSending {
+                        Text("向当前项目提问，AI 引用资料会以气泡显示在这里。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                    }
+                    ForEach(session?.messages ?? []) { message in
+                        MessageRow(message: message)
+                            .id(message.id)
+                    }
+                    if isSending {
+                        HStack(spacing: 8) {
+                            Image(systemName: "cpu.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                                .foregroundStyle(.secondary)
+                            ProgressView().controlSize(.small)
+                            Text("AI 正在检索项目并生成回答…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .id("thinking")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .onChange(of: session?.messages.count ?? 0) { _, _ in
+                if let last = session?.messages.last {
+                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+            .onChange(of: isSending) { _, sending in
+                if sending { withAnimation { proxy.scrollTo("thinking", anchor: .bottom) } }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(8)
+        .background(Color(uiColor: .tertiarySystemFill).opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: 底部输入
+
+    private var inputRow: some View {
+        HStack(spacing: 8) {
+            Button { saveChat() } label: {
+                Image(systemName: "tray.and.arrow.down")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(project == nil || isSending || (session?.messages.isEmpty ?? true))
+            .accessibilityLabel("保存聊天为 Markdown")
+
+            ZStack(alignment: .trailing) {
+                if recorderStarted {
+                    HStack(spacing: 8) {
+                        Image(systemName: "mic.fill").foregroundStyle(.red)
+                        AIWaveBars()
+                        Text(voice.transcript.isEmpty ? "正在聆听…" : String(voice.transcript.suffix(18)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 34)
+                    }
+                    .padding(.horizontal, 12)
+                } else {
+                    TextField("短按文字，长按语音", text: $input, axis: .vertical)
+                        .lineLimit(1...3)
+                        .focused($inputFocused)
+                        .padding(.horizontal, 12)
+                        .padding(.trailing, 38)
+                }
+                Button { inputFocused = true } label: {
+                    Image(systemName: recorderStarted ? "mic.fill" : "keyboard")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(recorderStarted ? .red : .secondary)
+                        .frame(width: 36, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(recorderStarted ? "正在录音" : "显示键盘")
+            }
+            .frame(minHeight: 40)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { inputSize = proxy.size }
+                        .onChange(of: proxy.size) { _, newSize in inputSize = newSize }
+                }
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .simultaneousGesture(voiceGesture)
+            .disabled(project == nil || isSending)
+
+            Button { send() } label: {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Color.accentColor, in: Circle())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(project == nil || isSending || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("发送")
+        }
+    }
+
+    private var voiceGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if holdStart == nil {
+                    holdStart = .now
+                    scheduleVoiceArm()
+                }
+                if recorderStarted {
+                    voiceSelection = arcSelection(at: value.location)
+                } else if hypot(value.translation.width, value.translation.height) > 40 {
+                    cancelVoiceArm()
+                }
+            }
+            .onEnded { value in
+                cancelVoiceArm()
+                holdStart = nil
+                guard recorderStarted else {
+                    voiceSelection = nil
+                    return
+                }
+                let selection = arcSelection(at: value.location)
+                recorderStarted = false
+                voiceSelection = nil
+                let text = voice.stop()
+                switch selection {
+                case .cancel:
+                    break
+                case .transcribe, .none:
+                    if !text.isEmpty { typewrite(text) }
+                }
+            }
+    }
+
+    private var arcStrip: some View {
+        HStack {
+            Spacer(minLength: 0)
+            voiceArc(.cancel, symbol: "xmark", title: "取消")
+            Spacer(minLength: 0)
+            voiceArc(.transcribe, symbol: "text.alignleft", title: "转文字")
+            Spacer(minLength: 0)
+        }
+        .frame(height: 62)
+    }
+
+    private func voiceArc(_ kind: AIVoiceArc, symbol: String, title: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 50, height: 50)
+                .background(
+                    voiceSelection == kind ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                    in: Circle()
+                )
+                .foregroundStyle(voiceSelection == kind ? Color.white : Color.secondary)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .animation(.easeOut(duration: 0.12), value: voiceSelection == kind)
+    }
+
+    private func arcSelection(at point: CGPoint) -> AIVoiceArc? {
+        guard inputSize.width > 0, point.y < -8 else { return nil }
+        let centerY: CGFloat = -44
+        let radius: CGFloat = 54
+        let left = CGPoint(x: inputSize.width * 0.25, y: centerY)
+        let right = CGPoint(x: inputSize.width * 0.75, y: centerY)
+        let dl = hypot(point.x - left.x, point.y - left.y)
+        let dr = hypot(point.x - right.x, point.y - right.y)
+        if dl < radius, dl <= dr { return .cancel }
+        if dr < radius { return .transcribe }
+        return nil
+    }
+
+    private func scheduleVoiceArm() {
+        armWork?.cancel()
+        let work = DispatchWorkItem {
+            guard holdStart != nil, project != nil, !voice.isRecording else { return }
+            voice.start()
+            recorderStarted = true
+        }
+        armWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func cancelVoiceArm() {
+        armWork?.cancel()
+        armWork = nil
+    }
+
+    /// 右滑转文字：打字机效果写入输入框。
+    private func typewrite(_ text: String) {
+        typeTask?.cancel()
+        input = ""
+        let characters = Array(text)
+        typeTask = Task { @MainActor in
+            for (index, character) in characters.enumerated() {
+                if Task.isCancelled { return }
+                input.append(character)
+                if index % 2 == 0 {
+                    try? await Task.sleep(nanoseconds: 12_000_000)
+                }
+            }
+        }
+    }
+
+    private struct AIWaveBars: View {
+        var body: some View {
+            TimelineView(.animation) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 2) {
+                    ForEach(0..<10, id: \.self) { index in
+                        let level = 4 + abs(sin(t * 6 + Double(index) * 0.7)) * 12
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.red.opacity(0.7))
+                            .frame(width: 2.5, height: level)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 尺寸手柄
+
+    private var widthHandle: some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.28))
+            .frame(width: 5, height: 44)
+            .padding(.trailing, 2)
+            .contentShape(Rectangle().size(width: 22, height: 60))
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if widthBase == nil { widthBase = panelWidth }
+                        panelWidth = min(max((widthBase ?? panelWidth) + value.translation.width, 380), 780)
+                    }
+                    .onEnded { _ in widthBase = nil }
+            )
+            .accessibilityLabel("拖动调整宽度")
+    }
+
+    private var heightHandle: some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.28))
+            .frame(width: 44, height: 5)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle().size(width: 60, height: 22))
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if heightBase == nil { heightBase = panelHeight }
+                        panelHeight = min(max((heightBase ?? panelHeight) + value.translation.height, 260), 680)
+                    }
+                    .onEnded { _ in heightBase = nil }
+            )
+            .accessibilityLabel("拖动调整高度")
+    }
+
+    // MARK: 发送 / 保存 / 清空
+
+    private func send() {
+        guard let project else { return }
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isSending else { return }
+        input = ""
+        isSending = true
+        Task {
+            do {
+                var current: AgentSession
+                if let existing = session {
+                    current = existing
+                } else {
+                    let route = try store.repository.createAgentSession(project: project, title: String(text.prefix(20)))
+                    current = try store.repository.loadAgentSession(route: route)
+                }
+                current.messages.append(AgentMessage(role: .user, content: text))
+                let request = AppSettings.agentRequest(state: current.state, message: text, approvals: nil)
+                let response = try await CoreService.chat(project: project, repository: store.repository, request: request)
+                current.state = response.state
+                current.pending = response.pending ?? []
+                if let answer = response.answer, !answer.isEmpty {
+                    current.messages.append(AgentMessage(role: .assistant, content: answer))
+                }
+                current.updatedAt = .now
+                try store.repository.saveAgentSession(current, project: project)
+                session = current
+                store.rebuildIndex(for: project)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isSending = false
+        }
+    }
+
+    private func saveChat() {
+        guard let project, let session, !session.messages.isEmpty else { return }
+        do {
+            let file = try store.repository.exportAgentSession(session, project: project)
+            store.rebuildIndex(for: project)
+            store.notice = "聊天已保存为 \(file.name)"
+            self.session = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func clearChat() {
+        session = nil
+        input = ""
+        typeTask?.cancel()
+    }
+}
