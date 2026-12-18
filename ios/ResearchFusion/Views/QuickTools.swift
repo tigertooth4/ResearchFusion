@@ -888,13 +888,32 @@ struct PadQuickNotePanel: View {
             Menu {
                 ForEach(store.sortedProjects) { item in
                     Button { project = item } label: {
-                        Label(item.name, systemImage: item.type.symbol)
+                        HStack(spacing: 8) {
+                            ProjectIconView(
+                                icon: item.icon,
+                                fallback: String(item.name.prefix(1)),
+                                size: 14,
+                                tint: .primary,
+                                fallbackSystemImage: item.type.symbol
+                            )
+                            Text(item.name)
+                        }
                     }
                 }
             } label: {
-                Label(project?.name ?? "选择项目", systemImage: "folder")
-                    .font(.system(size: 12))
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if let project {
+                        ProjectIconView(
+                            icon: project.icon,
+                            fallback: String(project.name.prefix(1)),
+                            size: 12,
+                            fallbackSystemImage: project.type.symbol
+                        )
+                    }
+                    Text(project?.name ?? "选择项目")
+                }
+                .font(.system(size: 12))
+                .lineLimit(1)
             }
             .menuOrder(.fixed)
             .accessibilityLabel("所属项目")
@@ -1303,13 +1322,32 @@ struct PadAskAIPanel: View {
             Menu {
                 ForEach(store.sortedProjects) { item in
                     Button { project = item } label: {
-                        Label(item.name, systemImage: item.type.symbol)
+                        HStack(spacing: 8) {
+                            ProjectIconView(
+                                icon: item.icon,
+                                fallback: String(item.name.prefix(1)),
+                                size: 14,
+                                tint: .primary,
+                                fallbackSystemImage: item.type.symbol
+                            )
+                            Text(item.name)
+                        }
                     }
                 }
             } label: {
-                Label(project?.name ?? "选择项目", systemImage: "folder")
-                    .font(.system(size: 12))
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if let project {
+                        ProjectIconView(
+                            icon: project.icon,
+                            fallback: String(project.name.prefix(1)),
+                            size: 12,
+                            fallbackSystemImage: project.type.symbol
+                        )
+                    }
+                    Text(project?.name ?? "选择项目")
+                }
+                .font(.system(size: 12))
+                .lineLimit(1)
             }
             .menuOrder(.fixed)
             .accessibilityLabel("所属项目")
