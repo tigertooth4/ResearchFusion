@@ -57,6 +57,24 @@ pub struct PdfInfo {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct RawBlock {
+    pub page: u32,
+    pub id: String,
+    /// heading | paragraph | list_item | display_formula | code | table | figure_caption | table_caption | fenced_block
+    pub kind: String,
+    pub text: String,
+    pub order: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockSummary {
+    pub total: u32,
+    pub by_kind: HashMap<String, u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct OcrHealth {
     pub version: u32,
     pub updated_at: String,
@@ -66,10 +84,14 @@ pub struct OcrHealth {
     pub markdown: String,
     pub coverage: CoverageInfo,
     pub structure: StructureInfo,
+    #[serde(default)]
+    pub blocks: BlockSummary,
+    pub raw_blocks_rel: Option<String>,
     pub warnings: Vec<OcrWarning>,
 }
 
 const HEALTH_FILE: &str = ".rfocr.json";
+const BLOCKS_FILE: &str = ".rfocr.blocks.jsonl";
 
 fn dir_of(root: &str, dir_rel: &str) -> Result<PathBuf, String> {
     crate::proj_abs(root, dir_rel)
@@ -275,6 +297,147 @@ fn analyze_structure(pages: &[(u32, String)]) -> StructureInfo {
     }
 }
 
+fn is_paragraph_break(trimmed: &str, fig_re: &Option<regex::Regex>, tbl_re: &Option<regex::Regex>) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    let starts_special = trimmed.starts_with('#')
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("$$")
+        || trimmed.starts_with(":::")
+        || trimmed.starts_with('|')
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && trimmed.contains(". ");
+    starts_special
+        || fig_re.as_ref().map(|r| r.is_match(trimmed)).unwrap_or(false)
+        || tbl_re.as_ref().map(|r| r.is_match(trimmed)).unwrap_or(false)
+}
+
+/// v0.12.9：把最终 Markdown 解析成结构化块 IR（阶段 2 第一切片：页/类型/顺序/文本；
+/// bbox 等 Provider 证据待接入引擎 JSON 后补全）。供后续图表配对、阅读序与融合定位使用。
+fn parse_blocks(pages: &[(u32, String)]) -> Vec<RawBlock> {
+    let fig_re = regex::Regex::new(r"(?i)^\s*(figure|fig\.?)\s*\d+").ok();
+    let tbl_re = regex::Regex::new(r"(?i)^\s*(table|tab\.?)\s*\d+").ok();
+    let mut out: Vec<RawBlock> = Vec::new();
+    for (page, text) in pages {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut order = 0u32;
+        let mut i = 0usize;
+        while i < lines.len() {
+            let trimmed = lines[i].trim();
+            if trimmed.is_empty() {
+                i += 1;
+                continue;
+            }
+            let (kind, body, next) = if trimmed.starts_with("```") {
+                let mut body = Vec::new();
+                let mut j = i + 1;
+                while j < lines.len() {
+                    if lines[j].trim().starts_with("```") {
+                        j += 1;
+                        break;
+                    }
+                    body.push(lines[j]);
+                    j += 1;
+                }
+                ("code", body.join("\n"), j)
+            } else if trimmed.starts_with("$$") {
+                let single = trimmed.len() > 4 && trimmed[2..].contains("$$");
+                if single {
+                    let inner = trimmed.trim_matches('$').trim().to_string();
+                    ("display_formula", inner, i + 1)
+                } else {
+                    let mut body = Vec::new();
+                    let first = trimmed.trim_start_matches('$').trim();
+                    if !first.is_empty() {
+                        body.push(first.to_string());
+                    }
+                    let mut j = i + 1;
+                    while j < lines.len() {
+                        let t = lines[j].trim();
+                        if t.contains("$$") {
+                            let before = t.split("$$").next().unwrap_or("").trim();
+                            if !before.is_empty() {
+                                body.push(before.to_string());
+                            }
+                            j += 1;
+                            break;
+                        }
+                        body.push(lines[j].to_string());
+                        j += 1;
+                    }
+                    ("display_formula", body.join("\n").trim().to_string(), j)
+                }
+            } else if trimmed.starts_with(":::") {
+                let mut body = vec![trimmed.to_string()];
+                let mut j = i + 1;
+                while j < lines.len() {
+                    body.push(lines[j].to_string());
+                    if lines[j].trim() == ":::" {
+                        j += 1;
+                        break;
+                    }
+                    j += 1;
+                }
+                ("fenced_block", body.join("\n").trim().to_string(), j)
+            } else if trimmed.starts_with('#') {
+                ("heading", trimmed.to_string(), i + 1)
+            } else if trimmed.starts_with('|') {
+                let mut body = Vec::new();
+                let mut j = i;
+                while j < lines.len() && lines[j].trim().starts_with('|') {
+                    body.push(lines[j].to_string());
+                    j += 1;
+                }
+                ("table", body.join("\n").trim().to_string(), j)
+            } else if fig_re.as_ref().map(|r| r.is_match(trimmed)).unwrap_or(false) {
+                ("figure_caption", trimmed.to_string(), i + 1)
+            } else if tbl_re.as_ref().map(|r| r.is_match(trimmed)).unwrap_or(false) {
+                ("table_caption", trimmed.to_string(), i + 1)
+            } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ")
+                || (trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && trimmed.contains(". "))
+            {
+                ("list_item", trimmed.to_string(), i + 1)
+            } else {
+                let mut body = Vec::new();
+                let mut j = i;
+                while j < lines.len() && !is_paragraph_break(lines[j].trim(), &fig_re, &tbl_re) {
+                    body.push(lines[j].trim().to_string());
+                    j += 1;
+                }
+                if body.is_empty() {
+                    body.push(trimmed.to_string());
+                    j = i + 1;
+                }
+                ("paragraph", body.join(" "), j)
+            };
+            order += 1;
+            out.push(RawBlock {
+                page: *page,
+                id: format!("p{}-b{}", page, order),
+                kind: kind.to_string(),
+                text: body,
+                order,
+            });
+            i = next.max(i + 1);
+        }
+    }
+    out
+}
+
+fn summarize_blocks(blocks: &[RawBlock]) -> BlockSummary {
+    let mut by_kind: HashMap<String, u32> = HashMap::new();
+    for block in blocks {
+        *by_kind.entry(block.kind.clone()).or_insert(0) += 1;
+    }
+    BlockSummary {
+        total: blocks.len() as u32,
+        by_kind,
+    }
+}
+
 /// 审计 literature/<slug>：写 `.rfocr.json` 并返回结果。
 pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     let dir = dir_of(root, dir_rel)?;
@@ -359,6 +522,28 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     }
 
     let structure = analyze_structure(&md_pages);
+    // v0.12.9 阶段 2 切片：结构化块 IR（页/类型/顺序/文本）写入 .rfocr.blocks.jsonl
+    let blocks = parse_blocks(&md_pages);
+    let block_summary = summarize_blocks(&blocks);
+    let raw_blocks_rel = if blocks.is_empty() {
+        None
+    } else {
+        let mut lines = String::new();
+        for block in &blocks {
+            if let Ok(line) = serde_json::to_string(block) {
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+        }
+        if let Err(e) = fs::write(dir.join(BLOCKS_FILE), lines) {
+            warnings.push(OcrWarning {
+                code: "blocks_write_failed".into(),
+                page: None,
+                detail: format!("写块 IR 失败：{e}"),
+            });
+        }
+        Some(BLOCKS_FILE.to_string())
+    };
     if !structure.repeated_lines.is_empty() {
         warnings.push(OcrWarning {
             code: "repeated_lines".into(),
@@ -399,6 +584,8 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
             pages: coverage_pages,
         },
         structure,
+        blocks: block_summary,
+        raw_blocks_rel,
         warnings,
     };
 
@@ -441,6 +628,21 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].0, 1);
         assert_eq!(pages[1].0, 2);
+    }
+
+    #[test]
+    fn parse_blocks_classifies_markdown() {
+        let body = "<!-- page 1 of 1 -->\n# Title\n\npara one\nline two\n\n$$\nx+y\n$$\n\nFigure 1 caption\n\n| a | b |\n| --- | --- |\n";
+        let pages = split_pages(body);
+        let blocks = parse_blocks(&pages);
+        let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
+        assert!(kinds.contains(&"heading"), "{kinds:?}");
+        assert!(kinds.contains(&"paragraph"), "{kinds:?}");
+        assert!(kinds.contains(&"display_formula"), "{kinds:?}");
+        assert!(kinds.contains(&"figure_caption"), "{kinds:?}");
+        assert!(kinds.contains(&"table"), "{kinds:?}");
+        let para = blocks.iter().find(|b| b.kind == "paragraph").unwrap();
+        assert!(para.text.contains("para one line two"), "{}", para.text);
     }
 
     /// 真实样本质检（手动运行）：
