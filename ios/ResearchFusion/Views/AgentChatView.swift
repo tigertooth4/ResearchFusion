@@ -91,6 +91,8 @@ struct AgentChatView: View {
                     Label("写操作：逐条审批", systemImage: "hand.raised.fill")
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
             }
         }

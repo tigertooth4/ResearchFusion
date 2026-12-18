@@ -251,6 +251,9 @@ struct PadSidebarToolbar: ViewModifier {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: control.action) {
                         Image(systemName: control.collapsed ? "sidebar.left" : "sidebar.right")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
                     }
                     .keyboardShortcut("\\", modifiers: [.command])
                     .accessibilityLabel(control.collapsed ? "展开侧栏" : "收起侧栏")

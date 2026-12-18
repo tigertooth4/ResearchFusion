@@ -824,6 +824,8 @@ struct PadQuickNotePanel: View {
     @StateObject private var recorder = VoiceRecorder()
     @State private var showScanner = false
     @FocusState private var inputFocused: Bool
+    /// v0.8.2：语音起始时间——过短（误触/未长按）直接丢弃，不落盘。
+    @State private var voiceStartedAt: Date?
     @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
 
     init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
@@ -927,9 +929,16 @@ struct PadQuickNotePanel: View {
             .frame(minHeight: 40)
             .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 70, pressing: { pressing in
-                if pressing { startVoice() } else { finishVoice() }
-            }, perform: {})
+            // v0.8.2：长按达到阈值才【开始】录音；抬手（任意手势结束）才结束录音。
+            // 旧实现用 pressing 状态，短按也会“开始→结束”从而多存一条语音记录。
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35, maximumDistance: 60)
+                    .onEnded { _ in startVoice() }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { _ in finishVoice() }
+            )
             .disabled(project == nil || isSaving)
 
             Button { saveTextNote() } label: {
@@ -992,14 +1001,16 @@ struct PadQuickNotePanel: View {
         guard project != nil, !recorder.isRecording else { return }
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
-            if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+            if recorder.start() { voiceStartedAt = .now }
+            else { errorMessage = "无法启动录音，请检查麦克风权限。" }
         case .denied:
             errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
         case .undetermined:
             AVAudioApplication.requestRecordPermission { granted in
                 DispatchQueue.main.async {
                     if granted {
-                        if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+                        if recorder.start() { voiceStartedAt = .now }
+                        else { errorMessage = "无法启动录音，请检查麦克风权限。" }
                     } else {
                         errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
                     }
@@ -1011,7 +1022,12 @@ struct PadQuickNotePanel: View {
     }
 
     private func finishVoice() {
-        guard recorder.isRecording, let project, let data = recorder.stop() else { return }
+        guard recorder.isRecording else { return }
+        let elapsed = Date().timeIntervalSince(voiceStartedAt ?? Date())
+        guard let project, let data = recorder.stop() else { voiceStartedAt = nil; return }
+        voiceStartedAt = nil
+        // 短于 0.8s 视为误触（短按/滑动取消），直接丢弃，不创建语音记录
+        guard elapsed >= 0.8, !data.isEmpty else { return }
         isSaving = true
         do {
             let audioName = "语音速记 \(stamp).m4a"

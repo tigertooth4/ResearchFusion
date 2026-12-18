@@ -107,6 +107,8 @@ struct ProjectDetailView: View {
                     }
                 } label: {
                     Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(viewMode == .list ? "切换为卡片显示" : "切换为列表显示")
             }
@@ -140,6 +142,8 @@ struct ProjectDetailView: View {
                     Button("删除项目", role: .destructive) { showDelete = true }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多项目操作")
             }
@@ -1776,6 +1780,8 @@ struct SubdirGalleryView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("排序")
             }
@@ -1788,6 +1794,8 @@ struct SubdirGalleryView: View {
                     if let project { persistActiveView(project: project) }
                 } label: {
                     Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
             }
         }
