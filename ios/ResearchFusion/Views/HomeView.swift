@@ -643,10 +643,7 @@ struct HomeView: View {
                 }
                 .menuOrder(.fixed)
                 .accessibilityLabel("ResearchFusion 菜单")
-                Text("ResearchFusion")
-                    .font(.system(size: 20, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                // v0.8.2：侧栏只保留圆形品牌图标（去掉右侧文字，用户定案）。
                 Spacer(minLength: 0)
                 Menu {
                     Button { runLibrarySync(.merge) } label: {
@@ -859,7 +856,7 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 14) {
-                    BrandMark()
+                    // v0.8.2：详情列欢迎区去掉圆形图标，只保留文字（用户定案）。
                     VStack(alignment: .leading, spacing: 3) {
                         Text("ResearchFusion")
                             .font(.system(size: 26, weight: .bold))
