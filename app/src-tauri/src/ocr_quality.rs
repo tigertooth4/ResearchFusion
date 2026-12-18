@@ -463,11 +463,14 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     let mut overall_ratio = 1.0f64;
 
     if has_text_layer {
-        if pdf_total > 0 && !md_pages.is_empty() && pdf_total != md_pages.len() as u32 {
+        // v0.12.9：合并页只省略边界、不重编号——页数一致性用「Markdown 最大页号」判断，
+        // 而不是锚点个数（否则合法的合并页会被误报为丢页）。
+        let md_max_page = md_pages.iter().map(|(n, _)| *n).max().unwrap_or(0);
+        if pdf_total > 0 && md_max_page > 0 && pdf_total != md_max_page {
             warnings.push(OcrWarning {
                 code: "page_count_mismatch".into(),
                 page: None,
-                detail: format!("PDF {} 页，Markdown 分页 {} 页", pdf_total, md_pages.len()),
+                detail: format!("PDF {} 页，Markdown 最大页号 {}", pdf_total, md_max_page),
             });
         }
         let mut all_pdf: HashSet<String> = HashSet::new();
@@ -660,9 +663,19 @@ mod tests {
                 if let Ok((_, texts)) = extract_pdf_text(&pdf) {
                     let sample: String = texts.first().map(|t| t.chars().take(400).collect()).unwrap_or_default();
                     println!("--- PDF page1 sample ---\n{sample}");
+                    println!("--- PDF page starts ---");
+                    for (i, t) in texts.iter().enumerate() {
+                        let first: String = t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(70).collect();
+                        println!("p{:02}: {}", i + 1, first);
+                    }
                     if let Ok(md) = fs::read_to_string(dir_path.join(format!("{slug}.md"))) {
                         let pages = split_pages(strip_frontmatter(&md));
                         println!("--- MD pages: {} ---", pages.len());
+                        println!("--- MD page starts ---");
+                        for (no, body) in &pages {
+                            let first: String = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(70).collect();
+                            println!("m{:02}: {}", no, first);
+                        }
                         if let Some((_, body)) = pages.first() {
                             println!("--- MD page1 sample ---\n{}", body.chars().take(400).collect::<String>());
                             let pt = tokens(&texts[0]);

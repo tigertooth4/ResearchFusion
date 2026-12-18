@@ -66,7 +66,9 @@ function fillFullText(bodyLines: string[], slugBody: string | null): string[] {
     content === "" ||
     content.includes("PDF → Markdown 转换后填入") ||
     content.startsWith("<!-- 原 PDF 未取到") ||
-    content.startsWith("<!-- 原 PDF 未找到");
+    content.startsWith("<!-- 原 PDF 未找到") ||
+    // v0.12.9：带页锚的全文视为机器生成——转换稿重排分页后同步刷新融合稿全文
+    content.includes("<!-- page ");
   if (!placeholder) return lines;
   lines.splice(start + 1, end - start - 1, "", slugBody.trim(), "");
   return lines;

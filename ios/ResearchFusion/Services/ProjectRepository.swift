@@ -536,6 +536,8 @@ private static func fillFullText(body: [String], slugBody: String?) -> [String] 
         || content.contains("PDF → Markdown 转换后填入")
         || content.hasPrefix("<!-- 原 PDF 未取到")
         || content.hasPrefix("<!-- 原 PDF 未找到")
+        // v0.8.2：带页锚的全文视为机器生成——转换稿重排分页后同步刷新融合稿全文
+        || content.contains("<!-- page ")
     guard placeholder else { return body }
     var lines = body
     lines.replaceSubrange((start + 1)..<end, with: ["", slugBody.trimmingCharacters(in: .whitespacesAndNewlines), ""])

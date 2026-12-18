@@ -1853,12 +1853,12 @@ fn insert_page_anchors(md: &str, pages: &[Vec<String>]) -> Result<(String, usize
     // 每页起始偏移（严格递增；定位失败的页并入上页，不产生新边界）。
     // 第 1 页强制从文档开头开始：md[0..首个边界] 的内容不属于任何页块会被丢掉
     //（实测：第 1 个候选定位到作者行时，标题被整行丢弃），页标只决定后续页边界。
-    let mut bounds: Vec<usize> = Vec::new();
+    let mut bounds: Vec<(usize, usize)> = Vec::new(); // (offset, PDF 页码)
     let mut merged: Option<usize> = None;
     let mut last = 0usize;
     for (k, cands) in pages.iter().enumerate() {
-        let pos = if k == 0 {
-            0
+        let (pos, located): (usize, bool) = if k == 0 {
+            (0, true)
         } else {
             // v0.10.17：候选可能命中行中间（实测候选 "2. Main result" 命中
             // "## 2. MAIN RESULT" 的 "## " 之后，页标把标题行切成 "##" 与
@@ -1876,18 +1876,19 @@ fn insert_page_anchors(md: &str, pages: &[Vec<String>]) -> Result<(String, usize
                 snap_out_of_display_math(&md, snapped).filter(|p| *p > last)
             });
             match found {
-                Some(p) => p,
+                Some(p) => (p, true),
                 None => {
                     // 定位不到或与上页重叠：并入上页
                     if merged.is_none() {
                         merged = Some(k + 1);
                     }
-                    last
+                    (last, false)
                 }
             }
         };
-        if bounds.last() != Some(&pos) {
-            bounds.push(pos);
+        // v0.12.9：边界携带 PDF 原始页号——合并页不再重编号，后续页码不会整体前移
+        if located && bounds.last().map(|b| pos > b.0).unwrap_or(true) {
+            bounds.push((pos, k + 1));
         }
         last = pos;
     }
@@ -1898,31 +1899,32 @@ fn insert_page_anchors(md: &str, pages: &[Vec<String>]) -> Result<(String, usize
     // （引擎曾把 AMS 脚注一行切成 "47A2" / "5, 47A12, 15A" / "60." 三个碎片"页"）。
     // 末页例外：文献末尾 genuinely 可能很短（半页参考文献），不算碎片。
     let non_ws = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
-    let mut kept: Vec<usize> = Vec::with_capacity(bounds.len());
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(bounds.len());
     let last_i = bounds.len() - 1;
-    for (i, &b) in bounds.iter().enumerate() {
-        let end = bounds.get(i + 1).copied().unwrap_or(md.len());
+    for (i, &(b, page_no)) in bounds.iter().enumerate() {
+        let end = bounds.get(i + 1).map(|x| x.0).unwrap_or(md.len());
         if i > 0 && i < last_i && non_ws(&md[b..end]) < 25 {
             if merged.is_none() {
-                merged = Some(i + 1);
+                merged = Some(page_no);
             }
             continue;
         }
-        kept.push(b);
+        kept.push((b, page_no));
     }
     let bounds = kept;
     if bounds.len() < 2 {
         return Err((merged.unwrap_or(0), String::new()));
     }
-    let total = bounds.len();
+    // 总页数 = PDF 物理页数；合并页只省略边界，不再压缩后续页码
+    let total = pages.len();
     let mut out = String::new();
-    for (i, &start) in bounds.iter().enumerate() {
-        let end = bounds.get(i + 1).copied().unwrap_or(md.len());
+    for (i, &(start, page_no)) in bounds.iter().enumerate() {
+        let end = bounds.get(i + 1).map(|x| x.0).unwrap_or(md.len());
         let chunk = md[start..end].trim();
         if chunk.is_empty() {
             continue;
         }
-        out.push_str(&format!("<!-- page {} of {total} -->\n\n{chunk}\n\n", i + 1));
+        out.push_str(&format!("<!-- page {} of {total} -->\n\n{chunk}\n\n", page_no));
     }
     if out.matches("<!-- page ").count() < 2 {
         return Err((merged.unwrap_or(0), String::new()));
@@ -10155,18 +10157,19 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
             vec![vec!["Intro start".into(), "Intro end".into()], vec![], vec!["Third page starts here".into()]];
         let md = "Intro start\n\nIntro end\n\n$$\nE=mc^2\n$$\n\nThird page starts here\n\nfoo";
         let (out, n, merged) = insert_page_anchors(md, &pages).unwrap();
-        assert_eq!(n, 2, "empty page merges into previous");
+        assert_eq!(n, 3, "empty page merges into previous; total stays PDF page count");
         assert_eq!(merged, Some(2));
-        assert!(out.contains("<!-- page 1 of 2 -->"));
-        assert!(out.contains("<!-- page 2 of 2 -->"));
-        assert!(!out.contains("page 3 of"), "no fragment third page");
+        assert!(out.contains("<!-- page 1 of 3 -->"));
+        assert!(out.contains("<!-- page 3 of 3 -->"), "合并页不重编号，后续页保持 PDF 页号");
+        assert!(!out.contains("page 2 of"), "merged page has no boundary");
         // 连续两个空页也不产生碎片
         let pages2: Vec<Vec<String>> =
             vec![vec!["Only text".into()], vec![], vec![], vec!["Last page text".into()]];
         let md2 = "Only text\n\nmore\n\nLast page text\n\ntail";
         let (out2, n2, m2) = insert_page_anchors(md2, &pages2).unwrap();
-        assert_eq!(n2, 2);
+        assert_eq!(n2, 4);
         assert_eq!(m2, Some(2));
+        assert!(out2.contains("<!-- page 4 of 4 -->"));
         assert!(!out2.contains("page 3 of"));
     }
 
@@ -10186,7 +10189,27 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
         assert!(p2 <= body && body - p2 < 30);
     }
 
-    #[test]
+    /// 真实样本文档：按 PDF 物理页重建分页锚点（会改写 env 指定的 md）。
+/// RF_REBUILD_ROOT=<项目根> RF_REBUILD_REL=literature/<slug>/<slug>.md \
+///   cargo test rebuild_real_sample_marks -- --ignored --nocapture
+#[test]
+#[ignore]
+fn rebuild_real_sample_marks() {
+    let Ok(root) = std::env::var("RF_REBUILD_ROOT") else { return };
+    let Ok(rel) = std::env::var("RF_REBUILD_REL") else { return };
+    let md_path = crate::proj_abs(&root, &rel).expect("md path");
+    let pdf_path = md_path.with_extension("pdf");
+    let md = fs::read_to_string(&md_path).expect("read md");
+    let (out, n, merged) = rebuild_page_marks_from_pdf(&md, &pdf_path).expect("rebuild");
+    fs::write(&md_path, &out).expect("write md");
+    println!("pages={n} merged={merged:?} anchors={}", out.matches("<!-- page ").count());
+    for line in out.lines().filter(|l| l.starts_with("<!-- page ")) {
+        print!("{line} ");
+    }
+    println!();
+}
+
+#[test]
     fn scan_ref_keys_parses_labels_and_usages() {
         let md = "见 @eq:auto-2 与 @thm:theorem-3，已有 {#eq:auto-1} {#lem:lemma-2}，\
                   非标签 @ref-12 与 {##anchor} 与 @eq:auto-x 不入列。";
@@ -10787,10 +10810,11 @@ Email address: f.l.schwenninger@utwente.nl"####;
             vec!["Real next page body starts".into()],
         ];
         let (out, n, merged) = insert_page_anchors(md, &pages).unwrap();
-        assert_eq!(n, 2, "three tiny fragments merge into previous page");
+        assert_eq!(n, 5, "three tiny fragments merge into previous page; total stays PDF page count");
         assert!(merged.is_some());
-        assert!(out.contains("<!-- page 2 of 2 -->"));
-        assert!(!out.contains("page 3 of"));
+        assert!(out.contains("<!-- page 1 of 5 -->"));
+        assert!(out.contains("<!-- page 5 of 5 -->"), "后续页保持 PDF 页号");
+        assert!(!out.contains("page 2 of"));
         assert!(out.contains("Real next page body starts"));
     }
 
