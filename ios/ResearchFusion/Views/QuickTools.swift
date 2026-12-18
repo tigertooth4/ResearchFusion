@@ -806,3 +806,283 @@ struct DocumentScannerRepresentable: UIViewControllerRepresentable {
         }
     }
 }
+
+// MARK: - v0.8.2 iPad 速记原位面板
+
+/// iPad 专用速记面板（popover，从停靠坞「速记」按钮处按工具坞方向弹出）：
+/// 顶部左侧关闭、中间标题、右侧项目选择（默认当前主视图项目）；
+/// 底部从左到右：扫描 / 长条输入（短按文字、长按语音、右端轻点唤出键盘、右端长按显示麦克风与波形）/ 发送。
+struct PadQuickNotePanel: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let onOpen: (DocumentRoute) -> Void
+
+    @State private var project: ResearchProject?
+    @State private var text = ""
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @StateObject private var recorder = VoiceRecorder()
+    @State private var showScanner = false
+    @FocusState private var inputFocused: Bool
+    @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
+
+    init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
+        self.onOpen = onOpen
+        _project = State(initialValue: initialProject)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            inputRow
+        }
+        .padding(14)
+        .frame(width: 470)
+        .disabled(isSaving)
+        .overlay {
+            if isSaving { ProgressView("保存中…") }
+        }
+        .onAppear {
+            if project == nil { project = store.sortedProjects.first }
+        }
+        .fullScreenCover(isPresented: $showScanner) {
+            DocumentScannerRepresentable { images in saveScannedImages(images) }
+                .ignoresSafeArea()
+        }
+        .alert("速记失败", isPresented: .constant(errorMessage != nil)) {
+            Button("知道了", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭速记")
+            Spacer(minLength: 0)
+            Text("速记").font(.headline)
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(store.sortedProjects) { item in
+                    Button { project = item } label: {
+                        Label(item.name, systemImage: item.type.symbol)
+                    }
+                }
+            } label: {
+                Label(project?.name ?? "选择项目", systemImage: "folder")
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("所属项目")
+        }
+    }
+
+    private var inputRow: some View {
+        HStack(spacing: 8) {
+            Button { showScanner = true } label: {
+                Image(systemName: "doc.viewfinder")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(project == nil || isSaving)
+            .accessibilityLabel("扫描")
+
+            ZStack(alignment: .trailing) {
+                if recorder.isRecording {
+                    HStack(spacing: 8) {
+                        Image(systemName: "mic.fill").foregroundStyle(.red)
+                        WaveformBars()
+                        Text(recorder.elapsedString)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 38)
+                    }
+                    .padding(.horizontal, 12)
+                } else {
+                    TextField("短按文字，长按语音", text: $text, axis: .vertical)
+                        .lineLimit(1...3)
+                        .focused($inputFocused)
+                        .padding(.horizontal, 12)
+                        .padding(.trailing, 40)
+                }
+                // 右端：轻点 → 唤出键盘（系统“地球”切换中英文）；长按 → 语音（波形随录音显示）
+                Button { inputFocused = true } label: {
+                    Image(systemName: recorder.isRecording ? "mic.fill" : "keyboard")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(recorder.isRecording ? .red : .secondary)
+                        .frame(width: 38, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(recorder.isRecording ? "正在录音" : "显示键盘")
+            }
+            .frame(minHeight: 40)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 70, pressing: { pressing in
+                if pressing { startVoice() } else { finishVoice() }
+            }, perform: {})
+            .disabled(project == nil || isSaving)
+
+            Button { saveTextNote() } label: {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Color.accentColor, in: Circle())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(project == nil || isSaving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("发送")
+        }
+    }
+
+    private struct WaveformBars: View {
+        var body: some View {
+            TimelineView(.animation) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 2) {
+                    ForEach(0..<12, id: \.self) { index in
+                        let level = 4 + abs(sin(t * 6 + Double(index) * 0.7)) * 14
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.red.opacity(0.7))
+                            .frame(width: 2.5, height: level)
+                    }
+                }
+            }
+        }
+    }
+
+    private var stamp: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH-mm-ss"
+        return formatter.string(from: .now)
+    }
+
+    private func saveTextNote() {
+        guard let project else { return }
+        isSaving = true
+        do {
+            let node = try store.repository.createNote(
+                project: project,
+                name: "速记 \(stamp)",
+                directory: "ideas",
+                content: text.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            onOpen(DocumentRoute(project: project, file: node))
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func startVoice() {
+        guard project != nil, !recorder.isRecording else { return }
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+        case .denied:
+            errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
+        case .undetermined:
+            AVAudioApplication.requestRecordPermission { granted in
+                DispatchQueue.main.async {
+                    if granted {
+                        if !recorder.start() { errorMessage = "无法启动录音，请检查麦克风权限。" }
+                    } else {
+                        errorMessage = "请在系统设置中允许 ResearchFusion 使用麦克风。"
+                    }
+                }
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func finishVoice() {
+        guard recorder.isRecording, let project, let data = recorder.stop() else { return }
+        isSaving = true
+        do {
+            let audioName = "语音速记 \(stamp).m4a"
+            let audio = try store.repository.importData(project: project, data: data, filename: audioName, directory: "ideas")
+            let note = try store.repository.createNote(
+                project: project,
+                name: "语音速记 \(stamp)",
+                directory: "ideas",
+                content: "\n\n录制于 \(DateFormatter.localizedString(from: .now, dateStyle: .medium, timeStyle: .short))。\n\n[播放录音](\(audio.name))\n"
+            )
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            onOpen(DocumentRoute(project: project, file: note))
+            dismiss()
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveScannedImages(_ images: [UIImage]) {
+        guard let project, !images.isEmpty else { return }
+        if backupScanToPhotos {
+            backupScannedImagesToPhotos(images)
+        }
+        isSaving = true
+        do {
+            let result = try store.repository.createScannedNote(project: project, stamp: stamp, images: images)
+            store.recordOpen(project)
+            store.rebuildIndex(for: project)
+            isSaving = false
+            dismiss()
+            store.processScannedNote(project: project, noteRel: result.note.relativePath, pdfRel: result.pdf.relativePath)
+            store.notice = "手写速记已保存到 notes，后台 OCR 与 AI 校对已开始…"
+        } catch {
+            isSaving = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func backupScannedImagesToPhotos(_ images: [UIImage]) {
+        let run: @Sendable () -> Void = {
+            PHPhotoLibrary.shared().performChanges {
+                for image in images {
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }
+            } completionHandler: { success, error in
+                if !success {
+                    let message = error?.localizedDescription ?? "未知错误"
+                    Task { @MainActor in
+                        self.store.notice = "照片未能备份到系统相册：\(message)"
+                    }
+                }
+            }
+        }
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited:
+            run()
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                if status == .authorized || status == .limited {
+                    run()
+                } else {
+                    Task { @MainActor in
+                        self.store.notice = "未获得相册写入权限，本次未留备份（可在系统设置中开启）。"
+                    }
+                }
+            }
+        default:
+            store.notice = "未获得相册写入权限，本次未留备份（可在系统设置中开启）。"
+        }
+    }
+}

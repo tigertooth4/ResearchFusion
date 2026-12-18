@@ -17,8 +17,12 @@ struct FavoriteGalleryRoute: Hashable {
 /// 环境/叠加层，且推入页不会随父状态重渲染；因此这里只下发两种朝向的按钮与停靠回写，
 /// 拖动位移、实时朝向、吸附全部由每页的 PadBarHost 用本地状态处理（不会冻结）。
 struct PadBarChrome {
-    let horizontalButtons: AnyView
-    let verticalButtons: AnyView
+    let leadingHorizontal: AnyView
+    let leadingVertical: AnyView
+    let trailingHorizontal: AnyView
+    let trailingVertical: AnyView
+    /// v0.8.2：iPad 速记原位面板（popover 内容，朝向由停靠边决定）。
+    let quickNote: AnyView
     let edge: PadBarEdge
     /// 松手吸附后回写全局停靠边（AppStorage）。
     let onCommitEdge: (PadBarEdge) -> Void
@@ -49,7 +53,10 @@ struct PadBarHost: View {
         GeometryReader { geo in
             PadDockBar(
                 axis: vertical ? .vertical : .horizontal,
-                buttons: vertical ? chrome.verticalButtons : chrome.horizontalButtons,
+                leading: vertical ? chrome.leadingVertical : chrome.leadingHorizontal,
+                trailing: vertical ? chrome.trailingVertical : chrome.trailingHorizontal,
+                quickNote: chrome.quickNote,
+                arrowEdge: edge.popoverArrow,
                 onDock: { target in dock(to: target) }
             )
             .background(
@@ -138,10 +145,15 @@ struct PadBarHost: View {
 }
 
 /// v0.8.2：停靠坞本体（手柄 + 按钮 + 停靠菜单）。菜单只挂按钮区，手柄仅用于拖动。
+/// 「速记」按钮由宿主本层拥有 popover——面板从按钮处弹出，方向随停靠边。
 struct PadDockBar: View {
     let axis: Axis
-    let buttons: AnyView
+    let leading: AnyView
+    let trailing: AnyView
+    let quickNote: AnyView
+    let arrowEdge: Edge
     let onDock: (PadBarEdge) -> Void
+    @State private var showQuickNote = false
 
     var body: some View {
         let layout: AnyLayout = axis == .horizontal
@@ -149,16 +161,33 @@ struct PadDockBar: View {
             : AnyLayout(VStackLayout(spacing: 2))
         layout {
             PadDragHandle(axis: axis)
-            buttons
-                .contextMenu {
-                    ForEach(PadBarEdge.allCases, id: \.self) { target in
-                        Button {
-                            onDock(target)
-                        } label: {
-                            Label("停靠到\(target.title)", systemImage: target.symbol)
-                        }
+            let inner: AnyLayout = axis == .horizontal
+                ? AnyLayout(HStackLayout(spacing: 2))
+                : AnyLayout(VStackLayout(spacing: 2))
+            inner {
+                leading
+                Button {
+                    showQuickNote = true
+                } label: {
+                    toolLabel(symbol: "bolt.fill", title: "速记")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("速记")
+                .popover(isPresented: $showQuickNote, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
+                    quickNote
+                        .presentationCompactAdaptation(.popover)
+                }
+                trailing
+            }
+            .contextMenu {
+                ForEach(PadBarEdge.allCases, id: \.self) { target in
+                    Button {
+                        onDock(target)
+                    } label: {
+                        Label("停靠到\(target.title)", systemImage: target.symbol)
                     }
                 }
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -168,6 +197,27 @@ struct PadDockBar: View {
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RF_DEBUG_QUICKNOTE"] == "1" {
+                showQuickNote = true
+            }
+            #endif
+        }
+    }
+
+    private func toolLabel(symbol: String, title: String, active: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(active ? Color.accentColor : Color.primary)
+        .frame(width: 58, height: 50)
+        .background(active ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
     }
 }
 
@@ -263,6 +313,16 @@ enum PadBarEdge: String, CaseIterable {
     }
 
     var isVertical: Bool { self == .left || self == .right }
+
+    /// 速记 popover 的箭头方向：左停靠向右弹、右停靠向左弹、上停靠向下弹、下停靠向上弹。
+    var popoverArrow: Edge {
+        switch self {
+        case .left: return .leading
+        case .right: return .trailing
+        case .top: return .top
+        case .bottom: return .bottom
+        }
+    }
 }
 
 struct HomeView: View {
@@ -493,6 +553,10 @@ struct HomeView: View {
             // 本地 UI 验证用：SIMCTL_CHILD_RF_DEBUG_GALLERY=literature
             // SIMCTL_CHILD_RF_DEBUG_PROJECT="Nonlocal Hamiltonian" 启动后直达子目录画廊；
             // 只给 RF_DEBUG_PROJECT 则直达项目页。
+            if let raw = ProcessInfo.processInfo.environment["RF_DEBUG_EDGE"],
+               let edge = PadBarEdge(rawValue: raw) {
+                padBarEdge = edge
+            }
             if let wanted = ProcessInfo.processInfo.environment["RF_DEBUG_PROJECT"] {
                 let dir = ProcessInfo.processInfo.environment["RF_DEBUG_GALLERY"] ?? ""
                 if let project = store.projects.first(where: { $0.name == wanted }) {
@@ -607,11 +671,27 @@ struct HomeView: View {
 
     private var padBarChrome: PadBarChrome {
         PadBarChrome(
-            horizontalButtons: AnyView(quickToolButtons(axis: .horizontal)),
-            verticalButtons: AnyView(quickToolButtons(axis: .vertical)),
+            leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal)),
+            leadingVertical: AnyView(quickToolLeading(axis: .vertical)),
+            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
+            trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
+            quickNote: AnyView(
+                PadQuickNotePanel(initialProject: padContextProject) { route in
+                    activeDocument = route
+                }
+            ),
             edge: padBarEdge,
             onCommitEdge: { padBarEdge = $0 }
         )
+    }
+
+    /// 速记默认项目 = 当前主视图对应项目（项目/页面/收藏目录上下文）。
+    private var padContextProject: ResearchProject? {
+        switch padSelection ?? .home {
+        case .project(let id): return store.project(id: id)
+        case .page(let id, _), .gallery(let id, _): return store.project(id: id)
+        case .home: return nil
+        }
     }
 
     /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，库级操作
@@ -1228,6 +1308,18 @@ struct HomeView: View {
             ? AnyLayout(HStackLayout(spacing: 2))
             : AnyLayout(VStackLayout(spacing: 2))
         layout {
+            quickToolLeading(axis: axis)
+            quickNoteToolButton
+            quickToolTrailing(axis: axis)
+        }
+    }
+
+    @ViewBuilder
+    private func quickToolLeading(axis: Axis) -> some View {
+        let layout: AnyLayout = axis == .horizontal
+            ? AnyLayout(HStackLayout(spacing: 2))
+            : AnyLayout(VStackLayout(spacing: 2))
+        layout {
             // v0.8.1：项目上下文（项目页 / 子目录 / 文档）常驻「新建笔记」，
             // 与桌面工具坞一致；首页（无项目上下文）不显示。
             if padActiveProject != nil {
@@ -1256,15 +1348,27 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(aiAssistantActive ? "关闭 AI 助理" : "问 AI")
-            Button {
-                pendingDocument = nil
-                pendingChat = nil
-                quickTool = .quickNote
-            } label: {
-                quickToolLabel(symbol: QuickTool.quickNote.symbol, title: QuickTool.quickNote.title)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(QuickTool.quickNote.title)
+        }
+    }
+
+    private var quickNoteToolButton: some View {
+        Button {
+            pendingDocument = nil
+            pendingChat = nil
+            quickTool = .quickNote
+        } label: {
+            quickToolLabel(symbol: QuickTool.quickNote.symbol, title: QuickTool.quickNote.title)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(QuickTool.quickNote.title)
+    }
+
+    @ViewBuilder
+    private func quickToolTrailing(axis: Axis) -> some View {
+        let layout: AnyLayout = axis == .horizontal
+            ? AnyLayout(HStackLayout(spacing: 2))
+            : AnyLayout(VStackLayout(spacing: 2))
+        layout {
             // v0.6.10：倒数第二「同步」——可选三种同步方向（与右上角菜单同一条链路）；
             // 双向合并立即执行，两种镜像模式仍先弹确认对话框
             Menu {
