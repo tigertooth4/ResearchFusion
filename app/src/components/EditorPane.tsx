@@ -13,7 +13,7 @@ import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyHighlights, loadHighlights } from "../lib/fusion";
 import { autoEquationRefs, extractReferences } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel } from "../lib/citeKey";
@@ -914,6 +914,34 @@ export function isPaperRel(rel: string): boolean {
 
 export function isReadOnlyRel(rel: string): boolean {
   return rel.startsWith("literature/") && rel.endsWith(".md");
+}
+
+/** v0.12.10：文献条目目录（literature/<slug>），非文献返回 null。 */
+function literatureDirOf(rel: string): string | null {
+  const m = /^literature\/([^/]+)\//.exec(rel);
+  return m ? `literature/${m[1]}` : null;
+}
+
+const OCR_STATUS_LABEL: Record<OcrHealthLite["status"], string> = {
+  ok: "正常",
+  warn: "注意",
+  fail: "失败",
+  degraded: "降级",
+};
+
+function ocrStatusColor(status: OcrHealthLite["status"] | null): string {
+  switch (status) {
+    case "ok":
+      return "#34d399";
+    case "warn":
+      return "#d97706";
+    case "fail":
+      return "#dc2626";
+    case "degraded":
+      return "#94a3b8";
+    default:
+      return "var(--ink-tertiary)";
+  }
 }
 
 /** 图像标签页（png/jpg/jpeg，含 .clean.png 增强产物） */
@@ -2068,6 +2096,10 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const [notionOn, setNotionOn] = useState(true);
   const [notionMd, setNotionMd] = useState("");
   const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
+  // v0.12.10：文献稿 OCR 质检状态（只读 sidecar `.rfocr.json`）+ 详情面板
+  const [ocrState, setOcrState] = useState<OcrHealthLite | null>(null);
+  const [ocrPanel, setOcrPanel] = useState<{ x: number; y: number } | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
   const [readMd, setReadMd] = useState("");
   const [compareOn, setCompareOn] = useState(false);
   const compareOnRef = useRef(false);
@@ -3136,6 +3168,47 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     return () => window.removeEventListener("pointerdown", close);
   }, [pageMenu]);
 
+  // v0.12.10：文献稿 OCR 质检（读取 `.rfocr.json`，不存在时显示「未质检」）
+  const ocrDir = isTauri ? literatureDirOf(active) : null;
+  useEffect(() => {
+    if (!ocrDir) {
+      setOcrState(null);
+      return;
+    }
+    let dead = false;
+    ocrHealth(project.root, ocrDir)
+      .then((h) => {
+        if (!dead) setOcrState(h);
+      })
+      .catch(() => {
+        if (!dead) setOcrState(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [ocrDir, project.root]);
+
+  useEffect(() => {
+    if (!ocrPanel) return;
+    const close = () => setOcrPanel(null);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [ocrPanel]);
+
+  const runOcrAudit = useCallback(async () => {
+    if (!ocrDir || ocrBusy) return;
+    setOcrBusy(true);
+    try {
+      const h = await ocrAudit(project.root, ocrDir);
+      setOcrState(h);
+      onInfo?.("OCR 质检已更新");
+    } catch (error) {
+      onError(`质检失败：${String(error)}`);
+    } finally {
+      setOcrBusy(false);
+    }
+  }, [ocrDir, ocrBusy, project.root, onInfo, onError]);
+
   // v0.10.57：Typora 原版 Markdown 样式复刻——按 (主题, 配色) 把作用域 CSS 注入 <style>。
   // 有效配色（无效 id 回退默认）决定 data-ethp，注入文本与属性选择器一一对应。
   const eth = getEditorTheme(editorTheme);
@@ -3326,6 +3399,25 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
               setPageMenu({ x: rect.right - 216, y: rect.bottom + 4 });
             }}
           >⋯</button>
+          {isTauri && ocrDir && !isMediaTab && (
+            <button
+              type="button"
+              className="notion-context-switch flex items-center gap-1.5"
+              aria-label="OCR 质检"
+              title={ocrState ? `OCR 质检：${OCR_STATUS_LABEL[ocrState.status]}（点击查看）` : "OCR 质检：尚无报告（点击查看）"}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setOcrPanel({ x: rect.right - 300, y: rect.bottom + 4 });
+              }}
+            >
+              <span
+                className="inline-block h-1.5 w-1.5 rounded-full"
+                style={{ background: ocrStatusColor(ocrState?.status ?? null) }}
+                aria-hidden
+              />
+              OCR
+            </button>
+          )}
         </div>
         {outlineOpen && !isMediaTab && (
           <div className="notion-menu notion-outline-menu">
@@ -3667,6 +3759,87 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
       </div>
 
+      {ocrPanel && createPortal(
+        <div
+          className="notion-menu fixed z-[75] w-[300px] py-1"
+          style={{ left: Math.max(8, Math.min(ocrPanel.x, window.innerWidth - 308)), top: ocrPanel.y }}
+          role="dialog"
+          aria-label="OCR 质检"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <p className="notion-menu-label flex items-center justify-between">
+            <span>OCR 质检</span>
+            <span className="flex items-center gap-1.5" style={{ color: ocrStatusColor(ocrState?.status ?? null) }}>
+              <span
+                className="inline-block h-1.5 w-1.5 rounded-full"
+                style={{ background: ocrStatusColor(ocrState?.status ?? null) }}
+                aria-hidden
+              />
+              {ocrState ? OCR_STATUS_LABEL[ocrState.status] : "未质检"}
+            </span>
+          </p>
+          {ocrState ? (
+            <div className="px-3 pb-1 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+              {ocrState.pdf && (
+                <p className="flex justify-between gap-3 py-0.5">
+                  <span>PDF</span>
+                  <span>
+                    {ocrState.pdf.pages} 页 · {ocrState.pdf.hasTextLayer ? "有文本层" : "无文本层"} · 覆盖{" "}
+                    {Math.round((ocrState.coverage?.overall ?? 0) * 100)}%
+                  </span>
+                </p>
+              )}
+              {ocrState.structure && (
+                <p className="flex justify-between gap-3 py-0.5">
+                  <span>结构</span>
+                  <span>
+                    {ocrState.structure.headings} 标题 · {ocrState.structure.formulas} 公式 ·{" "}
+                    {ocrState.structure.tables} 表格 · {ocrState.structure.figureCaptions} 图注
+                  </span>
+                </p>
+              )}
+              {ocrState.provider && ocrState.provider.total > 0 && (
+                <p className="flex justify-between gap-3 py-0.5">
+                  <span>Provider</span>
+                  <span>
+                    {ocrState.provider.source.toUpperCase()} · {ocrState.provider.total} 块 ·{" "}
+                    {ocrState.provider.withBbox} 含坐标
+                  </span>
+                </p>
+              )}
+              {ocrState.order && ocrState.order.pagesChecked > 0 && (
+                <p className="flex justify-between gap-3 py-0.5">
+                  <span>阅读序</span>
+                  <span style={{ color: ocrState.order.backwardJumps > 0 ? "#d97706" : undefined }}>
+                    {ocrState.order.pagesChecked} 页 · 双栏 {ocrState.order.twoColumnPages} · 倒退{" "}
+                    {ocrState.order.backwardJumps}
+                  </span>
+                </p>
+              )}
+              {(ocrState.warnings?.length ?? 0) > 0 && (
+                <div className="my-1 border-t border-[var(--border)]" />
+              )}
+              {ocrState.warnings?.slice(0, 5).map((w, index) => (
+                <p key={`${w.code}-${index}`} className="py-0.5 leading-snug">
+                  <span style={{ color: "#d97706" }}>•</span> {w.detail ?? w.code}
+                </p>
+              ))}
+              {(ocrState.warnings?.length ?? 0) > 5 && (
+                <p className="py-0.5 opacity-60">还有 {ocrState.warnings!.length - 5} 条警告…</p>
+              )}
+            </div>
+          ) : (
+            <p className="px-3 py-1.5 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+              还没有质检报告。转换完成会自动生成，也可以手动运行。
+            </p>
+          )}
+          <div className="my-1 border-t border-[var(--border)]" />
+          <button className="notion-menu-item" disabled={ocrBusy} onClick={() => void runOcrAudit()}>
+            {ocrBusy ? "质检中…" : "重新质检"}
+          </button>
+        </div>,
+        document.body,
+      )}
       {pageMenu && (
         <div className="notion-menu notion-page-menu fixed z-[75] w-56 py-1" style={{ left: pageMenu.x, top: pageMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
           <p className="notion-menu-label">查看方式</p>

@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.9（2026-12-18）
+## 当前版本：v0.12.10（2026-12-19）
+
+### PaperForge-ocr 借鉴第二批：Provider 原始块（含坐标）/ 阅读序基线 / 质检面板
+
+- **Provider 原始块 IR**：质检读取转换时落盘的引擎原始 JSON（`.<slug>.json`），把 OXR `outputs.json.pages[].blocks[]`（`type`/`content`/`bbox`，按 `page_size` 归一化到 [0,1]）与 MinerU `content_list`（`page_idx`/`type`/`bbox`）统一为 `{ page, id, kind, bbox, space, text, order }`，写隐藏文件 `.rfocr.provider.jsonl`；页码统一为 1 基，与页锚一致。
+- **阅读序基线**：逐页按 bbox 聚类左右栏（区间无重叠且两侧都有块 → 双栏），按「栏序 + y 升序」生成期望阅读序，统计 Provider 顺序中的倒退次数；结果进 `.rfocr.json` 的 `order`（检查页数 / 双栏页 / 倒退处数 / 最差页），倒退 >0 时产出 `reading_order_backward` 警告。只报指标，不改文稿。
+- **桌面质检面板**：文献稿路径栏新增 OCR 状态 chip（绿/黄/红/灰 = 正常/注意/失败/降级），点击展开覆盖率、结构计数、Provider 块数（含坐标数）、阅读序指标与警告明细，并可「重新质检」。sidecar 缺失时显示「未质检」。iOS 暂未展示，随 WebDAV 同步读到同一份报告。
+- 真实样本（ferapontov1991，26 页）：Provider 443 块全部含 bbox，26 页阅读序检查 0 倒退、0 双栏页（单栏论文基线）。
+
+## 早前版本：v0.12.9（2026-12-18）
 
 ### PaperForge-ocr 借鉴第一批：结构化体检 / 原生文本覆盖审计 / PaddleOCR 可靠性
 

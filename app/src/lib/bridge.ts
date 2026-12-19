@@ -136,9 +136,39 @@ export async function projDelete(root: string): Promise<void> {
 /** v0.12.9：OCR 质检（桌面）——对 literature/<slug> 做 PDF vs Markdown 审计并写 .rfocr.json */
 export interface OcrHealthLite {
   status: "ok" | "warn" | "fail" | "degraded";
-  coverage?: { overall: number };
-  warnings?: Array<{ code: string }>;
-  pdf?: { pages: number; hasTextLayer: boolean };
+  updatedAt?: string;
+  coverage?: { overall: number; pages?: Array<{ page: number; ratio: number; missingTokens: number }> };
+  warnings?: Array<{ code: string; page?: number | null; detail?: string }>;
+  pdf?: { pages: number; hasTextLayer: boolean; textChars?: number };
+  structure?: {
+    headings: number;
+    paragraphs: number;
+    formulas: number;
+    tables: number;
+    figureCaptions: number;
+    tableCaptions: number;
+    repeatedLines: string[];
+  };
+  blocks?: { total: number; byKind: Record<string, number> };
+  provider?: {
+    source: string;
+    sourceFile?: string | null;
+    space: string;
+    total: number;
+    pages: number;
+    withBbox: number;
+    byKind: Record<string, number>;
+  };
+  order?: {
+    pagesChecked: number;
+    twoColumnPages: number;
+    backwardJumps: number;
+    backwardPages: number;
+    worstPage?: number | null;
+    worstPageJumps: number;
+  };
+  rawBlocksRel?: string | null;
+  providerBlocksRel?: string | null;
 }
 
 export async function ocrAudit(root: string, dirRel: string): Promise<OcrHealthLite | null> {

@@ -73,6 +73,46 @@ pub struct BlockSummary {
     pub by_kind: HashMap<String, u32>,
 }
 
+/// v0.12.10：Provider 原始块（引擎 JSON 里的版面证据，含 bbox）。
+/// `space` 标明坐标空间：`page_normalized`（[0,1]，OXR 用 page_size 归一化）
+/// 或 `mineru_points`（MinerU content_list 原始坐标，无页尺寸时不参与阅读序）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderBlock {
+    pub page: u32,
+    pub id: String,
+    pub kind: String,
+    pub bbox: Option<[f64; 4]>,
+    pub space: String,
+    pub text: String,
+    pub order: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    /// oxr | mineru（空串 = 没有可用的引擎 JSON）
+    pub source: String,
+    pub source_file: Option<String>,
+    pub space: String,
+    pub total: u32,
+    pub pages: u32,
+    pub with_bbox: u32,
+    pub by_kind: HashMap<String, u32>,
+}
+
+/// v0.12.10：阅读序基线指标（阶段 3 XY-Cut 之前的确定性度量）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderInfo {
+    pub pages_checked: u32,
+    pub two_column_pages: u32,
+    pub backward_jumps: u32,
+    pub backward_pages: u32,
+    pub worst_page: Option<u32>,
+    pub worst_page_jumps: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrHealth {
@@ -86,12 +126,19 @@ pub struct OcrHealth {
     pub structure: StructureInfo,
     #[serde(default)]
     pub blocks: BlockSummary,
+    #[serde(default)]
+    pub provider: ProviderInfo,
+    #[serde(default)]
+    pub order: OrderInfo,
     pub raw_blocks_rel: Option<String>,
+    #[serde(default)]
+    pub provider_blocks_rel: Option<String>,
     pub warnings: Vec<OcrWarning>,
 }
 
 const HEALTH_FILE: &str = ".rfocr.json";
 const BLOCKS_FILE: &str = ".rfocr.blocks.jsonl";
+const PROVIDER_BLOCKS_FILE: &str = ".rfocr.provider.jsonl";
 
 fn dir_of(root: &str, dir_rel: &str) -> Result<PathBuf, String> {
     crate::proj_abs(root, dir_rel)
@@ -438,6 +485,274 @@ fn summarize_blocks(blocks: &[RawBlock]) -> BlockSummary {
     }
 }
 
+/// 转换时落盘的引擎原始 JSON：`.<slug>.json`（见 engine.rs pdf_convert 产物）。
+fn pick_engine_json(dir: &Path, slug: &str) -> Option<PathBuf> {
+    let preferred = dir.join(format!(".{slug}.json"));
+    if preferred.is_file() {
+        return Some(preferred);
+    }
+    let mut others: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .map(|n| {
+                        let n = n.to_string_lossy();
+                        n.starts_with('.')
+                            && n.ends_with(".json")
+                            && !n.starts_with(".rfocr")
+                            && !n.ends_with(".rfhl.json")
+                            && !n.ends_with(".ocr.json")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    others.sort();
+    others.into_iter().next()
+}
+
+fn parse_bbox(value: &serde_json::Value) -> Option<[f64; 4]> {
+    let arr = value.as_array()?;
+    let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+    let bbox = if nums.len() >= 8 {
+        // 多边形顶点 → 外接矩形
+        let xs: Vec<f64> = nums.iter().step_by(2).copied().collect();
+        let ys: Vec<f64> = nums.iter().skip(1).step_by(2).copied().collect();
+        [
+            xs.iter().copied().fold(f64::INFINITY, f64::min),
+            ys.iter().copied().fold(f64::INFINITY, f64::min),
+            xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ]
+    } else if nums.len() >= 4 {
+        [nums[0], nums[1], nums[2], nums[3]]
+    } else {
+        return None;
+    };
+    if !(bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
+        return None;
+    }
+    Some(bbox)
+}
+
+fn page_dimensions(page: &serde_json::Value) -> Option<(f64, f64)> {
+    let size = page.get("page_size")?;
+    if let Some(w) = size.get("w").and_then(|v| v.as_f64()) {
+        let h = size.get("h").and_then(|v| v.as_f64())?;
+        return (w > 0.0 && h > 0.0).then_some((w, h));
+    }
+    let arr = size.as_array()?;
+    let w = arr.first()?.as_f64()?;
+    let h = arr.get(1)?.as_f64()?;
+    (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+fn normalize_bbox(bbox: [f64; 4], w: f64, h: f64) -> Option<[f64; 4]> {
+    let clamp = |v: f64| v.clamp(0.0, 1.0);
+    let out = [
+        clamp(bbox[0] / w),
+        clamp(bbox[1] / h),
+        clamp(bbox[2] / w),
+        clamp(bbox[3] / h),
+    ];
+    (out[2] > out[0] && out[3] > out[1]).then_some(out)
+}
+
+/// 解析引擎 JSON 为 Provider 原始块。OXR：`data.result.outputs.json.pages[].blocks[]`
+/// （有 page_size，bbox 归一化）；MinerU：content_list 数组（`page_idx` + 原始 bbox）。
+fn parse_provider_blocks(text: &str) -> Option<(Vec<ProviderBlock>, &'static str, &'static str)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(pages) = value
+        .pointer("/data/result/outputs/json/pages")
+        .and_then(|p| p.as_array())
+    {
+        let mut out = Vec::new();
+        for (index, page) in pages.iter().enumerate() {
+            // OXR 的 page_num 为 0 基，统一成与页锚一致的 1 基页码
+            let page_no = page
+                .get("page_num")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as u32 + 1)
+                .unwrap_or(index as u32 + 1);
+            let dims = page_dimensions(page);
+            let Some(blocks) = page.get("blocks").and_then(|b| b.as_array()) else {
+                continue;
+            };
+            let mut order = 0u32;
+            for block in blocks {
+                let content = block
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if content.is_empty() {
+                    continue;
+                }
+                order += 1;
+                out.push(ProviderBlock {
+                    page: page_no,
+                    id: format!("p{page_no}-b{order}"),
+                    kind: block
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    bbox: block
+                        .get("bbox")
+                        .and_then(parse_bbox)
+                        .and_then(|bb| dims.and_then(|(w, h)| normalize_bbox(bb, w, h))),
+                    space: "page_normalized".into(),
+                    text: content.to_string(),
+                    order,
+                });
+            }
+        }
+        if !out.is_empty() {
+            return Some((out, "oxr", "page_normalized"));
+        }
+    }
+    if let Some(items) = value.as_array() {
+        let mut out = Vec::new();
+        let mut current_page = u32::MAX;
+        let mut order = 0u32;
+        for item in items {
+            let Some(page_idx) = item.get("page_idx").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let text = item
+                .get("text")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if text.is_empty() {
+                continue;
+            }
+            let page_no = page_idx as u32 + 1;
+            if page_no != current_page {
+                current_page = page_no;
+                order = 0;
+            }
+            order += 1;
+            out.push(ProviderBlock {
+                page: page_no,
+                id: format!("p{page_no}-b{order}"),
+                kind: item
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                bbox: item.get("bbox").and_then(parse_bbox),
+                space: "mineru_points".into(),
+                text: text.to_string(),
+                order,
+            });
+        }
+        if !out.is_empty() {
+            return Some((out, "mineru", "mineru_points"));
+        }
+    }
+    None
+}
+
+/// 阅读序基线：逐页按 bbox 聚类左右栏（区间无重叠且两侧都有块 → 双栏），
+/// 再按「栏序 + y 升序」生成期望阅读序，统计 Provider 顺序中的倒退次数。
+fn compute_order(blocks: &[ProviderBlock]) -> OrderInfo {
+    let mut by_page: std::collections::BTreeMap<u32, Vec<&ProviderBlock>> =
+        std::collections::BTreeMap::new();
+    for block in blocks {
+        if block.bbox.is_some() && block.space == "page_normalized" {
+            by_page.entry(block.page).or_default().push(block);
+        }
+    }
+    let mut info = OrderInfo::default();
+    for (page, body) in by_page {
+        let body: Vec<&ProviderBlock> = body
+            .into_iter()
+            .filter(|b| b.kind != "header" && b.kind != "footer")
+            .collect();
+        if body.len() < 3 {
+            continue;
+        }
+        let bbox_of = |b: &ProviderBlock| b.bbox.unwrap();
+        let width = |b: &ProviderBlock| {
+            let bb = bbox_of(b);
+            bb[2] - bb[0]
+        };
+        let center = |b: &ProviderBlock| {
+            let bb = bbox_of(b);
+            (bb[0] + bb[2]) / 2.0
+        };
+        let left: Vec<&ProviderBlock> = body.iter().copied().filter(|b| width(b) <= 0.55 && center(b) < 0.5).collect();
+        let right: Vec<&ProviderBlock> = body.iter().copied().filter(|b| width(b) <= 0.55 && center(b) >= 0.5).collect();
+        let left_max = left.iter().map(|b| bbox_of(b)[2]).fold(f64::NEG_INFINITY, f64::max);
+        let right_min = right.iter().map(|b| bbox_of(b)[0]).fold(f64::INFINITY, f64::min);
+        let two_column = left.len() >= 2 && right.len() >= 2 && left_max + 0.02 < right_min;
+
+        info.pages_checked += 1;
+        if two_column {
+            info.two_column_pages += 1;
+        }
+        let rank = |b: &ProviderBlock| -> f64 {
+            let bb = bbox_of(b);
+            let column = if two_column && width(b) <= 0.55 {
+                if center(b) < 0.5 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                0.0
+            };
+            column * 1000.0 + bb[1]
+        };
+        // 双栏页里横跨两栏的块（标题/整栏表格）不参与期望序，避免误报
+        let seq: Vec<f64> = body
+            .iter()
+            .filter(|b| !(two_column && width(b) > 0.55))
+            .map(|b| rank(b))
+            .collect();
+        let mut page_jumps = 0u32;
+        for pair in seq.windows(2) {
+            if pair[1] < pair[0] - 0.01 {
+                page_jumps += 1;
+            }
+        }
+        if page_jumps > 0 {
+            info.backward_jumps += page_jumps;
+            info.backward_pages += 1;
+            if page_jumps > info.worst_page_jumps {
+                info.worst_page_jumps = page_jumps;
+                info.worst_page = Some(page);
+            }
+        }
+    }
+    info
+}
+
+fn summarize_provider(blocks: &[ProviderBlock], source: &str, space: &str, file: Option<String>) -> ProviderInfo {
+    let mut by_kind: HashMap<String, u32> = HashMap::new();
+    let mut pages: HashSet<u32> = HashSet::new();
+    let mut with_bbox = 0u32;
+    for block in blocks {
+        *by_kind.entry(block.kind.clone()).or_insert(0) += 1;
+        pages.insert(block.page);
+        if block.bbox.is_some() {
+            with_bbox += 1;
+        }
+    }
+    ProviderInfo {
+        source: source.to_string(),
+        source_file: file,
+        space: space.to_string(),
+        total: blocks.len() as u32,
+        pages: pages.len() as u32,
+        with_bbox,
+        by_kind,
+    }
+}
+
 /// 审计 literature/<slug>：写 `.rfocr.json` 并返回结果。
 pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     let dir = dir_of(root, dir_rel)?;
@@ -555,6 +870,54 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
         });
     }
 
+    // v0.12.10 阶段 2 第二切片：Provider 原始块（含 bbox）+ 阅读序基线。
+    // 只读诊断：读取转换时落盘的引擎 JSON，写 `.rfocr.provider.jsonl`，不改文稿。
+    let mut provider = ProviderInfo::default();
+    let mut order = OrderInfo::default();
+    let mut provider_blocks_rel: Option<String> = None;
+    if let Some(engine_path) = pick_engine_json(&dir, &slug) {
+        let source_file = engine_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
+        if let Ok(engine_text) = fs::read_to_string(&engine_path) {
+            if let Some((blocks, source, space)) = parse_provider_blocks(&engine_text) {
+                provider = summarize_provider(&blocks, source, space, source_file);
+                if space == "page_normalized" {
+                    order = compute_order(&blocks);
+                }
+                let mut lines = String::new();
+                for block in &blocks {
+                    if let Ok(line) = serde_json::to_string(block) {
+                        lines.push_str(&line);
+                        lines.push('\n');
+                    }
+                }
+                match fs::write(dir.join(PROVIDER_BLOCKS_FILE), lines) {
+                    Ok(()) => provider_blocks_rel = Some(PROVIDER_BLOCKS_FILE.to_string()),
+                    Err(e) => warnings.push(OcrWarning {
+                        code: "provider_blocks_write_failed".into(),
+                        page: None,
+                        detail: format!("写 Provider 块失败：{e}"),
+                    }),
+                }
+                if order.backward_jumps > 0 {
+                    warnings.push(OcrWarning {
+                        code: "reading_order_backward".into(),
+                        page: order.worst_page,
+                        detail: format!(
+                            "{} 个检查页中 {} 处块顺序倒退（双栏页 {}，最严重第 {} 页 {} 处）",
+                            order.pages_checked,
+                            order.backward_jumps,
+                            order.two_column_pages,
+                            order.worst_page.unwrap_or(0),
+                            order.worst_page_jumps
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     let status = if md_pages.is_empty() || (pdf_total > 0 && md_pages.is_empty()) {
         "fail"
     } else if !has_text_layer {
@@ -568,7 +931,7 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     };
 
     let health = OcrHealth {
-        version: 1,
+        version: 2,
         updated_at: chrono::Local::now().to_rfc3339(),
         engine: "auto".into(),
         status: status.into(),
@@ -588,7 +951,10 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
         },
         structure,
         blocks: block_summary,
+        provider,
+        order,
         raw_blocks_rel,
+        provider_blocks_rel,
         warnings,
     };
 
@@ -648,7 +1014,87 @@ mod tests {
         assert!(para.text.contains("para one line two"), "{}", para.text);
     }
 
-    /// 真实样本质检（手动运行）：
+    #[test]
+    fn provider_blocks_parse_oxr_with_normalized_bbox() {
+        let json = r#"{"data":{"result":{"outputs":{"json":{"pages":[
+          {"page_num":1,"page_size":{"w":1000,"h":2000},"blocks":[
+            {"type":"header","bbox":[0,0,1000,40],"content":"running head"},
+            {"type":"text","bbox":[100,200,400,260],"content":"left col"},
+            {"type":"text","bbox":[600,180,900,240],"content":"right col"}
+          ]}
+        ]}}}}}"#;
+        let (blocks, source, space) = parse_provider_blocks(json).unwrap();
+        assert_eq!(source, "oxr");
+        assert_eq!(space, "page_normalized");
+        assert_eq!(blocks.len(), 3);
+        let b = &blocks[1];
+        assert_eq!(b.page, 2);
+        assert_eq!(b.kind, "text");
+        let bb = b.bbox.unwrap();
+        assert!((bb[0] - 0.1).abs() < 1e-9, "{bb:?}");
+        assert!((bb[3] - 0.13).abs() < 1e-9, "{bb:?}");
+    }
+
+    #[test]
+    fn provider_blocks_parse_mineru_with_raw_bbox() {
+        let json = r#"[{"type":"text","text":"a","page_idx":0,"bbox":[10,20,30,40]},
+                        {"type":"title","text":"b","page_idx":1,"bbox":[1,2,3,4]}]"#;
+        let (blocks, source, space) = parse_provider_blocks(json).unwrap();
+        assert_eq!(source, "mineru");
+        assert_eq!(space, "mineru_points");
+        assert_eq!(blocks[1].page, 2);
+        assert_eq!(blocks[0].bbox, Some([10.0, 20.0, 30.0, 40.0]));
+        assert_eq!(compute_order(&blocks).pages_checked, 0);
+    }
+
+    fn pb(page: u32, order: u32, x0: f64, y0: f64, x1: f64, y1: f64) -> ProviderBlock {
+        ProviderBlock {
+            page,
+            id: format!("p{page}-b{order}"),
+            kind: "text".into(),
+            bbox: Some([x0, y0, x1, y1]),
+            space: "page_normalized".into(),
+            text: "t".into(),
+            order,
+        }
+    }
+
+    #[test]
+    fn order_metrics_flag_interleaved_columns() {
+        let column_major = vec![
+            pb(1, 1, 0.05, 0.10, 0.45, 0.15),
+            pb(1, 2, 0.05, 0.30, 0.45, 0.35),
+            pb(1, 3, 0.55, 0.10, 0.95, 0.15),
+            pb(1, 4, 0.55, 0.30, 0.95, 0.35),
+        ];
+        let clean = compute_order(&column_major);
+        assert_eq!(clean.pages_checked, 1);
+        assert_eq!(clean.two_column_pages, 1);
+        assert_eq!(clean.backward_jumps, 0, "{clean:?}");
+
+        let interleaved = vec![
+            pb(1, 1, 0.05, 0.10, 0.45, 0.15),
+            pb(1, 2, 0.55, 0.10, 0.95, 0.15),
+            pb(1, 3, 0.05, 0.30, 0.45, 0.35),
+            pb(1, 4, 0.55, 0.30, 0.95, 0.35),
+        ];
+        let jumped = compute_order(&interleaved);
+        assert!(jumped.backward_jumps > 0, "{jumped:?}");
+        assert_eq!(jumped.worst_page, Some(1));
+    }
+
+    #[test]
+    fn order_metrics_flag_y_regression_in_single_column() {
+        let blocks = vec![
+            pb(1, 1, 0.1, 0.50, 0.9, 0.55),
+            pb(1, 2, 0.1, 0.20, 0.9, 0.25),
+            pb(1, 3, 0.1, 0.60, 0.9, 0.65),
+        ];
+        let order = compute_order(&blocks);
+        assert_eq!(order.two_column_pages, 0);
+        assert_eq!(order.backward_jumps, 1);
+        assert_eq!(order.backward_pages, 1);
+    }
     /// RF_OCR_TEST_ROOT=<项目根> RF_OCR_TEST_DIR=literature/<slug> cargo test audit_real_sample -- --ignored --nocapture
     #[test]
     #[ignore]
