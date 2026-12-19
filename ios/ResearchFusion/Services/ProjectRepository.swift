@@ -373,6 +373,15 @@ struct ProjectRepository {
         try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// v0.12.15：只读 OCR 质检报告（桌面转换生成的 literature/<slug>/.rfocr.json）。
+    func readOcrHealth(project: ResearchProject, directoryRel: String) -> OcrHealthSidecar? {
+        guard let root = try? rootURL(for: project),
+              let dir = try? safeURL(root: root, relativePath: directoryRel) else { return nil }
+        let url = dir.appendingPathComponent(".rfocr.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(OcrHealthSidecar.self, from: data)
+    }
+
     /// 与桌面 note_compare_assets 同口径定位 Markdown 同目录的原 PDF，供逐页翻面使用。
     func originalPDF(project: ResearchProject, file: FileNode) -> URL? {
         guard let root = try? rootURL(for: project),

@@ -20,8 +20,10 @@ use tauri::{AppHandle, Emitter};
 pub const ENGINE_MINERU: &str = "mineru";
 pub const ENGINE_MINICPM: &str = "minicpm";
 pub const ENGINE_OXR: &str = "oxr";
+/// v0.12.14：PaddleOCR 云端文档解析（与手写识别共用 URL/Token）
+pub const ENGINE_PADDLE: &str = "paddleocr";
 
-const KNOWN_ENGINES: [&str; 3] = [ENGINE_MINERU, ENGINE_MINICPM, ENGINE_OXR];
+const KNOWN_ENGINES: [&str; 4] = [ENGINE_MINERU, ENGINE_MINICPM, ENGINE_OXR, ENGINE_PADDLE];
 
 /// SoMark OXR 默认服务地址（正式版 API，见 https://docs.somark.cn/api-reference；可在设置里覆盖）
 const OXR_DEFAULT_BASE: &str = "https://somark.cn";
@@ -995,8 +997,8 @@ fn engine_bin(venv: &Path, engine: &str) -> PathBuf {
 // ---------- 检测 ----------
 
 fn detect_engine(engine: &str) -> Option<String> {
-    // OXR 是云端引擎：无需本地安装，永远可用
-    if engine == ENGINE_OXR {
+    // OXR / PaddleOCR 是云端引擎：无需本地安装，永远可用
+    if engine == ENGINE_OXR || engine == ENGINE_PADDLE {
         return Some("云端 API（免安装）".to_string());
     }
     let bin = engine_bin(&engine_venv(engine), engine);
@@ -1292,7 +1294,7 @@ pub async fn pdf_engine_install(engine: String, app: AppHandle) -> Result<PdfEng
         engine
     };
     let engine = known_engine(&engine)?.to_string();
-    if engine == ENGINE_OXR {
+    if engine == ENGINE_OXR || engine == ENGINE_PADDLE {
         // 云端引擎：无安装步骤，直接报状态
         return pdf_engine_status(engine);
     }
@@ -1599,6 +1601,7 @@ fn engine_install_hint(engine: &str) -> String {
     match engine {
         ENGINE_MINICPM => "MiniCPM-OCR 未安装：请在 设置 → 文献转换 中一键安装（约 2.3GB 模型）".to_string(),
         ENGINE_OXR => "OXR 云端引擎无需安装".to_string(),
+        ENGINE_PADDLE => "PaddleOCR 云端引擎无需安装：请在 设置 → 通用 填入 API URL 与 Token".to_string(),
         _ => "MinerU 未安装：请在 设置 → 文献转换 中一键安装".to_string(),
     }
 }
@@ -2635,12 +2638,88 @@ fn run_parse(
     work: &Path,
     oxr_url: &str,
     oxr_key: &str,
+    paddle_url: &str,
+    paddle_token: &str,
 ) -> Result<(PathBuf, bool), String> {
     match engine {
         ENGINE_OXR => Ok((run_oxr_parse(app, rel, input, work, oxr_url, oxr_key)?.0, false)),
+        ENGINE_PADDLE => Ok((run_paddle_parse(app, rel, input, work, paddle_url, paddle_token)?, false)),
         ENGINE_MINICPM => run_minicpm_parse(venv, input, work),
         _ => run_mineru_parse(venv, &engine_bin(venv, engine), input, work),
     }
+}
+
+/// v0.12.14：PaddleOCR 云端 PDF 解析——整份 PDF 提交托管任务，按页拼接 Markdown。
+/// 与手写识别共用 URL/Token；子图落到 work/imgs/，由转换管线复制到条目目录。
+fn run_paddle_parse(
+    app: &AppHandle,
+    rel: &str,
+    input: &Path,
+    work: &Path,
+    url: &str,
+    token: &str,
+) -> Result<PathBuf, String> {
+    let ext_ok = input
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase() == "pdf")
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("PaddleOCR 转换只接受 PDF 文件".to_string());
+    }
+    let url = url.trim();
+    let token = token.trim();
+    if url.is_empty() || token.is_empty() {
+        return Err(
+            "请先在 设置 → 通用 填入 PaddleOCR API URL 与 Token（aistudio.baidu.com/paddleocr 控制台的 API 调用示例中复制）".to_string(),
+        );
+    }
+    let bytes = fs::read(input).map_err(|e| format!("读取 PDF 失败：{e}"))?;
+    let file_name = input
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "paper.pdf".to_string());
+    emit_convert(app, rel, "PaddleOCR 云端解析中…（正在提交）");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let started = std::time::Instant::now();
+    let mut on_progress = |done: u32, total: u32| {
+        let secs = started.elapsed().as_secs();
+        if total > 0 {
+            emit_convert(
+                app,
+                rel,
+                &format!("PaddleOCR 云端解析中…（服务端第 {done}/{total} 页，已等待 {secs} 秒）"),
+            );
+        } else {
+            emit_convert(
+                app,
+                rel,
+                &format!("PaddleOCR 云端解析中…（服务端排队/处理中，已等待 {secs} 秒）"),
+            );
+        }
+    };
+    let mut on_notice = |msg: String| emit_convert(app, rel, &msg);
+    let jsonl = paddle_submit_poll_with_retry(
+        &client,
+        url,
+        token,
+        bytes,
+        &file_name,
+        "application/pdf",
+        3,
+        None,
+        &mut on_progress,
+        &mut on_notice,
+    )?;
+    let pages = paddle_pages_localized(&jsonl, work)?;
+    let text = md_with_page_anchors(&pages);
+    let md_path = work.join("fulltext.md");
+    fs::write(&md_path, &text).map_err(|e| format!("写入 PaddleOCR Markdown 失败：{e}"))?;
+    // AI 质检 / 后续审计对照用的原始 JSONL
+    let _ = fs::write(work.join("fulltext.json"), &jsonl);
+    Ok(md_path)
 }
 
 /// 识别前预处理：任一边 > max_dim 或文件 > max_bytes 时，降采样并按 JPEG(85) 重编码到临时文件。
@@ -6797,7 +6876,7 @@ fn image_ocr_work(
     let work = crate::proj_abs(root, ".research-hub")?.join("convert").join(format!("ocr-{stem}-{ts}"));
     fs::create_dir_all(&work).map_err(|e| format!("创建转换目录失败：{e}"))?;
 
-    let (out_md, flash_fallback) = run_parse(app, rel, engine, &engine_venv(engine), &img, &work, oxr_url, oxr_key)?;
+    let (out_md, flash_fallback) = run_parse(app, rel, engine, &engine_venv(engine), &img, &work, oxr_url, oxr_key, "", "")?;
     let fulltext = locate_mineru_outputs(&out_md, &work)
         .ok_or("识别完成但未找到输出 Markdown（MinerU 输出结构异常）")?;
     let raw_text = fs::read_to_string(&fulltext).map_err(|e| format!("读取识别结果失败：{e}"))?;
@@ -6967,6 +7046,8 @@ pub async fn pdf_convert(
     engine: String,
     oxr_url: String,
     oxr_key: String,
+    paddle_url: String,
+    paddle_token: String,
 ) -> Result<PdfConvertResult, String> {
     let engine = if engine.trim().is_empty() {
         ENGINE_MINERU.to_string()
@@ -6989,7 +7070,12 @@ pub async fn pdf_convert(
             ));
         }
     }
-    if engine != ENGINE_OXR {
+    if engine == ENGINE_PADDLE && (paddle_url.trim().is_empty() || paddle_token.trim().is_empty()) {
+        return Err(
+            "请先在 设置 → 通用 填入 PaddleOCR API URL 与 Token（aistudio.baidu.com/paddleocr 控制台的 API 调用示例中复制）".to_string(),
+        );
+    }
+    if engine != ENGINE_OXR && engine != ENGINE_PADDLE {
         let bin = engine_bin(&engine_venv(&engine), &engine);
         if !bin.exists() {
             return Err(engine_install_hint(&engine));
@@ -6999,9 +7085,20 @@ pub async fn pdf_convert(
     // 重活全部挪到后台线程：async 命令 + spawn_blocking，界面不再转圈、可以继续干活
     let app2 = app.clone();
     let rel2 = rel.clone();
-    tauri::async_runtime::spawn_blocking(move || pdf_convert_work(&app2, &root, &rel2, &engine, &oxr_url, &oxr_key))
-        .await
-        .map_err(|e| format!("转换任务异常：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_convert_work(
+            &app2,
+            &root,
+            &rel2,
+            &engine,
+            &oxr_url,
+            &oxr_key,
+            &paddle_url,
+            &paddle_token,
+        )
+    })
+    .await
+    .map_err(|e| format!("转换任务异常：{e}"))?
 }
 
 fn pdf_convert_work(
@@ -7011,9 +7108,12 @@ fn pdf_convert_work(
     engine: &str,
     oxr_url: &str,
     oxr_key: &str,
+    paddle_url: &str,
+    paddle_token: &str,
 ) -> Result<PdfConvertResult, String> {
     let engine_label = match engine {
         ENGINE_OXR => "SoMark OXR 云端",
+        ENGINE_PADDLE => "PaddleOCR 云端",
         ENGINE_MINICPM => "MiniCPM-OCR 本地",
         _ => "MinerU 本地",
     };
@@ -7027,7 +7127,18 @@ fn pdf_convert_work(
     let work = crate::proj_abs(root, ".research-hub")?.join("convert").join(format!("{stem}-{ts}"));
     fs::create_dir_all(&work).map_err(|e| format!("创建转换目录失败：{e}"))?;
 
-    let (out_md, flash_fallback) = run_parse(app, rel, engine, &engine_venv(engine), &pdf, &work, oxr_url, oxr_key)?;
+    let (out_md, flash_fallback) = run_parse(
+        app,
+        rel,
+        engine,
+        &engine_venv(engine),
+        &pdf,
+        &work,
+        oxr_url,
+        oxr_key,
+        paddle_url,
+        paddle_token,
+    )?;
 
     emit_convert(app, rel, "整理转换产物…");
     let fulltext = locate_mineru_outputs(&out_md, &work)
@@ -7167,6 +7278,17 @@ fn pdf_convert_work(
     if let Some(src) = src_images.filter(|p| p.is_dir()) {
         let dst = pdf_dir.join("images");
         fs::create_dir_all(&dst).map_err(|e| format!("创建 images 目录失败：{e}"))?;
+        for e in fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
+            let name = e.file_name();
+            fs::copy(e.path(), dst.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
+            images += 1;
+        }
+    }
+    // v0.12.14：PaddleOCR 子图落在 imgs/（引用也是 imgs/…），一并复制到条目目录
+    let src_imgs = fulltext.parent().map(|p| p.join("imgs"));
+    if let Some(src) = src_imgs.filter(|p| p.is_dir()) {
+        let dst = pdf_dir.join("imgs");
+        fs::create_dir_all(&dst).map_err(|e| format!("创建 imgs 目录失败：{e}"))?;
         for e in fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
             let name = e.file_name();
             fs::copy(e.path(), dst.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
@@ -10049,6 +10171,13 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
         let p2 = out.find("<!-- page 2 of 2 -->").unwrap();
         let math = out.find("$$").unwrap();
         assert!(p2 < math, "第 2 页锚点必须在公式块之前：{out}");
+    }
+
+    #[test]
+    fn paddle_is_a_known_cloud_engine() {
+        assert_eq!(known_engine("paddleocr").unwrap(), ENGINE_PADDLE);
+        assert!(engine_install_hint(ENGINE_PADDLE).contains("无需安装"));
+        assert!(detect_engine(ENGINE_PADDLE).is_some());
     }
 
     #[test]

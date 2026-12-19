@@ -668,11 +668,12 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                       setDraft((d) => ({ ...d, pdfEngine: engine }));
                       if (isTauri) void refreshStatus(engine);
                     }}
-                    title="MinerU 本地解析；MiniCPM-OCR 本地 GGUF（需 llama-server，版面+公式更强）；SoMark OXR 云端（需在下方通用区填 API Key，单文件 ≤200MB / ≤300 页）"
+                    title="MinerU 本地解析；MiniCPM-OCR 本地 GGUF（需 llama-server，版面+公式更强）；SoMark OXR / PaddleOCR 云端（需在下方通用区填对应 API Key / Token，按量计费）"
                   >
                     <option value="mineru">MinerU（本地）</option>
                     <option value="minicpm">MiniCPM-OCR（本地，版面/公式更强）</option>
                     <option value="oxr">SoMark OXR（云端，免安装）</option>
+                    <option value="paddleocr">PaddleOCR（云端，免安装）</option>
                   </select>
                 </div>
                 <div className="flex items-center gap-2">
@@ -703,7 +704,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                   >
                     {checking ? "检测中…" : "检测"}
                   </button>
-                  {pdfEngineSel !== "oxr" && (
+                  {pdfEngineSel !== "oxr" && pdfEngineSel !== "paddleocr" && (
                     <button
                       className="btn-primary px-3 py-1 text-xs"
                       disabled={installing}
@@ -720,7 +721,9 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                       : "浏览器演示模式不可用。"
                     : engineSt.engine === "oxr"
                       ? "SoMark OXR 云端引擎：免安装、立即可用。在下方「通用」区填 OXR URL + API Key（somark.cn/workbench/apikey 获取，单文件 ≤200MB / ≤300 页，同步超时自动转异步）。"
-                      : engineSt.installed
+                      : engineSt.engine === "paddleocr"
+                        ? "PaddleOCR 云端引擎：免安装、整份 PDF 提交识别（按量计费）。在下方「通用」区填 PaddleOCR API URL + Token（AI Studio 控制台 API 调用示例）。"
+                        : engineSt.installed
                         ? `已安装 ${engineSt.version ?? ""}（${engineSt.venv}）`
                         : `未安装（目标目录 ${engineSt.venv}）`}
                 </p>

@@ -1,8 +1,16 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.2**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.3**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.2（2026-12-17）
+## 当前版本：v0.8.3（2026-12-19）
+
+### 文献页只读 OCR 质检
+
+- 文献文档页路径栏右侧新增 OCR chip（绿/黄/红/灰 = 正常/注意/失败/降级），读取桌面转换写出的 `literature/<slug>/.rfocr.json`（随 WebDAV 同步）。
+- 点击弹出只读详情：PDF 页数/文本层、覆盖率、Provider 块数（含坐标）、XY-Cut 阅读序、图注配对、页眉页脚残留、警告明细与报告更新时间。
+- 无报告时不显示 chip；iOS 不执行审计、不改稿。
+
+## 早前版本：v0.8.2（2026-12-17）
 
 ### 文档路径导航、锚点拖拽悬浮条与新阅读工具行
 

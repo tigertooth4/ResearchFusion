@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "note": "运行：RF_OCR_BENCH_ROOT=<Test 根目录> cargo test ocr_quality::tests::ocr_benchmark -- --ignored --nocapture",
+  "entries": [
+    {
+      "project": "Nonlocal Hamiltonian",
+      "dir": "literature/ferapontov1991",
+      "minCoverage": 0.70,
+      "maxBackwardJumps": 0,
+      "maxChromeLeftovers": 0,
+      "exactPageCount": true
+    },
+    {
+      "project": "Nonlocal Hamiltonian",
+      "dir": "literature/ferapontov1992",
+      "minCoverage": 0.70,
+      "maxBackwardJumps": 0,
+      "maxChromeLeftovers": 0,
+      "exactPageCount": true
+    },
+    {
+      "project": "Virasoro Conjecture",
+      "dir": "literature/tseng2026-virasoro-constraints-in-orbifo",
+      "minCoverage": 0.70,
+      "maxBackwardJumps": 0,
+      "maxChromeLeftovers": 0,
+      "exactPageCount": false
+    }
+  ]
+}

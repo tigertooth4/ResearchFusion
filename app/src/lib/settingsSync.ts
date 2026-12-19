@@ -92,7 +92,7 @@ export function applySyncableSettings(
   setApi("embeddingApiKey", remote.embeddingApiKey);
 
   const pdfEngine = text(remote.pdfEngine);
-  if (pdfEngine === "mineru" || pdfEngine === "minicpm" || pdfEngine === "oxr") {
+  if (pdfEngine === "mineru" || pdfEngine === "minicpm" || pdfEngine === "oxr" || pdfEngine === "paddleocr") {
     next.pdfEngine = pdfEngine;
   }
   const handwritingEngine = text(remote.handwritingEngine);

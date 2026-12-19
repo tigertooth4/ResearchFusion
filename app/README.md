@@ -9,7 +9,23 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.13（2026-12-19）
+## 当前版本：v0.12.15（2026-12-19）
+
+### PaperForge-ocr 阶段四：回归基准 + iOS 只读质检
+
+- **回归基准**：新增 `benchmarks/ocr/manifest.json` 与手动基准测试 `ocr_quality::tests::ocr_benchmark`——对本地项目库中的真实文献断言页数一致性、覆盖率下限、XY-Cut 倒退上限、页眉页脚残留上限，输出 Markdown 表格并在失败时非零退出。PDF 不随仓库分发（版权/体积），用法见 `benchmarks/ocr/README.md`。
+- **iOS v0.8.3 只读质检**：文献文档页路径栏新增 OCR chip（绿/黄/红/灰 = 正常/注意/失败/降级），点击弹出只读详情：PDF 页数/文本层、覆盖率、Provider 块数（含坐标）、阅读序、图注配对、页眉页脚残留与警告明细。数据来自桌面写出的 `literature/<slug>/.rfocr.json`（随 WebDAV 同步）；无报告不显示，iOS 不执行审计、不改稿。
+- 实测基准：ferapontov1991 / ferapontov1992 / tseng2026 三篇页数一致、倒退 0、残留 0、覆盖率均 ≥73.9%。
+
+## 早前版本：v0.12.14（2026-12-19）
+
+### 转换引擎新增 PaddleOCR（云端 PDF → Markdown）
+
+- 设置 → 文献转换的「转换引擎」新增「PaddleOCR（云端，免安装）」：复用「通用」区已有的 PaddleOCR API URL / Token（与手写识别同一凭证，按量计费）。
+- 整份 PDF 一次提交 PaddleOCR 托管任务（进度显示服务端已完成页数），结果按页拼接 Markdown（带页锚点），子图落到条目目录 `imgs/`；随后与 OXR 一样走原 PDF 原生分页重建、front matter 清理与结构体检。
+- 云端引擎不显示「一键安装」；缺少 URL/Token 时在转换前明确报错并提示填写位置。原有本地引擎与 SoMark OXR 行为不变。
+
+## 早前版本：v0.12.13（2026-12-19）
 
 ### PaperForge-ocr 阶段三收尾：XY-Cut 阅读序 / 显式去页眉页脚修复
 

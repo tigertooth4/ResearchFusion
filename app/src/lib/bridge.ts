@@ -383,11 +383,22 @@ export async function pdfConvert(
   engine: PdfEngine,
 ): Promise<PdfConvertResult> {
   if (isTauri) {
-    const { oxrApiUrl, oxrApiKey } = loadSettings().apiKeys;
+    const { oxrApiUrl, oxrApiKey, paddleApiUrl, paddleApiKey } = loadSettings().apiKeys;
     if (engine === "oxr" && !oxrApiKey.trim()) {
       throw new Error("请先在 设置 → 通用 填入 SoMark OXR API Key（somark.cn/workbench/apikey 获取）");
     }
-    return invoke<PdfConvertResult>("pdf_convert", { root, rel, engine, oxrUrl: oxrApiUrl, oxrKey: oxrApiKey });
+    if (engine === "paddleocr" && (!paddleApiUrl.trim() || !paddleApiKey.trim())) {
+      throw new Error("请先在 设置 → 通用 填入 PaddleOCR API URL 与 Token（aistudio.baidu.com/paddleocr 控制台的 API 调用示例中复制）");
+    }
+    return invoke<PdfConvertResult>("pdf_convert", {
+      root,
+      rel,
+      engine,
+      oxrUrl: oxrApiUrl,
+      oxrKey: oxrApiKey,
+      paddleUrl: paddleApiUrl,
+      paddleToken: paddleApiKey,
+    });
   }
   throw new Error("浏览器演示模式不支持 PDF 转换");
 }

@@ -43,6 +43,9 @@ struct DocumentView: View {
     @State private var directoryIndex: [String: [FileNode]] = [:]
     @State private var jumpedDocument: DocumentRoute?
     @State private var jumpedGallery: GalleryJump?
+    /// v0.12.15：桌面产出的 OCR 质检报告（literature/<slug>/.rfocr.json），iOS 只读。
+    @State private var ocrHealth: OcrHealthSidecar?
+    @State private var showOcrSheet = false
 
     private var kind: DocumentKind { DocumentKind(filename: file.name) }
     private var hasChanges: Bool { content != savedContent }
@@ -76,6 +79,12 @@ struct DocumentView: View {
             }
         }
         .modifier(PadSidebarToolbar(control: padSidebar))
+        .task(id: file.relativePath) { loadOcrHealth() }
+        .sheet(isPresented: $showOcrSheet) {
+            if let ocrHealth {
+                OcrHealthSheet(health: ocrHealth)
+            }
+        }
         .toolbar {
             if kind.supportsEditing && kind != .markdown {
                 ToolbarItem(placement: .primaryAction) {
@@ -317,18 +326,62 @@ struct DocumentView: View {
     }
 
     private var breadcrumbBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                breadcrumbMenu(name: project.name, rel: "")
-                ForEach(breadcrumbNodes, id: \.rel) { node in
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    breadcrumbMenu(name: node.name, rel: node.rel)
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    breadcrumbMenu(name: project.name, rel: "")
+                    ForEach(breadcrumbNodes, id: \.rel) { node in
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        breadcrumbMenu(name: node.name, rel: node.rel)
+                    }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            if kind == .markdown, let ocrHealth {
+                Button { showOcrSheet = true } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(ocrStatusColor(ocrHealth.status))
+                            .frame(width: 6, height: 6)
+                        Text("OCR")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary.opacity(0.6), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("OCR 质检")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    /// literature/<slug>/ 下的文档才关联 OCR 质检报告。
+    private var ocrDirectoryRel: String? {
+        let comps = file.relativePath.split(separator: "/").map(String.init)
+        guard comps.count >= 3, comps[0] == "literature" else { return nil }
+        return "literature/\(comps[1])"
+    }
+
+    private func loadOcrHealth() {
+        guard let dir = ocrDirectoryRel else {
+            ocrHealth = nil
+            return
+        }
+        ocrHealth = store.repository.readOcrHealth(project: project, directoryRel: dir)
+    }
+
+    private func ocrStatusColor(_ status: String?) -> Color {
+        switch status ?? "" {
+        case "ok": return .green
+        case "warn": return .orange
+        case "fail": return .red
+        case "degraded": return .gray
+        default: return .gray
         }
     }
 
@@ -630,5 +683,108 @@ private struct QuickLookDocumentView: UIViewControllerRepresentable {
         init(url: URL) { self.url = url }
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
+    }
+}
+
+/// v0.12.15：OCR 质检报告只读详情（桌面转换生成，随 WebDAV 同步到 iPad/iPhone）。
+private struct OcrHealthSheet: View {
+    let health: OcrHealthSidecar
+    @Environment(\.dismiss) private var dismiss
+
+    private var statusLabel: String {
+        switch health.status ?? "" {
+        case "ok": return "正常"
+        case "warn": return "注意"
+        case "fail": return "失败"
+        case "degraded": return "降级"
+        default: return "未知"
+        }
+    }
+
+    private var statusColor: Color {
+        switch health.status ?? "" {
+        case "ok": return .green
+        case "warn": return .orange
+        case "fail": return .red
+        default: return .gray
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("概览") {
+                    LabeledContent("状态") {
+                        HStack(spacing: 6) {
+                            Circle().fill(statusColor).frame(width: 7, height: 7)
+                            Text(statusLabel)
+                        }
+                    }
+                    if let pdf = health.pdf {
+                        LabeledContent("PDF", value: "\(pdf.pages ?? 0) 页 · \((pdf.hasTextLayer ?? true) ? "有文本层" : "无文本层")")
+                    }
+                    if let coverage = health.coverage {
+                        LabeledContent("覆盖率", value: String(format: "%.1f%%", (coverage.overall ?? 0) * 100))
+                    }
+                    if let provider = health.provider, (provider.total ?? 0) > 0 {
+                        LabeledContent("Provider", value: "\((provider.source ?? "").uppercased()) · \(provider.total ?? 0) 块 · \(provider.withBbox ?? 0) 含坐标")
+                    }
+                    if let order = health.order, (order.pagesChecked ?? 0) > 0 {
+                        LabeledContent("阅读序", value: "\(order.pagesChecked ?? 0) 页 · 双栏 \(order.twoColumnPages ?? 0) · 倒退 \(order.backwardJumps ?? 0)")
+                    }
+                }
+                if let structure = health.structure {
+                    Section("结构") {
+                        LabeledContent("标题 / 公式", value: "\(structure.headings ?? 0) / \(structure.formulas ?? 0)")
+                        LabeledContent("表格 / 图注", value: "\(structure.tables ?? 0) / \(structure.figureCaptions ?? 0)")
+                    }
+                }
+                if let captions = health.captions, (captions.figures ?? 0) + (captions.tables ?? 0) > 0 {
+                    Section("图注") {
+                        LabeledContent("图 / 表", value: "\(captions.figures ?? 0) / \(captions.tables ?? 0)")
+                        LabeledContent("配对", value: "\(captions.matched ?? 0)（未配对 \(captions.unmatched?.count ?? 0)）")
+                        if let without = captions.objectsWithoutCaption, without > 0 {
+                            LabeledContent("无图注对象", value: "\(without)")
+                        }
+                    }
+                }
+                if let chrome = health.chrome, (chrome.headerFooterBlocks ?? 0) > 0 {
+                    Section("页眉页脚") {
+                        LabeledContent("Provider 块", value: "\(chrome.headerFooterBlocks ?? 0)")
+                        LabeledContent("残留", value: "\(chrome.leftovers?.count ?? 0) 行")
+                    }
+                }
+                if let warnings = health.warnings, !warnings.isEmpty {
+                    Section("警告") {
+                        ForEach(warnings) { warning in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(warning.detail ?? warning.code)
+                                    .font(.footnote)
+                                if let page = warning.page {
+                                    Text("第 \(page) 页")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if let updated = health.updatedAt {
+                    Section {
+                        Text("报告更新：\(updated)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("OCR 质检")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 }

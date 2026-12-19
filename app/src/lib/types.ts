@@ -116,9 +116,10 @@ export interface ImportResult {
 }
 
 // —— PDF→MD 转换引擎 ——
-// mineru = MinerU 本地；minicpm = MiniCPM-OCR 本地（GGUF，需 llama-server）；oxr = OXR 云端（免安装，免费 API）
+// mineru = MinerU 本地；minicpm = MiniCPM-OCR 本地（GGUF，需 llama-server）；
+// oxr = OXR 云端（免安装，免费 API）；paddleocr = PaddleOCR 云端（按量计费）
 
-export type PdfEngine = "mineru" | "minicpm" | "oxr";
+export type PdfEngine = "mineru" | "minicpm" | "oxr" | "paddleocr";
 
 export interface PdfEngineStatus {
   engine: PdfEngine;

@@ -1811,6 +1811,75 @@ mod tests {
         assert_eq!(order.backward_jumps, 1);
         assert_eq!(order.backward_pages, 1);
     }
+    /// v0.12.15 阶段 4：回归基准（手动运行）。
+    /// RF_OCR_BENCH_ROOT=<Test 根目录> cargo test ocr_quality::tests::ocr_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn ocr_benchmark() {
+        #[derive(serde::Deserialize)]
+        struct Manifest {
+            entries: Vec<Entry>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Entry {
+            project: String,
+            dir: String,
+            min_coverage: f64,
+            max_backward_jumps: u32,
+            max_chrome_leftovers: usize,
+            exact_page_count: bool,
+        }
+
+        let Ok(root) = std::env::var("RF_OCR_BENCH_ROOT") else { return };
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/ocr/manifest.json");
+        let text = fs::read_to_string(&manifest_path).expect("读取基准 manifest");
+        let manifest: Manifest = serde_json::from_str(&text).expect("解析基准 manifest");
+
+        println!("| entry | result | pages | coverage | backward | leftovers | captions |");
+        println!("| --- | --- | --- | --- | --- | --- | --- |");
+        let mut failures: Vec<String> = Vec::new();
+        for entry in &manifest.entries {
+            let project_root = format!("{root}/{}", entry.project);
+            let health = match audit(&project_root, &entry.dir) {
+                Ok(health) => health,
+                Err(err) => {
+                    failures.push(format!("{}: 审计失败：{err}", entry.dir));
+                    continue;
+                }
+            };
+            let md_max = health.coverage.pages.iter().map(|page| page.page).max().unwrap_or(0);
+            let pages_ok = !entry.exact_page_count || md_max == health.pdf.pages;
+            let coverage_ok = health.coverage.overall >= entry.min_coverage;
+            let order_ok = health.order.backward_jumps <= entry.max_backward_jumps;
+            let chrome_ok = health.chrome.leftovers.len() <= entry.max_chrome_leftovers;
+            let ok = pages_ok && coverage_ok && order_ok && chrome_ok;
+            println!(
+                "| {} | {} | {}/{} | {:.1}% | {} | {} | {}/{} |",
+                entry.dir,
+                if ok { "ok" } else { "FAIL" },
+                md_max,
+                health.pdf.pages,
+                health.coverage.overall * 100.0,
+                health.order.backward_jumps,
+                health.chrome.leftovers.len(),
+                health.captions.matched,
+                health.captions.matched + health.captions.unmatched.len() as u32
+            );
+            if !ok {
+                failures.push(format!(
+                    "{}: pages {md_max}/{}, coverage {:.3}, backward {}, leftovers {}",
+                    entry.dir,
+                    health.pdf.pages,
+                    health.coverage.overall,
+                    health.order.backward_jumps,
+                    health.chrome.leftovers.len()
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "OCR 基准失败：\n{}", failures.join("\n"));
+    }
+
     /// RF_OCR_TEST_ROOT=<项目根> RF_OCR_TEST_DIR=literature/<slug> cargo test audit_real_sample -- --ignored --nocapture
     #[test]
     #[ignore]

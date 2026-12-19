@@ -355,6 +355,83 @@ struct AgentSession: Codable, Identifiable {
     }
 }
 
+// MARK: - OCR 质检 sidecar（桌面写 .rfocr.json，iOS 只读展示）
+
+struct OcrHealthSidecar: Decodable {
+    struct WarningItem: Decodable, Identifiable {
+        let code: String
+        let page: Int?
+        let detail: String?
+        var id: String { "\(code)-\(page ?? 0)-\(detail ?? "")" }
+    }
+
+    struct Coverage: Decodable {
+        struct Page: Decodable { let page: Int; let ratio: Double }
+        let overall: Double?
+        let pages: [Page]?
+    }
+
+    struct Pdf: Decodable {
+        let pages: Int?
+        let hasTextLayer: Bool?
+    }
+
+    struct Structure: Decodable {
+        let headings: Int?
+        let paragraphs: Int?
+        let formulas: Int?
+        let tables: Int?
+        let figureCaptions: Int?
+    }
+
+    struct Provider: Decodable {
+        let source: String?
+        let total: Int?
+        let pages: Int?
+        let withBbox: Int?
+    }
+
+    struct Order: Decodable {
+        let pagesChecked: Int?
+        let twoColumnPages: Int?
+        let backwardJumps: Int?
+    }
+
+    struct Captions: Decodable {
+        struct Brief: Decodable, Identifiable {
+            let kind: String?
+            let label: Int?
+            let page: Int?
+            let block: String?
+            let reason: String?
+            var id: String { block ?? "\(kind ?? "")-\(label ?? 0)-\(page ?? 0)" }
+        }
+        let figures: Int?
+        let tables: Int?
+        let matched: Int?
+        let unmatched: [Brief]?
+        let objects: Int?
+        let objectsWithoutCaption: Int?
+    }
+
+    struct Chrome: Decodable {
+        let headerFooterBlocks: Int?
+        let repeated: [String]?
+        let leftovers: [String]?
+    }
+
+    let status: String?
+    let updatedAt: String?
+    let pdf: Pdf?
+    let coverage: Coverage?
+    let structure: Structure?
+    let provider: Provider?
+    let order: Order?
+    let captions: Captions?
+    let chrome: Chrome?
+    let warnings: [WarningItem]?
+}
+
 struct AgentChatRoute: Identifiable, Hashable {
     let project: ResearchProject
     let sessionID: UUID
