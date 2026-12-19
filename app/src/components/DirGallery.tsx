@@ -659,7 +659,10 @@ export default function DirGallery(props: Props) {
 
   const openFacetAt = (node: BundleNode, index: number) => {
     const f = node.facets[index % Math.max(1, node.facets.length)];
-    if (f) onOpenFile(f.rel);
+    // 设定（v0.12.22）：打开条目默认先开 Markdown；只有没有 Markdown 时才打开点击的 facet（如 PDF）。
+    // 具体打开 PDF 仍可从「更多 → Facets」或翻面后显式选择。
+    const target = node.defaultFacet?.rel ?? f?.rel;
+    if (target) onOpenFile(target);
   };
 
   const flipNext = (node: BundleNode) => {

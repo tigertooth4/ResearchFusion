@@ -9,7 +9,14 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.21（2026-12-19）
+## 当前版本：v0.12.22（2026-12-19）
+
+### 打开条目默认 Markdown
+
+- 设定：打开 literature / notes 条目时默认先开 Markdown（fusion 稿优先），只有没有 Markdown 时才打开 PDF。
+- 桌面卡片封面点击此前打开当前 facet（通常是 PDF 封面），现改为走条目默认 facet；要显式看 PDF 仍可从「更多 → Facets」选择或翻面后在抽屉里打开。iOS 条目点击原本已按「Markdown → PDF → 首个 facet」顺序，无需改动。
+
+## 早前版本：v0.12.21（2026-12-19）
 
 ### 引用悬浮补齐：mdast 转义与连续阅读
 
