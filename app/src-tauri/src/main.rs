@@ -480,6 +480,72 @@ fn image_data_url(root: String, rel: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", b64_encode(&data)))
 }
 
+/// v0.12.16：PDF 首页缩略图快速通道——macOS 走 ImageIO（sips），带磁盘缓存。
+/// 前端卡片画廊优先用它（约 0.2 秒/张），失败再回退 pdf.js。
+/// v0.12.17：异步命令 + spawn_blocking——同步命令在主线程执行，多卡片并发生成时
+/// 会把 UI 卡住（实测点卡片数秒无响应）。
+#[tauri::command]
+async fn pdf_thumb_data_url(root: String, rel: String, max_px: Option<u32>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pdf_thumb_work(&root, &rel, max_px))
+        .await
+        .map_err(|e| format!("缩略图任务异常：{e}"))?
+}
+
+fn pdf_thumb_work(root: &str, rel: &str, max_px: Option<u32>) -> Result<String, String> {
+    let max_px = max_px.unwrap_or(460).clamp(160, 1024);
+    let path = proj_abs(root, rel)?;
+    if !path.is_file() {
+        return Err(format!("找不到文件：{}", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let meta = fs::metadata(&path).map_err(|e| format!("读取文件信息失败：{e}"))?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let mut hasher = DefaultHasher::new();
+        path.to_string_lossy().hash(&mut hasher);
+        mtime.hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        max_px.hash(&mut hasher);
+        let key = format!("{:016x}", hasher.finish());
+        let cache_dir = engine::tools_dir().join("thumbs");
+        fs::create_dir_all(&cache_dir).map_err(|e| format!("创建缩略图缓存目录失败：{e}"))?;
+        let out = cache_dir.join(format!("{key}.jpg"));
+        if !out.is_file() {
+            // 并发渲染同一张时各写各的临时文件，再原子改名，避免读到半截 JPEG
+            let tmp = cache_dir.join(format!("{key}.{}.tmp.jpg", std::process::id()));
+            let status = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z"])
+                .arg(max_px.to_string())
+                .arg(&path)
+                .arg("--out")
+                .arg(&tmp)
+                .status()
+                .map_err(|e| format!("调用 sips 失败：{e}"))?;
+            if !status.success() || !tmp.is_file() {
+                let _ = fs::remove_file(&tmp);
+                return Err("sips 未能生成 PDF 缩略图".to_string());
+            }
+            let data = fs::read(&tmp).map_err(|e| format!("读取缩略图失败：{e}"))?;
+            let _ = fs::rename(&tmp, &out);
+            return Ok(format!("data:image/jpeg;base64,{}", b64_encode(&data)));
+        }
+        let data = fs::read(&out).map_err(|e| format!("读取缩略图失败：{e}"))?;
+        return Ok(format!("data:image/jpeg;base64,{}", b64_encode(&data)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = max_px;
+        Err("当前平台没有原生 PDF 缩略图通道".to_string())
+    }
+}
+
 /// v0.12.1：facet 视频缩略图取首帧用（mp4/webm/mov）。大文件直接拒绝，避免把长视频整体 base64 进内存。
 const MAX_MEDIA_DATA_URL_BYTES: u64 = 32 * 1024 * 1024;
 #[tauri::command]
@@ -3877,6 +3943,7 @@ fn main() {
             note_rebuild_pdf,
             image_finish,
             image_data_url,
+            pdf_thumb_data_url,
             media_data_url,
             pdf_data_url,
             agent::agent_chat,

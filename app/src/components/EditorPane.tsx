@@ -11,7 +11,7 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyHighlights, loadHighlights } from "../lib/fusion";
-import { autoEquationRefs, extractReferences } from "../lib/paper";
+import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
 import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
@@ -178,6 +178,8 @@ function useBlockRefUi(opts: {
   mentionCard?: (slug: string, el: HTMLElement) => { title: string; html: string } | null;
   /** v0.11.78：.md-eqref（公式编号引用 chip）悬停浮窗——显示目标公式；返回 null 不弹 */
   eqRefCard?: (eqSrc: string, el: HTMLElement) => { title: string; html: string } | null;
+  /** v0.12.21：.xref-cite（参考文献引用 chip）悬停浮窗——显示对应文献条目；返回 null 不弹 */
+  citeCard?: (cite: string, el: HTMLElement) => { title: string; html: string } | null;
 }) {
   const [card, setCard] = useState<{ x: number; y: number; title: string; html: string } | null>(null);
   useEffect(() => {
@@ -185,6 +187,23 @@ function useBlockRefUi(opts: {
     if (!el) return;
     void bindBlockRefChips(el, opts.root, opts.rel, opts.noteText());
     const onOver = (e: MouseEvent) => {
+      // v0.12.21：参考文献引用 chip（连续阅读的 [Rog69; Rog68] 等）悬停 → 文献条目浮窗
+      if (opts.citeCard) {
+        const cite = (e.target as HTMLElement).closest<HTMLElement>(".xref-cite");
+        if (cite) {
+          const mc = opts.citeCard(cite.dataset.cite ?? "", cite);
+          if (mc) {
+            const rect = cite.getBoundingClientRect();
+            setCard({
+              x: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 396)),
+              y: rect.bottom + 8,
+              title: mc.title,
+              html: mc.html,
+            });
+            return;
+          }
+        }
+      }
       // v0.11.76：@slug 气泡悬停（文献条目/项目引用详情）
       if (opts.mentionCard) {
         const mention = (e.target as HTMLElement).closest<HTMLElement>(".md-mention");
@@ -232,7 +251,7 @@ function useBlockRefUi(opts: {
     };
     const onOut = (e: MouseEvent) => {
       const t = e.target as HTMLElement;
-      if (t.closest(".md-thmref") || (opts.mentionCard && t.closest(".md-mention")) || (opts.eqRefCard && t.closest(".md-eqref"))) setCard(null);
+      if (t.closest(".md-thmref") || (opts.mentionCard && t.closest(".md-mention")) || (opts.eqRefCard && t.closest(".md-eqref")) || (opts.citeCard && t.closest(".xref-cite"))) setCard(null);
     };
     const onClick = (e: MouseEvent) => {
       const chip = (e.target as HTMLElement).closest<HTMLElement>(".md-thmref");
@@ -1822,6 +1841,17 @@ function mergeDisplayEquationTags(html: string): string {
   return merged ? result + html.slice(cursor) : html;
 }
 
+/** v0.12.21：连续阅读正文里的参考文献 chip（[@Rog69; @Rog68] → 可悬浮的 [Rog69; Rog68]）。 */
+const PREVIEW_CITE_RE = /\[((?:@[A-Za-z0-9_-]+)(?:\s*[;；]\s*@[A-Za-z0-9_-]+){0,23})\]/g;
+function tokenizePreviewCitations(md: string): string {
+  return md.replace(PREVIEW_CITE_RE, (_all, inner: string) => {
+    const keys = inner.split(/[;；]/).map((s) => s.trim().replace(/^@/, "")).filter(Boolean);
+    if (!keys.length) return _all;
+    const label = keys.map((k) => k.replace(/^ref-/, "")).join("; ");
+    return `<span class="xref xref-cite" data-cite="${keys.join(";")}">[${label}]</span>`;
+  });
+}
+
 function NotionPage({
   md,
   rel,
@@ -1882,7 +1912,11 @@ function NotionPage({
       .trimStart();
     // v0.11.76：公式编号自动标签 + 引用 chip（与分页阅读/编辑预览同一管线）——
     // 孤儿 (N) 行吸收、正文 (N)→(@eq:auto-N)，再转成 (N) 可点 chip 式文字
-    const eqTagged = autoEquationRefs(content);
+    // v0.12.21：先把作者-年份裸引用改成 [@Key]，再 token 成带 data-cite 的引用 chip，
+    // 连续阅读才有可悬停的参考文献引用（此前 [Rog69] 只是字面文本）。
+    const refEntries = extractReferences(content).entries;
+    const cited = repairKeyCitations(content, new Set(refEntries.map((e) => e.key)));
+    const eqTagged = autoEquationRefs(tokenizePreviewCitations(cited));
     // v0.11.66：正文里的 @slug 也包成气泡（与分页阅读版同一规则），点击跳转/拉取
     // v0.11.78：必须排除 eq:/fig:/tbl:/sec:/thm: 等 Pandoc 引用前缀——否则 (@eq:auto-1)
     // 的 @eq 被当文献气泡截走（"(@eq" 入泡、":auto-1)" 晾在版面，公式引用悬停失效；
@@ -1937,15 +1971,21 @@ function NotionPage({
   // v0.11.72：块引用 chip 绑定/悬停浮窗/点击跳转（正文渲染后注入，幂等）
   // v0.11.76：正文参考文献条目索引（[@ref-1] 悬停浮窗用：key → 条目文本）
   const citeEntries = useMemo(() => {
-    const m = new Map<string, string>();
+    const m = new Map<string, { key: string; text: string }>();
     try {
       const bodyOnly = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-      for (const e of extractReferences(bodyOnly).entries) m.set(e.key.toLowerCase(), e.text);
+      for (const e of extractReferences(bodyOnly).entries) {
+        const term = { key: e.key, text: e.text };
+        m.set(e.key.toLowerCase(), term);
+        m.set(canonicalCiteKey(e.key), term);
+      }
     } catch {
       /* 无参考文献区：空索引 */
     }
     return m;
   }, [md]);
+  const lookupCiteKey = (key: string) =>
+    citeEntries.get(key.toLowerCase()) ?? citeEntries.get(canonicalCiteKey(key));
   const blockRefCard = useBlockRefUi({
     containerRef: bodyRef,
     rel,
@@ -1955,9 +1995,9 @@ function NotionPage({
     sameFileRel: rel,
     onOpenFile,
     mentionCard: (slug) => {
-      const text = citeEntries.get(slug.toLowerCase());
-      if (text) {
-        return { title: `参考文献 [@${slug}]`, html: `<div class="pc-cite">${esc(text)}</div>` };
+      const hit = lookupCiteKey(slug);
+      if (hit) {
+        return { title: `参考文献 [@${hit.key}]`, html: `<div class="pc-cite">${esc(hit.text)}</div>` };
       }
       const info = mentionMap.get(slug);
       if (info) {
@@ -1967,6 +2007,26 @@ function NotionPage({
         };
       }
       return null;
+    },
+    // v0.12.21：连续阅读引用 chip 悬停 → 条目文本；缺失条目显式提示
+    citeCard: (cite) => {
+      const keys = cite.split(";").map((k) => k.trim()).filter(Boolean);
+      if (!keys.length) return null;
+      const parts: string[] = [];
+      const missing: string[] = [];
+      for (const key of keys) {
+        const hit = lookupCiteKey(key);
+        if (hit) {
+          parts.push(`<div class="pc-cite"><span class="pc-cite-no">[${esc(hit.key)}]</span> ${esc(hit.text)}</div>`);
+        } else {
+          missing.push(key);
+        }
+      }
+      let html = parts.join("");
+      if (missing.length) {
+        html += `<div class="pc-cite" style="opacity:.65">参考文献区未找到：${esc(missing.join("、"))}（可能 OCR 丢失条目）</div>`;
+      }
+      return html ? { title: "参考文献", html } : null;
     },
     // v0.11.78：公式编号引用 chip（(@eq:auto-N)）悬停 → 目标公式浮窗
     eqRefCard: (eqSrc) => {

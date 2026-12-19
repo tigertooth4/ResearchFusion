@@ -377,6 +377,34 @@ export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean }): strin
 }
 
 /**
+ * v0.12.18：卡片缩略图专用轻量渲染——只取文首（约 3.6KB），公式降级为普通文本、
+ * 不触发 KaTeX，图片语法剥离。卡片正反面都会挂载缩略图，整篇论文全量渲染（上百公式）
+ * 会在首屏同步占满主线程，导致点击长时间无响应。
+ */
+export function renderMdThumb(md: string, limit = 3600): string {
+  let head = md.slice(0, limit);
+  const cut = head.lastIndexOf("\n");
+  if (cut > 0) head = head.slice(0, cut);
+  // 未闭合的 ::: 围栏补全，避免把后续内容吞进环境块
+  if (((head.match(/^:::/gm) ?? []).length) % 2 === 1) head += "\n:::";
+  // 图片只留 alt 文本：缩略图最高 30px，不值得解码原图
+  head = head
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<img\b[^>]*>/gi, "");
+  // 公式：保留为普通文本（HTML 实体避免 markdown 再解析），不跑 KaTeX
+  const asText = (tex: string) =>
+    tex.trim().replace(/[&<>*_\[\]`]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const withMath = head
+    .replace(/\$\$([\s\S]*?)\$\$/g, (_m, tex: string) => `\n\n<span class="rf-thumb-eq">${asText(tex)}</span>\n\n`)
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_m, tex: string) => `\n\n<span class="rf-thumb-eq">${asText(tex)}</span>\n\n`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_m, tex: string) => `<span class="rf-thumb-eq">${asText(tex)}</span>`)
+    .replace(/\$([^$\n]+?)\$/g, (_m, tex: string) => `<span class="rf-thumb-eq">${asText(tex)}</span>`)
+    // 截断可能留下未闭合公式定界符：全部转义，确保不会触发 KaTeX
+    .replace(/\$/g, "&#36;");
+  return renderMdHtml(withMath, { promoteEnv: false });
+}
+
+/**
  * 把容器内 `<img data-rh-img>` 的 src 注成 data URL（异步，逐项失败不阻塞整体）。
  * @param baseRel 当前 md 文件的项目相对路径（图片相对它解析）
  */

@@ -539,7 +539,9 @@ private static func fillFullText(body: [String], slugBody: String?) -> [String] 
     guard let slugBody, !slugBody.isEmpty else { return body }
     guard let start = body.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "## 全文" }) else { return body }
     var end = start + 1
-    while end < body.count && !body[end].trimmingCharacters(in: .whitespaces).hasPrefix("## ") { end += 1 }
+    // v0.8.4：只认下一节「读书笔记」；正文小节标题（## 1. Introduction）不能当边界，
+    // 否则每次刷新只替换首节、其余全文反复叠加（与桌面 v0.12.19 同修）。
+    while end < body.count && !body[end].trimmingCharacters(in: .whitespaces).hasPrefix("## 读书笔记") { end += 1 }
     let content = body[(start + 1)..<end].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     let placeholder = content.isEmpty
         || content.contains("PDF → Markdown 转换后填入")

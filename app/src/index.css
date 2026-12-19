@@ -2128,6 +2128,12 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 .rf-md-thumb blockquote { margin: 1px 0; padding-left: 6px; }
 .rf-md-thumb img { max-height: 30px; width: auto; }
 .rf-md-thumb .katex-display { margin: 1px 0; font-size: 8px; overflow: hidden; }
+/* v0.12.18：缩略图公式降级为普通文本（不跑 KaTeX） */
+.rf-md-thumb .rf-thumb-eq {
+  display: inline-block; max-width: 100%; vertical-align: middle;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 7px; opacity: .68;
+}
 .rf-md-thumb table { font-size: 7.5px; }
 /* v0.12.3：卡片封面角标按钮（翻卡 layers / 省略号菜单）——深色半透明圆钮，与 facet 气泡同款底 */
 .rf-card-fab {

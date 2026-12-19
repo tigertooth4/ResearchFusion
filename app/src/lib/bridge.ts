@@ -1474,6 +1474,16 @@ export async function imageDataUrl(root: string, rel: string): Promise<string> {
   return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 }
 
+/** v0.12.16：PDF 首页缩略图快速通道（macOS 原生，带磁盘缓存）；不可用时返回 null 由调用方回退 pdf.js。 */
+export async function pdfThumbDataUrl(root: string, rel: string, maxPx = 460): Promise<string | null> {
+  if (!isTauri) return null;
+  try {
+    return await invoke<string>("pdf_thumb_data_url", { root, rel, maxPx });
+  } catch {
+    return null;
+  }
+}
+
 /** 手写翻牌对照：原图页列表与 PDF 回退源 */
 export async function noteCompareAssets(root: string, rel: string): Promise<NoteCompareAssets> {
   if (isTauri) return invoke<NoteCompareAssets>("note_compare_assets", { root, rel });

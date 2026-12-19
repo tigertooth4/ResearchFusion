@@ -159,25 +159,47 @@ function unwrapMathCitations(body: string): string {
     .join("\n");
 }
 
+export function canonicalCiteKey(key: string): string {
+  return key.toLowerCase().replace(/o/g, "0").replace(/l/g, "1");
+}
+
 /** v0.10.34：作者-年份制裸引用（[W93] / [S83, H02] / $[W93]$）→ [@W93] / [@S83; @H02]。
- *  仅当方括号内所有成分都能配上参考文献区条目 key 才改写（[BDbN21, Proposition 4.5]
- *  这类带说明成分的不动）；老文档无需重新转换即可 hover。 */
-function repairKeyCitations(body: string, keys: Set<string>): string {
+ *  v0.12.20：
+ *  - 一组引用最多 24 个（实测长引用组 11 个被旧上限 8 整体放弃）；
+ *  - OCR 常把 key 里的 0/o、l/1 或大小写认错（AG07→AGo7、Abe09→ABeo9），
+ *    按规范化形式回查文献区 key；
+ *  - 确实缺失条目的 key（OCR 丢条目，如 LZ11/DZ01）也生成 chip，悬浮卡提示「条目缺失」，
+ *    不再因为一个 key 配不上而整组引用保持字面文本；
+ *  - v0.12.21：mdast stringify 会把裸引用的 `[` 转义成 `\[`，改写时一并吞掉反斜杠，
+ *    否则下游 tokenizer 的 `(?<!\\)\[` 守卫不认，@key 反被当成 @slug 气泡。 */
+export function repairKeyCitations(body: string, keys: Set<string>): string {
   if (!keys.size) return body;
+  const canonical = canonicalCiteKey;
+  const byCanonical = new Map<string, string>();
+  for (const key of keys) {
+    const c = canonical(key);
+    if (!byCanonical.has(c)) byCanonical.set(c, key);
+  }
+  const resolve = (part: string): string | null => {
+    if (/^\d+$/.test(part)) return keys.has(`ref-${part}`) ? `ref-${part}` : null;
+    if (keys.has(part)) return part;
+    return byCanonical.get(canonical(part)) ?? null;
+  };
+  // 作者-年份 key 形态（Rog69 / Abe09 / BPS12a / Cas+22）；年份位允许 OCR 的 0→o 混淆。
+  // 纯大写缩写（VV）只在文献区存在时才算。
+  const looksLikeKey = (part: string) => /^[A-Z][A-Za-z+]{0,3}[0-9Oo][0-9Oo][a-z]?$/.test(part);
   const rewrite = (all: string, inner: string) => {
     const parts = inner.split(/[,，;；]/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.length || parts.length > 8) return all;
-    // v0.10.95：数字引用 [n] 配上数字条目（key 为 ref-n）同样改写——Ferapontov 1991 的
-    // "LITERATURE CITED" 旧稿（转换期 repair_citations 不认识该标题，正文 [28] 未改写）
-    // 不重转也能悬浮；数字成分映射为 ref-n 后再判定，作者-年份 key 行为不变
-    const mapped = parts.map((p) => (/^\d+$/.test(p) && keys.has(`ref-${p}`) ? `ref-${p}` : p));
-    if (!mapped.every((p) => keys.has(p))) return all;
-    return `[@${mapped.join("; @")}]`;
+    if (!parts.length || parts.length > 24) return all;
+    // 每个成分要么能配上条目，要么看起来就是作者-年份 key；否则（正文说明、公式等）不动
+    if (!parts.every((p) => resolve(p) !== null || looksLikeKey(p))) return all;
+    return `[@${parts.map((p) => resolve(p) ?? p).join("; @")}]`;
   };
-  const re = /\[((?:[A-Za-z0-9_-]+)(?:\s*[,，;；]\s*[A-Za-z0-9_-]+){0,7})\]/g;
+  // `\\?`：裸引用在 mdast 归一化后可能带着 `\[` 转义，改写时去掉它
+  const re = /\\?\[((?:[A-Za-z0-9_+.-]+)(?:\s*[,，;；]\s*[A-Za-z0-9_+.-]+){0,23})\]/g;
   // v0.10.40：与 unwrapMathCitations 同款宽容——$ [W93] $ / $\[W93\]$ 等变体先在此改写
   const mathBare = new RegExp(
-    `\\$\\s*(?:\\\\\\[|\\[)\\s*((?:[A-Za-z0-9_-]+)(?:\\s*[,，;；]\\s*[A-Za-z0-9_-]+){0,7})\\s*(?:\\\\\\]|\\])\\s*\\$`,
+    `\\$\\s*(?:\\\\\\[|\\[)\\s*((?:[A-Za-z0-9_+.-]+)(?:\\s*[,，;；]\\s*[A-Za-z0-9_+.-]+){0,23})\\s*(?:\\\\\\]|\\])\\s*\\$`,
     "g"
   );
   return outsideMath(
@@ -477,7 +499,7 @@ function inlineTokens(md: string, ctx: Ctx): string {
   const cite = (s: string) =>
     // v0.11.76：`[` 带反斜杠转义（mdast stringify 残留等）不 token 化——否则产出
     // `\<span…`，marked 按转义字面量渲染，标签裸出成纯文本
-    s.replace(/(?<!\\)\[((?:@[A-Za-z0-9_-]+\s*[;；]?\s*){1,8})\]/g, (all, inner: string) => {
+    s.replace(/(?<!\\)\[((?:@[A-Za-z0-9_-]+\s*[;；]?\s*){1,24})\]/g, (all, inner: string) => {
       const keys = inner.split(/;|；/).map((x) => x.trim().replace(/^@/, "")).filter(Boolean);
       if (!keys.length) return all;
       const nos = keys.map((k) => ctx.citeNo(k));

@@ -1,8 +1,20 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.3**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.5**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.3（2026-12-19）
+## 当前版本：v0.8.5（2026-12-19）
+
+### 阅读器同步作者-年份引用识别
+
+- 共享阅读管线获得桌面 v0.12.20 的引用修复：长引用组上限 24、OCR key 变体容错、缺失条目 chip 与「未找到」悬浮提示。
+
+## 早前版本：v0.8.4（2026-12-19）
+
+### 修复 fusion 全文重复叠加
+
+- `fillFullText` 的「## 全文」段边界此前停在任何 `## 小节标题`；每次迁移只替换首节、其余全文与新副本叠加。现在只认下一节「## 读书笔记」（与桌面 v0.12.19 同修），正文小节标题不再误当边界。
+
+## 早前版本：v0.8.3（2026-12-19）
 
 ### 文献页只读 OCR 质检
 

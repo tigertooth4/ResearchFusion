@@ -60,7 +60,10 @@ function fillFullText(bodyLines: string[], slugBody: string | null): string[] {
   const start = lines.findIndex((line) => /^##\s*全文\s*$/.test(line.trim()));
   if (start < 0) return lines;
   let end = start + 1;
-  while (end < lines.length && !/^##\s+/.test(lines[end].trim())) end += 1;
+  // v0.12.19：段落边界只认融合稿的下一节「读书笔记」。正文里的 `## 1. Introduction`
+  // 之类小节标题不能当边界——否则每次刷新只替换首节，其余全文被保留并反复叠加
+  //（实测全部 fusion 文件重复成 10 倍以上）。
+  while (end < lines.length && !/^##\s*读书笔记\s*$/.test(lines[end].trim())) end += 1;
   const content = lines.slice(start + 1, end).join("\n").trim();
   const placeholder =
     content === "" ||

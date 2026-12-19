@@ -5,6 +5,7 @@ import {
   imageDataUrl,
   mediaDataUrl,
   pdfDataUrl,
+  pdfThumbDataUrl,
   pickFolder,
   projList,
   projWrite,
@@ -27,7 +28,7 @@ import {
   type ViewMode,
 } from "../lib/bundleMeta";
 import { FAVS_CHANGED_EVENT, loadFavs, notifyFavsChanged, saveFavs, toggleFavIn } from "../lib/favorites";
-import { renderMdHtml, hydrateImages } from "../lib/markdownRender";
+import { renderMdThumb } from "../lib/markdownRender";
 import { splitFrontMatter } from "../lib/frontMatter";
 import type { FsItem, PdfEngine } from "../lib/types";
 import FileTypeIcon from "./FileTypeIcon";
@@ -60,14 +61,17 @@ interface Props {
   refreshTree: number;
 }
 
-/** v0.11.96 起：PDF 首页缩略图（pdf.js 渲染），模块级缓存。 */
+/** v0.11.96 起：PDF 首页缩略图（pdf.js 渲染），模块级缓存。
+ *  v0.12.16：macOS 先走 Rust 原生 sips 快速通道（带磁盘缓存），失败再回退 pdf.js。 */
 const pdfThumbCache = new Map<string, Promise<string | null>>();
 
-function pdfThumb(root: string, rel: string): Promise<string | null> {
-  const key = `${root}::${rel}`;
+function pdfThumb(root: string, rel: string, mtime?: number): Promise<string | null> {
+  const key = `${root}::${rel}::${mtime ?? 0}`;
   let cached = pdfThumbCache.get(key);
   if (!cached) {
     cached = (async () => {
+      const fast = await pdfThumbDataUrl(root, rel, 460);
+      if (fast) return fast;
       const pdfjs = await import("pdfjs-dist");
       const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
       pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -106,10 +110,10 @@ function mdText(root: string, rel: string, mtime?: number): Promise<string | nul
   return cached;
 }
 
-/** Markdown facet 真渲染缩略图（复用正文渲染管线；只读、懒加载、按 rel+mtime 缓存）。 */
+/** Markdown facet 缩略图（v0.12.18：只渲染文首、公式降级为文本，不跑 KaTeX——
+ *  卡片正反面同时挂载，整篇全量渲染会阻塞主线程导致点击无响应）。 */
 function MarkdownThumb({ root, rel, mtime }: { root: string; rel: string; mtime?: number }) {
   const [text, setText] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     let dead = false;
     setText(null);
@@ -120,12 +124,8 @@ function MarkdownThumb({ root, rel, mtime }: { root: string; rel: string; mtime?
   }, [root, rel, mtime]);
   const html = useMemo(() => {
     if (!text) return "";
-    return renderMdHtml(splitFrontMatter(text).body, { promoteEnv: false });
+    return renderMdThumb(splitFrontMatter(text).body);
   }, [text]);
-  useEffect(() => {
-    const el = ref.current;
-    if (el && html) void hydrateImages(el, root, rel).catch(() => {});
-  }, [html, root, rel]);
   if (!html) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-1" style={{ background: "color-mix(in oklab, var(--accent) 8%, transparent)", color: "var(--accent)" }}>
@@ -134,7 +134,7 @@ function MarkdownThumb({ root, rel, mtime }: { root: string; rel: string; mtime?
       </div>
     );
   }
-  return <div ref={ref} className="rf-md-thumb md-preview" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="rf-md-thumb md-preview" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 const videoUrlCache = new Map<string, Promise<string | null>>();
@@ -215,7 +215,7 @@ function FacetThumb({ root, facet, node }: { root: string; facet: BundleFacet | 
         .then((u) => !dead && setUrl(u))
         .catch(() => {});
     } else if (facet.kind === "pdf") {
-      void pdfThumb(root, facet.rel).then((u) => {
+      void pdfThumb(root, facet.rel, node.modifiedAt).then((u) => {
         if (!dead && u) setUrl(u);
       });
     }

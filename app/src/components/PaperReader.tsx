@@ -633,12 +633,18 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
       let html = "";
       let title = "";
       if (citeKey) {
-        const parts = citeKey.split(";").map((k) => {
+        // v0.12.20：缺失条目的 key 也显示「未找到」提示——OCR 丢条目时引用不再是死文本
+        const keys = citeKey.split(";").map((k) => k.trim()).filter(Boolean);
+        const parts = keys.map((k) => {
           const c = symbols.cites.get(k);
           return c ? `<div class="pc-cite"><span class="pc-cite-no">[${c.no}]</span> ${c.text}</div>` : null;
         }).filter(Boolean);
-        if (!parts.length) return;
+        const missing = keys.filter((k) => !symbols.cites.get(k));
+        if (!parts.length && !missing.length) return;
         html = parts.join("");
+        if (missing.length) {
+          html += `<div class="pc-cite" style="opacity:.65">参考文献区未找到：${missing.join("、")}（可能 OCR 丢失条目）</div>`;
+        }
         title = "参考文献";
       } else if (ref) {
         const t = symbols.targets.get(ref);
