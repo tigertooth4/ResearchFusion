@@ -167,6 +167,22 @@ export interface OcrHealthLite {
     worstPage?: number | null;
     worstPageJumps: number;
   };
+  captions?: {
+    source: string;
+    figures: number;
+    tables: number;
+    matched: number;
+    unmatched: Array<{ kind: string; label?: number | null; page: number; block: string; reason: string }>;
+    duplicateLabels: string[];
+    missingNumbers: string[];
+    objects: number;
+    objectsWithoutCaption: number;
+  };
+  chrome?: {
+    headerFooterBlocks: number;
+    repeated: string[];
+    leftovers: string[];
+  };
   rawBlocksRel?: string | null;
   providerBlocksRel?: string | null;
 }
@@ -179,6 +195,18 @@ export async function ocrAudit(root: string, dirRel: string): Promise<OcrHealthL
 export async function ocrHealth(root: string, dirRel: string): Promise<OcrHealthLite | null> {
   if (!isTauri) return null;
   return invoke<OcrHealthLite | null>("ocr_health", { root, dirRel });
+}
+
+export interface ChromeFixResult {
+  removed: string[];
+  count: number;
+  health: OcrHealthLite;
+}
+
+/** 显式修复：删除残留跑动页眉/页脚独立行并重新质检（会修改磁盘 Markdown）。 */
+export async function ocrApplyChromeFix(root: string, dirRel: string): Promise<ChromeFixResult> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持质检修复");
+  return invoke<ChromeFixResult>("ocr_apply_chrome_fix", { root, dirRel });
 }
 
 export async function projRename(

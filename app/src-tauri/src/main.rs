@@ -705,6 +705,13 @@ fn ocr_health(root: String, dir_rel: String) -> Result<Option<serde_json::Value>
     }
 }
 
+/// 显式修复：删除残留的跑动页眉/页脚独立行，并重新质检。
+#[tauri::command]
+fn ocr_apply_chrome_fix(root: String, dir_rel: String) -> Result<serde_json::Value, String> {
+    let fix = ocr_quality::apply_chrome_fix(&root, &dir_rel)?;
+    serde_json::to_value(fix).map_err(|e| e.to_string())
+}
+
 // ---------- Zotero 文献导入 ----------
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -3844,6 +3851,7 @@ fn main() {
             search::git_log,
             ocr_audit,
             ocr_health,
+            ocr_apply_chrome_fix,
             search::git_show_names,
             search::git_show_file,
             search::git_restore_file,

@@ -1795,6 +1795,9 @@ fn norm_loose(s: &str) -> String {
 }
 
 /// 在 md[from..] 里按候选顺序定位某页页首文本，返回其在 md 中的字节偏移。
+/// v0.12.12：候选必须落在行首（允许前缀只有 Markdown 标记/编号，如 "## "）。
+/// 否则页首是半句续行（"second Hamiltonian structure when this is done.]"）时，
+/// 会先命中上一页正文中间的同样短语，把页标整体前移（实测 ferapontov1992 页 6/7）。
 fn locate_start(md: &str, cands: &[String], from: usize) -> Option<usize> {
     for cand in cands {
         let needle = norm_loose(cand);
@@ -1803,21 +1806,47 @@ fn locate_start(md: &str, cands: &[String], from: usize) -> Option<usize> {
             continue;
         }
         let hay = norm_loose(&md[from..]);
-        let Some(rel_bytes) = hay.find(&head) else { continue };
-        let rel_chars = hay[..rel_bytes].chars().count();
-        // 宽松归一化字符计数 → 原始字节偏移（跳过空白字符）
-        let mut count = 0usize;
-        for (i, ch) in md[from..].char_indices() {
-            if ch.is_whitespace() {
-                continue;
+        let mut search = 0usize;
+        while let Some(rel_bytes) = hay[search..].find(&head) {
+            let rel_chars = hay[..search + rel_bytes].chars().count();
+            if let Some(pos) = md_byte_at_norm_index(&md[from..], rel_chars) {
+                let pos = from + pos;
+                // 行首（仅标记前缀）命中，或命中在 display math 块内（由调用方回退到 $$ 行首）
+                let inside_math = !line_prefix_is_markers(md, pos)
+                    && md[..pos].matches("$$").count() % 2 == 1;
+                if line_prefix_is_markers(md, pos) || inside_math {
+                    return Some(pos);
+                }
             }
-            if count == rel_chars {
-                return Some(from + i);
+            search += rel_bytes + head.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            if search >= hay.len() {
+                break;
             }
-            count += 1;
         }
     }
     None
+}
+
+/// 宽松归一化下标（跳过空白后的字符序号）→ 原始字节偏移
+fn md_byte_at_norm_index(slice: &str, rel_chars: usize) -> Option<usize> {
+    let mut count = 0usize;
+    for (i, ch) in slice.char_indices() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if count == rel_chars {
+            return Some(i);
+        }
+        count += 1;
+    }
+    None
+}
+
+/// 命中位置所在行、命中点之前是否只有标记/编号/符号（不含任何字母或 CJK）。
+/// 行中命中于正常正文里（前缀含字母）判为 false——那不是页首。
+fn line_prefix_is_markers(md: &str, pos: usize) -> bool {
+    let line_start = md[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    !md[line_start..pos].chars().any(char::is_alphabetic)
 }
 
 /// 剥掉全文已有的 <!-- page N of M --> 注释行（重建前调用，防止旧碎片页标混入正文块）
@@ -9863,8 +9892,10 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
             {"page_num":2,"blocks":[{"content":"第三页的开头段落 gamma"}]}
         ]}}}}}"#;
         let out = oxr_markdown_with_page_marks(md, body);
-        assert!(out.contains("<!-- page 1 of 2 -->"), "缺第 1 页锚点：{out}");
-        assert!(out.contains("<!-- page 2 of 2 -->"), "缺第 2 页锚点：{out}");
+        // v0.12.9 语义：合并页只省略边界、保留原页号，总页数 = 物理页数
+        assert!(out.contains("<!-- page 1 of 3 -->"), "缺第 1 页锚点：{out}");
+        assert!(out.contains("<!-- page 3 of 3 -->"), "缺第 3 页锚点：{out}");
+        assert!(!out.contains("<!-- page 2 of 3 -->"), "被合并页不应有边界：{out}");
     }
 
     #[test]
@@ -10090,6 +10121,22 @@ Let me verify case by case. Actually the signs look wrong. Let me reconsider the
     fn has_multi_page_marks_detects_single_anchor() {
         assert!(!has_multi_page_marks("<!-- page 1 of 7 -->\n\nabc"));
         assert!(has_multi_page_marks("<!-- page 1 of 7 -->\n\na\n\n<!-- page 2 of 7 -->\n\nb"));
+    }
+
+    #[test]
+    fn locate_start_rejects_mid_sentence_fragment() {
+        let md = "Both Hamiltonian structures can be readily rewritten. For example, the second Hamiltonian structure\n\nWe turn to the main case.";
+        let cands = vec!["second Hamiltonian structure when this is done.]".to_string()];
+        assert_eq!(locate_start(md, &cands, 0), None);
+        let next = vec!["We turn to the main case.".to_string()];
+        assert!(locate_start(md, &next, 0).is_some());
+    }
+
+    #[test]
+    fn locate_start_accepts_heading_marker_prefix() {
+        let md = "## 2. Main result\n\nbody text";
+        let cands = vec!["2. Main result".to_string()];
+        assert_eq!(locate_start(md, &cands, 0), Some(md.find("2. Main").unwrap()));
     }
 
     #[test]

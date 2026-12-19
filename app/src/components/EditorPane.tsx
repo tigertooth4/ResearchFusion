@@ -13,7 +13,7 @@ import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyHighlights, loadHighlights } from "../lib/fusion";
 import { autoEquationRefs, extractReferences } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel } from "../lib/citeKey";
@@ -3209,6 +3209,28 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     }
   }, [ocrDir, ocrBusy, project.root, onInfo, onError]);
 
+  // v0.12.13：显式修复——删除残留跑动页眉/页脚独立行（先确认，再重新质检）
+  const applyChromeFix = useCallback(async () => {
+    if (!ocrDir || ocrBusy) return;
+    const lines = ocrState?.chrome?.leftovers ?? [];
+    if (lines.length === 0) return;
+    const ok = window.confirm(
+      `将从文稿中删除以下独立行（引擎判定为跑动页眉/页脚）：\n\n${lines.join("\n")}\n\n此操作会修改磁盘上的 Markdown。继续？`,
+    );
+    if (!ok) return;
+    setOcrBusy(true);
+    try {
+      const result = await ocrApplyChromeFix(project.root, ocrDir);
+      setOcrState(result.health);
+      onChanged();
+      onInfo?.(result.count > 0 ? `已移除 ${result.count} 行残留页眉/页脚` : "没有可删除的残留行");
+    } catch (error) {
+      onError(`修复失败：${String(error)}`);
+    } finally {
+      setOcrBusy(false);
+    }
+  }, [ocrDir, ocrBusy, ocrState, project.root, onChanged, onInfo, onError]);
+
   // v0.10.57：Typora 原版 Markdown 样式复刻——按 (主题, 配色) 把作用域 CSS 注入 <style>。
   // 有效配色（无效 id 回退默认）决定 data-ethp，注入文本与属性选择器一一对应。
   const eth = getEditorTheme(editorTheme);
@@ -3816,6 +3838,29 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                   </span>
                 </p>
               )}
+              {ocrState.captions && ocrState.captions.figures + ocrState.captions.tables > 0 && (
+                <p
+                  className="flex justify-between gap-3 py-0.5"
+                  title={`对象 ${ocrState.captions.objects}，未配对图注 ${ocrState.captions.unmatched.length}，无图注对象 ${ocrState.captions.objectsWithoutCaption}`}
+                >
+                  <span>图注</span>
+                  <span style={{ color: ocrState.captions.unmatched.length > 0 ? "#d97706" : undefined }}>
+                    图 {ocrState.captions.figures} · 表 {ocrState.captions.tables} · 配对{" "}
+                    {ocrState.captions.matched} · 未配对 {ocrState.captions.unmatched.length}
+                  </span>
+                </p>
+              )}
+              {ocrState.chrome && ocrState.chrome.headerFooterBlocks > 0 && (
+                <p
+                  className="flex justify-between gap-3 py-0.5"
+                  title={ocrState.chrome.repeated.length > 0 ? `跑动页眉：${ocrState.chrome.repeated.join("；")}` : undefined}
+                >
+                  <span>页眉页脚</span>
+                  <span style={{ color: ocrState.chrome.leftovers.length > 0 ? "#d97706" : undefined }}>
+                    {ocrState.chrome.headerFooterBlocks} 块 · 残留 {ocrState.chrome.leftovers.length} 行
+                  </span>
+                </p>
+              )}
               {(ocrState.warnings?.length ?? 0) > 0 && (
                 <div className="my-1 border-t border-[var(--border)]" />
               )}
@@ -3834,6 +3879,16 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             </p>
           )}
           <div className="my-1 border-t border-[var(--border)]" />
+          {ocrState && (ocrState.chrome?.leftovers.length ?? 0) > 0 && (
+            <button
+              className="notion-menu-item"
+              disabled={ocrBusy || !!activeTab?.dirty}
+              title={activeTab?.dirty ? "请先保存当前文稿，避免修复被覆盖" : undefined}
+              onClick={() => void applyChromeFix()}
+            >
+              清除残留页眉/页脚（{ocrState.chrome?.leftovers.length ?? 0} 行）
+            </button>
+          )}
           <button className="notion-menu-item" disabled={ocrBusy} onClick={() => void runOcrAudit()}>
             {ocrBusy ? "质检中…" : "重新质检"}
           </button>
