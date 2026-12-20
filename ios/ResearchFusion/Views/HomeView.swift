@@ -28,6 +28,8 @@ struct PadBarChrome {
     let edge: PadBarEdge
     /// 松手吸附后回写全局停靠边（AppStorage）。
     let onCommitEdge: (PadBarEdge) -> Void
+    /// iPhone 底部弹层关闭后再执行导航，避免弹层与推入页面同时切换。
+    var onPanelDismiss: () -> Void = {}
 }
 
 /// v0.8.2：侧栏开关（放详情列导航栏左上角，由 HomeView 显式逐层下发）。
@@ -60,7 +62,8 @@ struct PadBarHost: View {
                 quickNote: chrome.quickNote,
                 askAI: chrome.askAI,
                 arrowEdge: edge.popoverArrow,
-                onDock: { target in dock(to: target) }
+                onDock: { target in dock(to: target) },
+                onPanelDismiss: chrome.onPanelDismiss
             )
             .background(
                 GeometryReader { proxy in
@@ -150,6 +153,7 @@ struct PadBarHost: View {
 /// v0.8.2：停靠坞本体（手柄 + 按钮 + 停靠菜单）。菜单只挂按钮区，手柄仅用于拖动。
 /// 「速记」按钮由宿主本层拥有 popover——面板从按钮处弹出，方向随停靠边。
 struct PadDockBar: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let axis: Axis
     let leading: AnyView
     let trailing: AnyView
@@ -157,6 +161,7 @@ struct PadDockBar: View {
     let askAI: AnyView
     let arrowEdge: Edge
     let onDock: (PadBarEdge) -> Void
+    let onPanelDismiss: () -> Void
     @State private var showQuickNote = false
     @State private var showAskAI = false
 
@@ -180,7 +185,10 @@ struct PadDockBar: View {
                 .accessibilityLabel("问 AI")
                 .popover(isPresented: $showAskAI, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
                     askAI
-                        .presentationCompactAdaptation(.popover)
+                        .presentationCompactAdaptation(.sheet)
+                }
+                .onChange(of: showAskAI) { _, showing in
+                    if !showing { onPanelDismiss() }
                 }
                 Button {
                     showQuickNote = true
@@ -191,7 +199,10 @@ struct PadDockBar: View {
                 .accessibilityLabel("速记")
                 .popover(isPresented: $showQuickNote, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
                     quickNote
-                        .presentationCompactAdaptation(.popover)
+                        .presentationCompactAdaptation(.sheet)
+                }
+                .onChange(of: showQuickNote) { _, showing in
+                    if !showing { onPanelDismiss() }
                 }
                 trailing
             }
@@ -234,7 +245,7 @@ struct PadDockBar: View {
                 .font(.system(size: 10, weight: .medium))
         }
         .foregroundStyle(active ? Color.accentColor : Color.primary)
-        .frame(width: 58, height: 50)
+        .frame(width: horizontalSizeClass == .compact ? 44 : 58, height: 50)
         .background(active ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
     }
@@ -372,6 +383,8 @@ struct HomeView: View {
     /// v0.8.1：全局悬浮条的「新建笔记」（项目上下文中常驻可用）。
     @State private var showGlobalNewNote = false
     @State private var globalNoteName = ""
+    /// v0.8.7：iPhone 当前项目上下文，供全局悬浮条新建笔记、速记和问 AI 默认选中。
+    @State private var phoneContextProjectID: UUID?
 
     // MARK: - iPad 桌面构型状态（v0.7.0）
 
@@ -429,11 +442,19 @@ struct HomeView: View {
         quickTool = .askAI
     }
 
+    /// 两端统一的全局工具条项目上下文；iPhone 由当前推入页维护。
+    private var currentContextProject: ResearchProject? {
+        if horizontalSizeClass == .regular { return padActiveProject }
+        if let id = phoneContextProjectID { return store.project(id: id) }
+        return nil
+    }
+
     private func createGlobalNote() {
-        guard let project = padActiveProject else { return }
+        guard let project = currentContextProject else { return }
         let name = globalNoteName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let file = store.createMarkdown(project: project, name: name) else { return }
         globalNoteName = ""
+        phoneContextProjectID = project.id
         activeDocument = DocumentRoute(project: project, file: file)
     }
 
@@ -613,25 +634,50 @@ struct HomeView: View {
             content
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                 .navigationBarHidden(true)
+                .onAppear { phoneContextProjectID = nil }
+                .overlay { PadBarHost(chrome: phoneBarChrome) }
                 .navigationDestination(for: ResearchProject.self) { project in
-                    ProjectDetailView(projectID: project.id)
+                    ProjectDetailView(projectID: project.id, padBar: phoneBarChrome)
+                        .onAppear { phoneContextProjectID = project.id }
                 }
                 .navigationDestination(for: FavoriteGalleryRoute.self) { route in
                     if store.project(id: route.projectID) != nil {
-                        SubdirGalleryView(projectID: route.projectID, dirRel: route.rel)
+                        SubdirGalleryView(projectID: route.projectID, dirRel: route.rel, padBar: phoneBarChrome)
+                            .onAppear { phoneContextProjectID = route.projectID }
                     }
                 }
                 .navigationDestination(item: $activeDocument) { route in
-                    DocumentView(project: route.project, file: route.file)
+                    DocumentView(project: route.project, file: route.file, padBar: phoneBarChrome)
+                        .onAppear { phoneContextProjectID = route.project.id }
                 }
                 .navigationDestination(item: $activeChat) { route in
-                    AgentChatView(route: route)
-                }
-                .overlay(alignment: .bottom) {
-                    quickToolsBar()
-                        .padding(.bottom, 10)
+                    AgentChatView(route: route, padBar: phoneBarChrome)
+                        .onAppear { phoneContextProjectID = route.project.id }
                 }
         }
+    }
+
+    /// v0.8.7：iPhone 与 iPad 共用悬浮条、速记和原位 AI 面板；窄屏自动改为底部弹层。
+    private var phoneBarChrome: PadBarChrome {
+        PadBarChrome(
+            leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal, includeAI: false)),
+            leadingVertical: AnyView(quickToolLeading(axis: .vertical, includeAI: false)),
+            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
+            trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
+            quickNote: AnyView(
+                PadQuickNotePanel(initialProject: currentContextProject) { route in
+                    pendingDocument = route
+                }
+            ),
+            askAI: AnyView(
+                PadAskAIPanel(initialProject: currentContextProject) { route in
+                    pendingDocument = route
+                }
+            ),
+            edge: padBarEdge,
+            onCommitEdge: { padBarEdge = $0 },
+            onPanelDismiss: openPendingDestination
+        )
     }
 
     // MARK: - iPad 桌面构型（v0.7.0）
@@ -1349,7 +1395,7 @@ struct HomeView: View {
         layout {
             // v0.8.1：项目上下文（项目页 / 子目录 / 文档）常驻「新建笔记」，
             // 与桌面工具坞一致；首页（无项目上下文）不显示。
-            if padActiveProject != nil {
+            if currentContextProject != nil {
                 Button {
                     showGlobalNewNote = true
                 } label: {
@@ -1443,7 +1489,7 @@ struct HomeView: View {
                 .font(.system(size: 10, weight: .medium))
         }
         .foregroundStyle(active ? Color.accentColor : Color.primary)
-        .frame(width: 58, height: 50)
+        .frame(width: horizontalSizeClass == .compact ? 44 : 58, height: 50)
         .background(
             active ? Color.accentColor.opacity(0.12) : Color.clear,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)

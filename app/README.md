@@ -3,18 +3,31 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.8.2，iPhone/iPad 同一 App；iPad 宽屏启用桌面构型——可收起侧栏＋详情列＋悬浮工具条；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.8.7，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.22（2026-12-19）
+## 当前版本：v0.12.23（2026-12-19）
+
+### 阅读器去掉融合稿空白首页 + iOS 属性区对齐桌面
+
+- 新增 `stripFusionWrapper`：分页阅读、连续阅读与 iOS 共享阅读器跳过融合稿的存储包装「`# 标题` + `## 全文`」，不再出现只有标题和「全文」二字的首页；正文自身标题与「读书笔记」原样保留。
+- iPad 阅读器属性区改为桌面 Notion 风格：行前类型图标、引用 chip、无卡片边框、底部分隔线；保持只读。
+
+## 早前版本：v0.12.22（2026-12-19）
 
 ### 打开条目默认 Markdown
 
 - 设定：打开 literature / notes 条目时默认先开 Markdown（fusion 稿优先），只有没有 Markdown 时才打开 PDF。
 - 桌面卡片封面点击此前打开当前 facet（通常是 PDF 封面），现改为走条目默认 facet；要显式看 PDF 仍可从「更多 → Facets」选择或翻面后在抽屉里打开。iOS 条目点击原本已按「Markdown → PDF → 首个 facet」顺序，无需改动。
+
+### 同批交付：iOS v0.8.7（iPhone 对齐 iPad 交互）
+
+- iPhone 首页、项目、子目录、文档和 AI 页复用 iPad 的可拖动四边停靠悬浮条，项目页旧底栏去重，项目上下文支持「新建笔记」。
+- 两端共用单行速记与原位连续 AI 面板：扫描、文字/语音速记、滑动取消/保存、AI 语音转写、清空与导出 Markdown 均一致；iPhone 自动使用窄屏底部弹层，iPad 保持原位弹泡。
+- 本批桌面功能与版本号不变；`package-lock.json` 根版本同步补齐为桌面 v0.12.22。
 
 ## 早前版本：v0.12.21（2026-12-19）
 

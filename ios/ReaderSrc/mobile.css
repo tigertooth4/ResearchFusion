@@ -48,11 +48,16 @@ button { color: var(--accent); background: var(--paper); border: 1px solid var(-
 .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 5px 0; -webkit-overflow-scrolling: touch; }
 .eq-block { position: relative; }
 .eqno, .figno, .tblno { color: var(--muted); }
-.mobile-fm { margin: 0 0 16px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
-.md-fm-row { display: grid; grid-template-columns: minmax(76px, auto) 1fr; gap: 10px; padding: 5px 0; font-size: 13px; }
-.md-fm-key { color: var(--muted); }
-.md-fm-value { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* v0.8.8：与桌面 FrontMatterEditor 同款的 Notion 属性区——无卡片边框、行前图标、引用 chip。 */
+.mobile-fm { margin: 0 0 18px; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.mobile-fm::after { content: ""; display: block; height: 1px; margin-top: 12px; background: var(--line); }
+.md-fm-row { display: grid; grid-template-columns: 18px minmax(76px, auto) 1fr; align-items: start; gap: 8px; padding: 4px 0; font-size: 13px; }
+.md-fm-icon { display: flex; padding-top: 2px; color: var(--muted); }
+.md-fm-icon svg { width: 15px; height: 15px; }
+.md-fm-key { padding-top: 1px; color: var(--muted); font-weight: 600; }
+.md-fm-value { overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink); }
 .md-fm-chip, .md-cite-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.md-fm-cite { color: var(--accent); }
 .md-fence { margin: 1em 0; padding: 10px 14px; border-left: 3px solid color-mix(in srgb, var(--accent) 60%, var(--line)); border-radius: 5px; background: color-mix(in srgb, var(--accent) 4%, var(--paper)); }
 .md-fence-label { margin-bottom: 5px; color: var(--accent); font-weight: 650; }
 .md-fence-body > p:first-child { margin-top: 0; }

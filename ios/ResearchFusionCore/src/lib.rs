@@ -204,7 +204,7 @@ pub mod engine {
                 ));
             }
         }
-        let result = pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key)?;
+        let result = pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key, "", "")?;
         // 桌面端在转换完成事件中调用同一补标算法；iOS 在共享核心内收尾，避免遗漏。
         // 转换产物已经落盘，补标的 best-effort 失败不把成功转换改报为失败。
         let _ = crate::mobile_blocks_label_backfill_work(root, Some(&result.md_path));

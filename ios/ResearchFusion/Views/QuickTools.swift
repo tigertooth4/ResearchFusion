@@ -815,6 +815,7 @@ struct DocumentScannerRepresentable: UIViewControllerRepresentable {
 struct PadQuickNotePanel: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let onOpen: (DocumentRoute) -> Void
 
     @State private var project: ResearchProject?
@@ -854,7 +855,10 @@ struct PadQuickNotePanel: View {
             inputRow
         }
         .padding(14)
-        .frame(width: 470)
+        .frame(width: horizontalSizeClass == .compact ? nil : 470)
+        .frame(maxWidth: .infinity)
+        .presentationDetents([.height(260), .medium, .large])
+        .presentationDragIndicator(.visible)
         .animation(.easeOut(duration: 0.15), value: recorderStarted)
         .disabled(isSaving)
         .overlay {
@@ -862,6 +866,12 @@ struct PadQuickNotePanel: View {
         }
         .onAppear {
             if project == nil { project = store.sortedProjects.first }
+        }
+        .onDisappear {
+            cancelVoiceArm()
+            if recorder.isRecording { _ = recorder.stop() }
+            voiceStartedAt = nil
+            recorderStarted = false
         }
         .fullScreenCover(isPresented: $showScanner) {
             DocumentScannerRepresentable { images in saveScannedImages(images) }
@@ -1233,6 +1243,7 @@ struct PadQuickNotePanel: View {
 struct PadAskAIPanel: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let onOpen: (DocumentRoute) -> Void
 
     @State private var project: ResearchProject?
@@ -1271,10 +1282,16 @@ struct PadAskAIPanel: View {
             inputRow
         }
         .padding(12)
-        .frame(width: panelWidth, height: panelHeight)
+        .frame(
+            width: horizontalSizeClass == .compact ? nil : panelWidth,
+            height: horizontalSizeClass == .compact ? nil : panelHeight
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .animation(.easeOut(duration: 0.15), value: recorderStarted)
-        .overlay(alignment: .trailing) { widthHandle }
-        .overlay(alignment: .bottom) { heightHandle }
+        .overlay(alignment: .trailing) { if horizontalSizeClass == .regular { widthHandle } }
+        .overlay(alignment: .bottom) { if horizontalSizeClass == .regular { heightHandle } }
         .onAppear {
             if project == nil { project = store.sortedProjects.first }
         }
@@ -1282,6 +1299,7 @@ struct PadAskAIPanel: View {
             session = nil
         }
         .onDisappear {
+            cancelVoiceArm()
             if voice.isRecording { voice.stop() }
             typeTask?.cancel()
         }

@@ -124,15 +124,44 @@ document.addEventListener("click", (event) => {
   }
 });
 
-function appendFrontMatterRow(section: HTMLElement, key: string, value: unknown) {
+function propertyKind(key: string, value: unknown): "list" | "date" | "id" | "link" | "text" {
+  const k = key.toLowerCase();
+  if (Array.isArray(value) || /tags?|authors?|refs?/.test(k)) return "list";
+  if (/date|year|time|created|edited/.test(k)) return "date";
+  if (/arxiv|doi|id|cite|ref/.test(k)) return "id";
+  if (/url|link|site/.test(k)) return "link";
+  return "text";
+}
+
+/** 与桌面 FrontMatterEditor 的 PropertyIcon 同款 20×20 线性图标。 */
+function propertyIconSvg(kind: "list" | "date" | "id" | "link" | "text"): string {
+  const paths: Record<string, string> = {
+    list: '<path d="M7 5h9M7 10h9M7 15h9"/><path d="M3.5 5h.01M3.5 10h.01M3.5 15h.01" stroke-width="2.4"/>',
+    date: '<rect x="3" y="4.5" width="14" height="12" rx="2"/><path d="M6.5 2.8v3.4M13.5 2.8v3.4M3 8.5h14"/>',
+    id: '<path d="M5 3.5H3.5v13H5M15 3.5h1.5v13H15"/><path d="M8 6v8M11.5 6v8"/>',
+    link: '<path d="m8.2 11.8 3.6-3.6M7 13.5l-1 1a2.8 2.8 0 0 1-4-4l3-3a2.8 2.8 0 0 1 4 0M13 6.5l1-1a2.8 2.8 0 0 1 4 4l-3 3a2.8 2.8 0 0 1-4 0" transform="translate(-.5 -.5) scale(.96)"/>',
+    text: '<path d="M4 5V3.5h12V5M10 3.5v13M7 16.5h6"/>',
+  };
+  return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[kind]}</svg>`;
+}
+
+function appendFrontMatterRow(section: HTMLElement, key: string, value: unknown, cite = false) {
   const row = document.createElement("div");
   row.className = "md-fm-row";
+  const icon = document.createElement("span");
+  icon.className = "md-fm-icon";
+  icon.innerHTML = propertyIconSvg(cite ? "id" : propertyKind(key, value));
   const name = document.createElement("span");
   name.className = "md-fm-key";
   name.textContent = key;
   const content = document.createElement("span");
   content.className = "md-fm-value";
-  if (Array.isArray(value)) {
+  if (cite) {
+    const chip = document.createElement("span");
+    chip.className = "md-fm-chip md-fm-cite";
+    chip.textContent = frontMatterEditText(value);
+    content.appendChild(chip);
+  } else if (Array.isArray(value)) {
     for (const item of value) {
       const chip = document.createElement("span");
       chip.className = "md-fm-chip";
@@ -142,7 +171,7 @@ function appendFrontMatterRow(section: HTMLElement, key: string, value: unknown)
   } else {
     content.textContent = frontMatterEditText(value);
   }
-  row.append(name, content);
+  row.append(icon, name, content);
   section.appendChild(row);
 }
 
@@ -155,7 +184,7 @@ function mobileFrontMatter(source: string, baseRel: string): HTMLElement | null 
   if (data.error) appendFrontMatterRow(section, "Frontmatter", `解析失败：${data.error}`);
   for (const field of data.fields) appendFrontMatterRow(section, field.key, field.value);
   const citeKey = citeKeyOfRel(baseRel);
-  if (citeKey) appendFrontMatterRow(section, "引用", citeKey);
+  if (citeKey) appendFrontMatterRow(section, "引用", citeKey, true);
   return section.childElementCount > 0 ? section : null;
 }
 

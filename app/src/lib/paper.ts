@@ -69,6 +69,20 @@ export interface PaperDoc {
 
 // Frontmatter 的解析、编辑与序列化统一在 frontMatter.ts；分页正文只取拆分后的 body。
 
+/** v0.12.23：融合稿正文开头的 `# 标题` + `## 全文` 是存储包装，不是论文内容。
+ *  阅读器直接去掉这一层，避免出现只有「标题 + 全文」的空白首页；正文自身
+ *  （含 `::: {.title}`）与 `## 读书笔记` 原样保留。 */
+export function stripFusionWrapper(body: string): string {
+  const lines = body.split(/\r?\n/);
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i += 1;
+  if (i >= lines.length || !/^#\s+\S/.test(lines[i].trim())) return body;
+  let j = i + 1;
+  while (j < lines.length && !lines[j].trim()) j += 1;
+  if (j >= lines.length || lines[j].trim() !== "## 全文") return body;
+  return lines.slice(j + 1).join("\n").replace(/^\n+/, "");
+}
+
 // ---------- 参考文献区解析 ----------
 
 interface RefEntry { key: string; text: string }
@@ -925,7 +939,7 @@ function normalizeCrossPageFences(md: string): string {
 
 export function renderPaper(text: string): PaperDoc {
   const { body: rawBody } = splitFrontMatter(text);
-  const { body: body0, entries } = extractReferences(rawBody);
+  const { body: body0, entries } = extractReferences(stripFusionWrapper(rawBody));
   // v0.10.80：渲染期不再做公式自动识别（孤儿编号行 / $$ 块首 (N) / 行内编号提升 / 正文 (N)→@eq）。
   // 用户定案精简：没加 {#eq:…} 标签的公式一律原样渲染；编号与引用一律以转换期写进 md 的
   // {#eq:auto-N} / (@eq:auto-N) 为准（标签剥离见 stripLabels，编号显示与引用回填见 postProcessPaper）。

@@ -309,7 +309,7 @@ struct ProjectDetailView: View {
         .listStyle(.insetGrouped)
         .refreshable { reload() }
         .safeAreaInset(edge: .bottom) {
-            if horizontalSizeClass == .compact {
+            if horizontalSizeClass == .compact && padBar == nil {
                 HStack {
                     Spacer(minLength: 0)
                     actionBar
@@ -563,7 +563,7 @@ struct ProjectDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .safeAreaInset(edge: .bottom) {
-            if horizontalSizeClass == .compact {
+            if horizontalSizeClass == .compact && padBar == nil {
                 HStack {
                     Spacer(minLength: 0)
                     actionBar
