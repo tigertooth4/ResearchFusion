@@ -192,7 +192,7 @@ function VideoThumb({ root, rel, mtime }: { root: string; rel: string; mtime?: n
       dead = true;
     };
   }, [root, rel, mtime]);
-  if (url) return <img src={url} alt="" className="h-full w-full object-cover" draggable={false} />;
+  if (url) return <img src={url} alt="" className="h-full w-full object-cover object-top" draggable={false} />;
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-1" style={{ background: "color-mix(in oklab, var(--accent) 10%, transparent)", color: "var(--accent)" }}>
       <span className="scale-[1.8]"><FileTypeIcon fileName={rel} /></span>
@@ -223,7 +223,7 @@ function FacetThumb({ root, facet, node }: { root: string; facet: BundleFacet | 
       dead = true;
     };
   }, [root, facet]);
-  if (url) return <img src={url} alt="" className="h-full w-full object-cover" draggable={false} />;
+  if (url) return <img src={url} alt="" className="h-full w-full object-cover object-top" draggable={false} />;
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-1" style={{ background: "color-mix(in oklab, var(--accent) 8%, transparent)", color: "var(--accent)" }}>
       <span className="scale-[1.8]"><FileTypeIcon fileName={facet?.rel ?? node.rel} /></span>
@@ -1080,7 +1080,7 @@ export default function DirGallery(props: Props) {
             </button>
           </div>
         ) : (
-          <div className="mx-auto grid max-w-5xl grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="mx-auto grid max-w-5xl grid-cols-2 items-start gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {orderedNodes.map((node) => {
               if (node.nodeType === "container") {
                 // v0.12.3：容器卡片与条目卡片同构（封面角标 + 标题 + 信息行），目录角标取代 facet 气泡
@@ -1116,9 +1116,9 @@ export default function DirGallery(props: Props) {
               return (
                 <div key={node.rel} className={`rf-flip ${backUp ? "is-flipped" : ""}`}>
                   <div className="rf-flip-inner" style={{ transform: `rotateY(${spin * 180}deg)` }}>
-                    {/* 正面（spin 偶数时朝向用户） */}
-                    <div className="rf-flip-face rf-gallery-card flex w-full flex-col text-left">
-                      <div className="relative h-28 w-full shrink-0 overflow-hidden">
+                    {/* 正面（spin 偶数时朝向用户）；整卡 A4 高：上 3/4 缩略图，下 1/4 文献信息 */}
+                    <div className="rf-flip-face rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "3fr 1fr", aspectRatio: "210 / 297" }}>
+                      <div className="relative min-h-0 w-full overflow-hidden">
                         <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, frontIndex)} title={front ? front.rel : node.rel}>
                           <FacetThumb root={root} facet={front} node={node} />
                         </button>
@@ -1137,12 +1137,13 @@ export default function DirGallery(props: Props) {
                           <LayersIcon />
                         </button>
                       </div>
-                      <div className="flex min-h-0 flex-1 flex-col px-2 py-1.5">
+                      <div className="flex min-h-0 flex-col overflow-hidden px-2 py-1.5">
+                        {front && <p className="truncate text-[9px]" style={{ color: "var(--ink-tertiary)" }}>{front.rel.split("/").pop()}</p>}
                         <button className="min-w-0 text-left" onClick={() => openNode(node)} title={node.rel}>
                           <p className="truncate text-[12px] font-medium" style={{ color: "var(--ink)" }}>{node.displayName}</p>
                         </button>
                         {/* @slug 气泡与右侧省略号同一行 */}
-                        <div className="mt-0.5 flex items-center gap-1">
+                        <div className="mt-0.5 flex min-h-0 items-center gap-1">
                           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">{slugChips(node)}</div>
                           <button className="icon-button h-4 w-4 shrink-0" onClick={(e) => openMenu(e, node)} title="更多操作" aria-label={`${node.displayName} 更多操作`}>
                             <EllipsisIcon />
@@ -1152,9 +1153,9 @@ export default function DirGallery(props: Props) {
                       </div>
                     </div>
 
-                    {/* 背面（spin 奇数时朝向用户；与正面同构） */}
-                    <div className="rf-flip-face rf-flip-back rf-gallery-card flex flex-col">
-                      <div className="relative h-28 w-full shrink-0 overflow-hidden">
+                    {/* 背面（spin 奇数时朝向用户；与正面同构，整卡 A4 高） */}
+                    <div className="rf-flip-face rf-flip-back rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "3fr 1fr", aspectRatio: "210 / 297" }}>
+                      <div className="relative min-h-0 w-full overflow-hidden">
                         <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, backIndex)} title={back ? back.rel : node.rel}>
                           <FacetThumb root={root} facet={back} node={node} />
                         </button>
@@ -1173,11 +1174,12 @@ export default function DirGallery(props: Props) {
                           <LayersIcon />
                         </button>
                       </div>
-                      <div className="flex min-h-0 flex-1 flex-col px-2 py-1.5">
+                      <div className="flex min-h-0 flex-col overflow-hidden px-2 py-1.5">
+                        {back && <p className="truncate text-[9px]" style={{ color: "var(--ink-tertiary)" }}>{back.rel.split("/").pop()}</p>}
                         <button className="min-w-0 text-left" onClick={() => openNode(node)} title={node.rel}>
                           <p className="truncate text-[12px] font-medium" style={{ color: "var(--ink)" }}>{node.displayName}</p>
                         </button>
-                        <div className="mt-0.5 flex items-center gap-1">
+                        <div className="mt-0.5 flex min-h-0 items-center gap-1">
                           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">{slugChips(node)}</div>
                           <button className="icon-button h-4 w-4 shrink-0" onClick={(e) => openMenu(e, node)} title="更多操作" aria-label={`${node.displayName} 更多操作`}>
                             <EllipsisIcon />

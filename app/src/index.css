@@ -1417,7 +1417,7 @@ a.xref { text-decoration: none; }
 .pb-example { border-left-color: var(--paper-kind-ex, var(--paper-accent)); background: var(--paper-kind-ex-bg, var(--paper-block-bg)); }
 /* 论文标题块（::: {.title}）：一级 headline，居中（v0.10.16） */
 .pb-title { text-align: center; margin: 0.3em 0 0.8em; }
-.pb-title h1 { font-size: 1.72em; line-height: 1.35; margin: 0; }
+.pb-title h1 { font-size: 2.05em; line-height: 1.3; margin: 0; }
 /* 摘要块（::: {.abstract}）：与定理块同族但样式区分，字号略小（v0.10.16） */
 .pb-abstract { border-left-color: var(--paper-ink-2); background: transparent; }
 .pb-abstract .pb-block-title { color: var(--paper-ink-2); }
@@ -2052,17 +2052,15 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
    transform 过渡与悬浮位移（见下方 .rf-flip .rf-gallery-card 守卫）。
    v0.12.6：用户要求每次点击只翻 180°——旋转角改由内联 transform 累计（spin×180°），
    不再用「转到 180° 再转回 0°」的两段翻面，.is-flipped 仅保留给指针命中断。 */
-.rf-flip { position: relative; min-height: 190px; perspective: 900px; }
+.rf-flip { position: relative; perspective: 900px; }
 .rf-flip-inner {
-  position: absolute;
-  inset: 0;
+  display: grid;
   transform-style: preserve-3d;
   -webkit-transform-style: preserve-3d;
   transition: transform 320ms ease;
 }
 .rf-flip-face {
-  position: absolute;
-  inset: 0;
+  grid-area: 1 / 1;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }

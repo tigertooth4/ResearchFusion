@@ -83,6 +83,37 @@ export function stripFusionWrapper(body: string): string {
   return lines.slice(j + 1).join("\n").replace(/^\n+/, "");
 }
 
+/** v0.12.24：SoMark 偶尔把扉页元数据当作正文写进第 1 页（`---` + title/authors + `---`），
+ *  阅读器把它当正文渲染成裸 YAML。这里剔除所有「含 title/authors 等键的页内 --- 块」，
+ *  只影响显示，不改盘。 */
+export function stripStrayMetaBlocks(body: string): string {
+  const lines = body.split(/\r?\n/);
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].trim() === "---") {
+      let close = -1;
+      let looksMeta = false;
+      const limit = Math.min(lines.length, i + 41);
+      for (let j = i + 1; j < limit; j += 1) {
+        const t = lines[j].trim();
+        if (/^(title|authors?|year|doi|zotero_key|imported|status|type)\s*:/.test(t)) looksMeta = true;
+        if (t === "---") {
+          close = j;
+          break;
+        }
+      }
+      if (looksMeta && close > i) {
+        i = close + 1;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+    i += 1;
+  }
+  return out.join("\n");
+}
+
 // ---------- 参考文献区解析 ----------
 
 interface RefEntry { key: string; text: string }
@@ -939,7 +970,7 @@ function normalizeCrossPageFences(md: string): string {
 
 export function renderPaper(text: string): PaperDoc {
   const { body: rawBody } = splitFrontMatter(text);
-  const { body: body0, entries } = extractReferences(stripFusionWrapper(rawBody));
+  const { body: body0, entries } = extractReferences(stripStrayMetaBlocks(stripFusionWrapper(rawBody)));
   // v0.10.80：渲染期不再做公式自动识别（孤儿编号行 / $$ 块首 (N) / 行内编号提升 / 正文 (N)→@eq）。
   // 用户定案精简：没加 {#eq:…} 标签的公式一律原样渲染；编号与引用一律以转换期写进 md 的
   // {#eq:auto-N} / (@eq:auto-N) 为准（标签剥离见 stripLabels，编号显示与引用回填见 postProcessPaper）。

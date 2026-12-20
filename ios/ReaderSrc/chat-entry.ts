@@ -2,7 +2,7 @@
 // 与正文阅读器共用 app/src/lib/markdownRender.ts 同一条渲染管线（公式、围栏、环境标签一致），
 // 但去掉了分页/目录/交叉引用浮层：气泡是宽度固定、高度自适应的小页面，
 // 渲染完成后通过 rfChatHeight 把内容高度回报给原生层，由 SwiftUI 调整 web 视图高度。
-import { renderMdHtml } from "../../app/src/lib/markdownRender";
+import { normalizeEscapedLatex, renderMdHtml } from "../../app/src/lib/markdownRender";
 
 interface ChatRenderPayload {
   source: string;
@@ -42,7 +42,7 @@ window.renderChatMarkdown = (payload) => {
     document.body.classList.toggle("on-accent", payload.onAccent);
     const host = document.getElementById("chat-content");
     if (!host) return { ok: false, error: "chat-content 容器缺失" };
-    host.innerHTML = renderMdHtml(payload.source);
+    host.innerHTML = renderMdHtml(normalizeEscapedLatex(payload.source));
     if (!heightObserver) {
       heightObserver = new ResizeObserver(reportHeight);
       heightObserver.observe(host);

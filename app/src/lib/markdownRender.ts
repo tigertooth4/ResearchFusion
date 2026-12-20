@@ -338,6 +338,12 @@ function normalizeDisplayMath(md: string): string {
   return out.join("\n");
 }
 
+/** v0.12.25：AI 偶发把 LaTeX 命令写成 `\\int`（双反斜杠），KaTeX 会把 `\\` 当换行。
+ *  仅在数学段内把「双反斜杠 + 字母」收敛为单反斜杠；真实换行 `\\` 后通常不是字母。 */
+export function normalizeEscapedLatex(src: string): string {
+  return src.replace(/(\$\$[\s\S]*?\$\$|\$[^$\n]*\$)/g, (math) => math.replace(/\\\\(?=[A-Za-z])/g, "\\"));
+}
+
 /** Markdown body → HTML（marked + KaTeX + 图片占位 + Pandoc 围栏块） */
 /** v0.11.76：promoteEnv=false 的调用方（paper.ts 内部、renderPreviewDoc 可编辑视图）——
  *  提升是渲染期虚构，绝不允许经 editableHtmlToBody 回写进用户 md */

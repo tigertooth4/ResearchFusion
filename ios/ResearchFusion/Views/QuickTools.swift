@@ -1,4 +1,9 @@
 import SwiftUI
+
+extension Notification.Name {
+    /// iPad 自定义悬浮层面板关闭（无 popover dismiss 环境）。
+    static let padPanelClose = Notification.Name("rf.padPanelClose")
+}
 import AVFoundation
 import PDFKit
 import Photos
@@ -812,10 +817,97 @@ struct DocumentScannerRepresentable: UIViewControllerRepresentable {
 /// iPad 专用速记面板（popover，从停靠坞「速记」按钮处按工具坞方向弹出）：
 /// 顶部左侧关闭、中间标题、右侧项目选择（默认当前主视图项目）；
 /// 底部从左到右：扫描 / 长条输入（短按文字、长按语音、右端轻点唤出键盘、右端长按显示麦克风与波形）/ 发送。
+/// 仅在 iPhone 上应用 sheet detents；iPad popover 完全不受 detent 尺寸影响。
+private struct PadPanelSheetChrome: ViewModifier {
+    let isPad: Bool
+    let detents: Set<PresentationDetent>
+
+    func body(content: Content) -> some View {
+        if isPad {
+            content
+        } else {
+            content
+                .presentationDetents(detents)
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+/// v0.8.10：速记/问 AI 面板的共享会话缓存——关闭 popover 后重新打开仍保留上一次问答。
+@MainActor
+private final class PadAskAICache {
+    static let shared = PadAskAICache()
+    var sessions: [UUID: AgentSession] = [:]
+    var drafts: [UUID: String] = [:]
+}
+
+/// v0.8.10：把宽度/高度拖拽手柄放到「远离停靠工具条」的两条邻边上。
+/// 底部停靠 → 上边 + 右边；顶部 → 下边 + 右边；左侧 → 上边 + 右边；右侧 → 上边 + 左边。
+private struct PanelEdgeHandles: View {
+    let barEdge: PadBarEdge
+    @Binding var width: CGFloat
+    @Binding var height: CGFloat
+    var minWidth: CGFloat = 520
+    var maxWidth: CGFloat = 1280
+    var minHeight: CGFloat = 180
+    var maxHeight: CGFloat = 720
+    @State private var widthBase: CGFloat?
+    @State private var heightBase: CGFloat?
+
+    private var horizontalAlignment: Alignment { barEdge == .right ? .leading : .trailing }
+    private var verticalAlignment: Alignment { barEdge == .top ? .bottom : .top }
+
+    var body: some View {
+        ZStack {
+            Color.clear
+                .allowsHitTesting(false)
+                .overlay(alignment: horizontalAlignment) { widthHandle }
+                .overlay(alignment: verticalAlignment) { heightHandle }
+        }
+    }
+
+    private var widthHandle: some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.28))
+            .frame(width: 5, height: 44)
+            .padding(horizontalAlignment == .leading ? .leading : .trailing, 2)
+            .contentShape(Rectangle().size(width: 22, height: 60))
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if widthBase == nil { widthBase = width }
+                        let delta = horizontalAlignment == .trailing ? value.translation.width : -value.translation.width
+                        width = min(max((widthBase ?? width) + delta, minWidth), maxWidth)
+                    }
+                    .onEnded { _ in widthBase = nil }
+            )
+            .accessibilityLabel("拖动调整宽度")
+    }
+
+    private var heightHandle: some View {
+        Capsule()
+            .fill(Color.secondary.opacity(0.28))
+            .frame(width: 44, height: 5)
+            .padding(verticalAlignment == .bottom ? .bottom : .top, 2)
+            .contentShape(Rectangle().size(width: 60, height: 22))
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if heightBase == nil { heightBase = height }
+                        let delta = verticalAlignment == .bottom ? value.translation.height : -value.translation.height
+                        height = min(max((heightBase ?? height) + delta, minHeight), maxHeight)
+                    }
+                    .onEnded { _ in heightBase = nil }
+            )
+            .accessibilityLabel("拖动调整高度")
+    }
+}
+
 struct PadQuickNotePanel: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let barEdge: PadBarEdge
     let onOpen: (DocumentRoute) -> Void
 
     @State private var project: ResearchProject?
@@ -834,31 +926,45 @@ struct PadQuickNotePanel: View {
     @State private var finger: CGPoint = .zero
     @State private var inputSize: CGSize = .zero
     @State private var voiceSelection: VoiceArcSelection?
+    @State private var panelWidth: CGFloat = 820
+    @State private var panelHeight: CGFloat = 360
     @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
 
     private enum VoiceArcSelection { case cancel, save }
 
-    init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
+    init(initialProject: ResearchProject?, barEdge: PadBarEdge = .bottom, onOpen: @escaping (DocumentRoute) -> Void) {
+        self.barEdge = barEdge
         self.onOpen = onOpen
         _project = State(initialValue: initialProject)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            // v0.8.2：长按录音后，抽屉上方出现「取消 / 保存」两个圆弧按钮，
-            // 手指划到左侧取消、划到右侧保存（按钮随手势高亮）。
-            if recorderStarted || voiceSelection != nil {
-                arcStrip
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+        GeometryReader { geo in
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                // v0.8.2：长按录音后，抽屉上方出现「取消 / 保存」两个圆弧按钮，
+                // 手指划到左侧取消、划到右侧保存（按钮随手势高亮）。
+                if recorderStarted || voiceSelection != nil {
+                    arcStrip
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+                Spacer(minLength: 8)
+                inputRow
             }
-            inputRow
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
         .padding(14)
-        .frame(width: horizontalSizeClass == .compact ? nil : 470)
-        .frame(maxWidth: .infinity)
-        .presentationDetents([.height(260), .medium, .large])
-        .presentationDragIndicator(.visible)
+        .frame(
+            width: UIDevice.current.userInterfaceIdiom == .pad ? panelWidth : nil,
+            height: UIDevice.current.userInterfaceIdiom == .pad ? panelHeight : nil
+        )
+        .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? nil : .infinity)
+        .overlay {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                PanelEdgeHandles(barEdge: barEdge, width: $panelWidth, height: $panelHeight)
+            }
+        }
+        .modifier(PadPanelSheetChrome(isPad: UIDevice.current.userInterfaceIdiom == .pad, detents: [.height(260), .medium, .large]))
         .animation(.easeOut(duration: 0.15), value: recorderStarted)
         .disabled(isSaving)
         .overlay {
@@ -884,7 +990,10 @@ struct PadQuickNotePanel: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: {
+            Button {
+                dismiss()
+                NotificationCenter.default.post(name: .padPanelClose, object: nil)
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
                     .frame(width: 26, height: 26)
@@ -1244,6 +1353,7 @@ struct PadAskAIPanel: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    let barEdge: PadBarEdge
     let onOpen: (DocumentRoute) -> Void
 
     @State private var project: ResearchProject?
@@ -1251,10 +1361,8 @@ struct PadAskAIPanel: View {
     @State private var input = ""
     @State private var isSending = false
     @State private var errorMessage: String?
-    @State private var panelWidth: CGFloat = 560
-    @State private var panelHeight: CGFloat = 420
-    @State private var widthBase: CGFloat?
-    @State private var heightBase: CGFloat?
+    @State private var panelWidth: CGFloat = 820
+    @State private var panelHeight: CGFloat = 460
     @StateObject private var voice = VoiceInputController()
     @FocusState private var inputFocused: Bool
     @State private var recorderStarted = false
@@ -1266,7 +1374,8 @@ struct PadAskAIPanel: View {
 
     private enum AIVoiceArc { case cancel, transcribe }
 
-    init(initialProject: ResearchProject?, onOpen: @escaping (DocumentRoute) -> Void) {
+    init(initialProject: ResearchProject?, barEdge: PadBarEdge = .bottom, onOpen: @escaping (DocumentRoute) -> Void) {
+        self.barEdge = barEdge
         self.onOpen = onOpen
         _project = State(initialValue: initialProject)
     }
@@ -1281,24 +1390,54 @@ struct PadAskAIPanel: View {
             }
             inputRow
         }
-        .padding(12)
+        .padding(UIDevice.current.userInterfaceIdiom == .pad ? 10 : 12)
         .frame(
-            width: horizontalSizeClass == .compact ? nil : panelWidth,
-            height: horizontalSizeClass == .compact ? nil : panelHeight
+            width: UIDevice.current.userInterfaceIdiom == .pad ? panelWidth : nil,
+            height: UIDevice.current.userInterfaceIdiom == .pad ? panelHeight : nil
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? nil : .infinity, maxHeight: UIDevice.current.userInterfaceIdiom == .pad ? nil : .infinity)
+        .modifier(PadPanelSheetChrome(isPad: UIDevice.current.userInterfaceIdiom == .pad, detents: [.medium, .large]))
         .animation(.easeOut(duration: 0.15), value: recorderStarted)
-        .overlay(alignment: .trailing) { if horizontalSizeClass == .regular { widthHandle } }
-        .overlay(alignment: .bottom) { if horizontalSizeClass == .regular { heightHandle } }
+        .overlay {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                PanelEdgeHandles(barEdge: barEdge, width: $panelWidth, height: $panelHeight, minHeight: 300, maxHeight: 760)
+            }
+        }
         .onAppear {
             if project == nil { project = store.sortedProjects.first }
+            restoreCachedChat()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RF_DEBUG_ASKAI_DEMO"] == "1", session == nil {
+                var demo = AgentSession(title: "demo")
+                demo.messages = [
+                    AgentMessage(role: .user, content: "请解释 **Hamiltonian 系统** 与公式 $H(u,p)=0$。"),
+                    AgentMessage(role: .assistant, content: #"""
+### 要点
+
+- 行内公式：$\int_0^1 x^2\,dx=\frac13$
+- 向量：$\vec v=(u^1,u^2)$
+- 文献引用：`[@Rog69]`
+
+展示公式：
+
+$$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
+
+双反斜杠容错：$$\\int_0^{\\infty} e^{-x^2}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}$$
+
+> 这是一段引用块，**粗体**、*斜体* 与 `代码` 都应正常渲染。
+"""#),
+                ]
+                session = demo
+            }
+            #endif
         }
-        .onChange(of: project) { _, _ in
-            session = nil
+        .onChange(of: project) { oldValue, newValue in
+            if let oldValue { saveCachedChat(projectID: oldValue.id) }
+            session = newValue.flatMap { PadAskAICache.shared.sessions[$0.id] }
+            input = newValue.flatMap { PadAskAICache.shared.drafts[$0.id] } ?? ""
         }
         .onDisappear {
+            saveCachedChat(projectID: project?.id)
             cancelVoiceArm()
             if voice.isRecording { voice.stop() }
             typeTask?.cancel()
@@ -1312,7 +1451,10 @@ struct PadAskAIPanel: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: {
+            Button {
+                dismiss()
+                NotificationCenter.default.post(name: .padPanelClose, object: nil)
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
                     .frame(width: 26, height: 26)
@@ -1360,6 +1502,9 @@ struct PadAskAIPanel: View {
 
     private struct MessageRow: View {
         let message: AgentMessage
+        @Environment(\.colorScheme) private var colorScheme
+        /// v0.8.11：气泡改用离线 chat 页面渲染 Markdown/KaTeX，高度由 rfChatHeight 回传。
+        @State private var contentHeight: CGFloat = 22
 
         var body: some View {
             let isUser = message.role == .user
@@ -1368,15 +1513,19 @@ struct PadAskAIPanel: View {
                 if !isUser {
                     avatar(symbol: "cpu.fill", background: Color(uiColor: .secondarySystemGroupedBackground))
                 }
-                Text(message.content)
-                    .font(.system(size: 13))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        isUser ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
+                ChatMarkdownView(
+                    source: message.content,
+                    dark: colorScheme == .dark,
+                    onAccent: isUser,
+                    contentHeight: $contentHeight
+                )
+                .frame(height: contentHeight)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    isUser ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
                 if isUser {
                     avatar(symbol: "person.crop.circle.fill", background: Color.accentColor.opacity(0.18))
                 } else {
@@ -1632,42 +1781,6 @@ struct PadAskAIPanel: View {
         }
     }
 
-    // MARK: 尺寸手柄
-
-    private var widthHandle: some View {
-        Capsule()
-            .fill(Color.secondary.opacity(0.28))
-            .frame(width: 5, height: 44)
-            .padding(.trailing, 2)
-            .contentShape(Rectangle().size(width: 22, height: 60))
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        if widthBase == nil { widthBase = panelWidth }
-                        panelWidth = min(max((widthBase ?? panelWidth) + value.translation.width, 380), 780)
-                    }
-                    .onEnded { _ in widthBase = nil }
-            )
-            .accessibilityLabel("拖动调整宽度")
-    }
-
-    private var heightHandle: some View {
-        Capsule()
-            .fill(Color.secondary.opacity(0.28))
-            .frame(width: 44, height: 5)
-            .padding(.bottom, 2)
-            .contentShape(Rectangle().size(width: 60, height: 22))
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        if heightBase == nil { heightBase = panelHeight }
-                        panelHeight = min(max((heightBase ?? panelHeight) + value.translation.height, 260), 680)
-                    }
-                    .onEnded { _ in heightBase = nil }
-            )
-            .accessibilityLabel("拖动调整高度")
-    }
-
     // MARK: 发送 / 保存 / 清空
 
     private func send() {
@@ -1716,9 +1829,25 @@ struct PadAskAIPanel: View {
         }
     }
 
+    private func restoreCachedChat() {
+        guard let project else { return }
+        if session == nil { session = PadAskAICache.shared.sessions[project.id] }
+        if input.isEmpty { input = PadAskAICache.shared.drafts[project.id] ?? "" }
+    }
+
+    private func saveCachedChat(projectID: UUID?) {
+        guard let projectID else { return }
+        PadAskAICache.shared.sessions[projectID] = session
+        PadAskAICache.shared.drafts[projectID] = input
+    }
+
     private func clearChat() {
         session = nil
         input = ""
         typeTask?.cancel()
+        if let project {
+            PadAskAICache.shared.sessions[project.id] = nil
+            PadAskAICache.shared.drafts[project.id] = nil
+        }
     }
 }

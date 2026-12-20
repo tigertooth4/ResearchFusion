@@ -577,21 +577,26 @@ struct ProjectDetailView: View {
     private func bundleCard(_ node: FileNode, project: ResearchProject) -> some View {
         let original = originalNode(node.relativePath) ?? node
         let kind = node.bundleKind
-        return VStack(alignment: .leading, spacing: 0) {
-            BundleCover(project: project, node: original)
-                .frame(height: 110)
+        return GeometryReader { geo in
+            VStack(alignment: .leading, spacing: 0) {
+                BundleCover(project: project, node: original)
+                    .frame(width: geo.size.width, height: geo.size.height * 0.75)
+                    .clipped()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(node.bundleDisplayName)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    Text(kind == "literature" ? "文献" : kind == "note" ? "手写笔记" : "条目")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(width: geo.size.width, height: geo.size.height * 0.25, alignment: .topLeading)
                 .clipped()
-            VStack(alignment: .leading, spacing: 2) {
-                Text(node.bundleDisplayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(2)
-                Text(kind == "literature" ? "文献" : kind == "note" ? "手写笔记" : "条目")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
         }
+        .aspectRatio(210.0 / 297.0, contentMode: .fit)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { bundleContextMenu(node, project: project) }
@@ -2397,6 +2402,7 @@ private struct SubdirBundleCard: View {
     private var nextFacet: RFBundleFacet? { facets.count < 2 ? nil : facets[(facetPos + 1) % facets.count] }
 
     var body: some View {
+        GeometryReader { geo in
         VStack(alignment: .leading, spacing: 0) {
             // 封面：类型气泡左上 · layers 翻卡右上。
             // v0.7.9：封面正反双面 + rotation3DEffect 旋转翻面；气泡与翻卡按钮不随封面旋转。
@@ -2412,7 +2418,7 @@ private struct SubdirBundleCard: View {
                             .allowsHitTesting(flipped)
                     }
                 }
-                .frame(height: 110)
+                .frame(width: geo.size.width, height: geo.size.height * 0.75)
                 .clipped()
                 .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0))
                 if let displayFacet {
@@ -2438,10 +2444,17 @@ private struct SubdirBundleCard: View {
                     .padding(5)
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
+                if let displayFacet {
+                    Text((displayFacet.id as NSString).lastPathComponent)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 Text(node.bundleDisplayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(2)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
                 // v0.7.8：@slug 气泡与右侧省略号菜单同一行
                 HStack(spacing: 4) {
                     HStack(spacing: 3) {
@@ -2500,8 +2513,12 @@ private struct SubdirBundleCard: View {
                 .lineLimit(1)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
+            .frame(width: geo.size.width, height: geo.size.height * 0.25, alignment: .topLeading)
+            .clipped()
         }
+        }
+        .aspectRatio(210.0 / 297.0, contentMode: .fit)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
         .task(id: original.relativePath) {
@@ -2570,9 +2587,21 @@ private struct FacetCover: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+                if facet?.kind == "pdf" {
+                    // 3/4 缩略图区域：按宽度铺满并从页面顶部裁切，保留标题/页眉
+                    GeometryReader { g in
+                        let scale = max(g.size.width / max(1, image.size.width), g.size.height / max(1, image.size.height))
+                        Image(uiImage: image)
+                            .resizable()
+                            .frame(width: image.size.width * scale, height: image.size.height * scale)
+                            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+                            .clipped()
+                    }
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
             } else if facet?.kind == "markdown", !markdownLines.isEmpty {
                 MarkdownPageThumbnail(lines: markdownLines)
             } else {
@@ -2584,6 +2613,8 @@ private struct FacetCover: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .task(id: facet?.id ?? "empty") { load() }
     }
 
@@ -2598,7 +2629,7 @@ private struct FacetCover: View {
             image = UIImage(contentsOfFile: url.path)
         case "pdf":
             if let page = PDFDocument(url: url)?.page(at: 0) {
-                image = page.thumbnail(of: CGSize(width: 320, height: 420), for: .cropBox)
+                image = page.thumbnail(of: CGSize(width: 320, height: 452), for: .cropBox)
             }
         case "markdown":
             if let text = try? store.repository.readText(project: project, file: file) {

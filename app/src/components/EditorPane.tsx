@@ -11,7 +11,7 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
 import { applyHighlights, loadHighlights } from "../lib/fusion";
-import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper } from "../lib/paper";
+import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
 import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
@@ -1903,7 +1903,7 @@ function NotionPage({
     const rawBody = frontmatter ? md.slice(frontmatter[0].length) : md;
     // v0.12.23：融合稿开头的 `# 标题` + `## 全文` 只是存储包装——连续阅读直接跳过，
     // 不要生成只有标题和「全文」的空白首页。
-    const body = stripFusionWrapper(rawBody);
+    const body = stripStrayMetaBlocks(stripFusionWrapper(rawBody));
     const frontmatterTitle = frontmatter?.[1].match(/^title:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
     const heading = body.match(/^#\s+(.+)$/m)?.[1]?.replace(/[*_`]/g, "").trim();
     const title = heading || frontmatterTitle || rel.split("/").pop()?.replace(/\.md$/i, "") || "未命名";

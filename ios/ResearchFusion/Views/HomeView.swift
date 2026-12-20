@@ -176,33 +176,26 @@ struct PadDockBar: View {
                 : AnyLayout(VStackLayout(spacing: 2))
             inner {
                 leading
-                Button {
-                    showAskAI = true
-                } label: {
-                    toolLabel(symbol: "sparkles", title: "问 AI", active: showAskAI)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("问 AI")
-                .popover(isPresented: $showAskAI, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
-                    askAI
-                        .presentationCompactAdaptation(.sheet)
-                }
-                .onChange(of: showAskAI) { _, showing in
-                    if !showing { onPanelDismiss() }
-                }
-                Button {
-                    showQuickNote = true
-                } label: {
-                    toolLabel(symbol: "bolt.fill", title: "速记")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("速记")
-                .popover(isPresented: $showQuickNote, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
-                    quickNote
-                        .presentationCompactAdaptation(.sheet)
-                }
-                .onChange(of: showQuickNote) { _, showing in
-                    if !showing { onPanelDismiss() }
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    askAIButton
+                    quickNoteButton
+                } else {
+                    askAIButton
+                        .popover(isPresented: $showAskAI, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
+                            askAI
+                                .presentationCompactAdaptation(.sheet)
+                        }
+                        .onChange(of: showAskAI) { _, showing in
+                            if !showing { onPanelDismiss() }
+                        }
+                    quickNoteButton
+                        .popover(isPresented: $showQuickNote, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) {
+                            quickNote
+                                .presentationCompactAdaptation(.sheet)
+                        }
+                        .onChange(of: showQuickNote) { _, showing in
+                            if !showing { onPanelDismiss() }
+                        }
                 }
                 trailing
             }
@@ -224,6 +217,20 @@ struct PadDockBar: View {
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .overlay(alignment: panelAlignment) {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                ZStack {
+                    askAIOverlay
+                    quickNoteOverlay
+                }
+                .offset(panelGap)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .padPanelClose)) { _ in
+            showQuickNote = false
+            showAskAI = false
+            onPanelDismiss()
+        }
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.environment["RF_DEBUG_QUICKNOTE"] == "1" {
@@ -233,6 +240,59 @@ struct PadDockBar: View {
                 showAskAI = true
             }
             #endif
+        }
+    }
+
+    private var askAIButton: some View {
+        Button { showAskAI = true } label: {
+            toolLabel(symbol: "sparkles", title: "问 AI", active: showAskAI)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("问 AI")
+    }
+
+    private var quickNoteButton: some View {
+        Button { showQuickNote = true } label: {
+            toolLabel(symbol: "bolt.fill", title: "速记")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("速记")
+    }
+
+    @ViewBuilder private var askAIOverlay: some View {
+        if showAskAI {
+            askAI
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
+                .zIndex(20)
+        }
+    }
+
+    @ViewBuilder private var quickNoteOverlay: some View {
+        if showQuickNote {
+            quickNote
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
+                .zIndex(20)
+        }
+    }
+
+    /// 面板贴在远离停靠边的方向，尺寸变化时只向外生长。
+    private var panelAlignment: Alignment {
+        switch arrowEdge {
+        case .bottom: return .bottom
+        case .top: return .top
+        case .leading: return .leading
+        case .trailing: return .trailing
+        }
+    }
+
+    private var panelGap: CGSize {
+        switch arrowEdge {
+        case .bottom: return CGSize(width: 0, height: -40)
+        case .top: return CGSize(width: 0, height: 40)
+        case .leading: return CGSize(width: 40, height: 0)
+        case .trailing: return CGSize(width: -40, height: 0)
         }
     }
 
@@ -665,12 +725,12 @@ struct HomeView: View {
             trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
             trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
             quickNote: AnyView(
-                PadQuickNotePanel(initialProject: currentContextProject) { route in
+                PadQuickNotePanel(initialProject: currentContextProject, barEdge: padBarEdge) { route in
                     pendingDocument = route
                 }
             ),
             askAI: AnyView(
-                PadAskAIPanel(initialProject: currentContextProject) { route in
+                PadAskAIPanel(initialProject: currentContextProject, barEdge: padBarEdge) { route in
                     pendingDocument = route
                 }
             ),
@@ -744,12 +804,12 @@ struct HomeView: View {
             trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
             trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
             quickNote: AnyView(
-                PadQuickNotePanel(initialProject: padContextProject) { route in
+                PadQuickNotePanel(initialProject: padContextProject, barEdge: padBarEdge) { route in
                     activeDocument = route
                 }
             ),
             askAI: AnyView(
-                PadAskAIPanel(initialProject: padContextProject) { route in
+                PadAskAIPanel(initialProject: padContextProject, barEdge: padBarEdge) { route in
                     activeDocument = route
                 }
             ),

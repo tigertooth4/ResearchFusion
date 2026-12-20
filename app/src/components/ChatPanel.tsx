@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentChat, chatExportMarkdown, isTauri, loadLlmConfig, type AgentPendingAction } from "../lib/bridge";
 import { loadSettings } from "../lib/settings";
-import { renderMdHtml, hydrateImages } from "../lib/markdownRender";
+import { normalizeEscapedLatex, renderMdHtml, hydrateImages } from "../lib/markdownRender";
 
 /** AI 助理面板（对标 Obsidian Claudian）：
     库内问答/读写/联网归纳 + Python 生成执行；写文件与跑 Python 走人工放行，
@@ -34,7 +34,7 @@ interface Decision {
 /** Markdown 渲染（KaTeX 公式 + 项目图片注水） */
 function MarkdownView({ md, root }: { md: string; root: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => renderMdHtml(md), [md]);
+  const html = useMemo(() => renderMdHtml(normalizeEscapedLatex(md)), [md]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
