@@ -8,6 +8,7 @@ import {
   pdfThumbDataUrl,
   pickFolder,
   projList,
+  projRename,
   projWrite,
 } from "../lib/bridge";
 import { importFilesIntoDir } from "../lib/importFlow";
@@ -1219,6 +1220,15 @@ export default function DirGallery(props: Props) {
                   导出 {f.label}
                 </button>
               ))}
+              {menuRow("重命名…", () => {
+                const current = menu.node;
+                setMenu(null);
+                const name = window.prompt("条目名称", current.name);
+                if (!name?.trim() || name.trim() === current.name) return;
+                void projRename(root, current.rel, name.trim())
+                  .then(() => { onMutate(); onInfo(`已重命名为 ${name.trim()}`); })
+                  .catch((error) => onError(`重命名失败：${String(error)}`));
+              })}
               {menuRow("导出全部内容", () => { setMenu(null); void exportNodeAll(menu.node); })}
               {menuRow("查看 Bundle 内容", () => { setMenu(null); setDrawerNode(menu.node); })}
             </>

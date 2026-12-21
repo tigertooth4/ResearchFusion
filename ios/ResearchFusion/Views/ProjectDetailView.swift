@@ -1493,6 +1493,7 @@ struct SubdirGalleryView: View {
     @State private var showSaveViewSheet = false
     @State private var newViewName = ""
     @State private var viewToRename: RFNamedView?
+    @State private var renameNode: FileNode?
     @State private var renameText = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -1897,6 +1898,30 @@ struct SubdirGalleryView: View {
             }
             Button("取消", role: .cancel) { viewToRename = nil }
         }
+        .alert("重命名条目", isPresented: Binding(
+            get: { renameNode != nil },
+            set: { if !$0 { renameNode = nil } }
+        )) {
+            TextField("名称", text: $renameText)
+            Button("保存") { performEntryRename() }
+            Button("取消", role: .cancel) { renameNode = nil }
+        } message: {
+            Text("只修改条目目录名；内部文件名保持不变。")
+        }
+    }
+
+    private func performEntryRename() {
+        guard let node = renameNode, let project else {
+            renameNode = nil
+            return
+        }
+        do {
+            _ = try store.repository.rename(project: project, file: node, to: renameText)
+            renameNode = nil
+            reload(project: project)
+        } catch {
+            store.errorMessage = error.localizedDescription
+        }
     }
 
     @ViewBuilder
@@ -1917,6 +1942,9 @@ struct SubdirGalleryView: View {
                 showImporter = true
             } delete: {
                 pendingDeleteNode = node
+            } rename: {
+                renameNode = original(node.relativePath) ?? node
+                renameText = node.name
             }
         } else if node.isDirectory {
             NavigationLink(value: node.relativePath) {
@@ -1984,7 +2012,7 @@ struct SubdirGalleryView: View {
     }
 
     private var tableHeader: some View {
-        let compact = horizontalSizeClass == .compact
+        let compact = horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700
         return HStack(spacing: 10) {
             sortHeader("引用名 / 名称", key: "name")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2049,7 +2077,8 @@ struct SubdirGalleryView: View {
                     activeDocument = DocumentRoute(project: project, file: file)
                 },
                 importHere: { showImporter = true },
-                delete: { pendingDeleteNode = node }
+                delete: { pendingDeleteNode = node },
+                rename: { renameNode = original(node.relativePath) ?? node; renameText = node.name }
             )
         } else if node.isDirectory {
             NavigationLink(value: node.relativePath) {
@@ -2100,12 +2129,12 @@ struct SubdirGalleryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: horizontalSizeClass == .compact ? 52 : GalleryTableMetrics.related, alignment: .leading)
-            if horizontalSizeClass != .compact {
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: (horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700) ? 52 : GalleryTableMetrics.related, alignment: .leading)
+            if !(horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700) {
                 Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.date, alignment: .leading)
                 Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.authors, alignment: .leading)
             }
-            Color.clear.frame(width: horizontalSizeClass == .compact ? 34 : GalleryTableMetrics.more, height: 1)
+            Color.clear.frame(width: (horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700) ? 34 : GalleryTableMetrics.more, height: 1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -2215,6 +2244,7 @@ private func bundleMenuItems(
     open: @escaping (FileNode) -> Void,
     toggleExpand: (() -> Void)?,
     isExpanded: (() -> Bool)?,
+    rename: @escaping () -> Void,
     importHere: @escaping () -> Void,
     delete: @escaping () -> Void
 ) -> some View {
@@ -2238,6 +2268,7 @@ private func bundleMenuItems(
             Label(isExpanded() ? "隐藏包内容" : "显示包内容", systemImage: "shippingbox")
         }
     }
+    Button(action: rename) { Label("重命名…", systemImage: "pencil") }
     Button(action: importHere) { Label("导入文件到此处…", systemImage: "tray.and.arrow.down") }
     Divider()
     Button(role: .destructive, action: delete) { Label("删除条目…", systemImage: "trash") }
@@ -2262,6 +2293,7 @@ private struct BundleTableRow: View {
     let open: (FileNode) -> Void
     let importHere: () -> Void
     let delete: () -> Void
+    let rename: () -> Void
     @State private var dateLabel: String?
     @State private var authors: [String] = []
 
@@ -2287,9 +2319,9 @@ private struct BundleTableRow: View {
             Text("\(relatedCount)")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: horizontalSizeClass == .compact ? 52 : GalleryTableMetrics.related, alignment: .leading)
+                .frame(width: (horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700) ? 52 : GalleryTableMetrics.related, alignment: .leading)
 
-            if horizontalSizeClass != .compact {
+            if !(horizontalSizeClass == .compact || UIScreen.main.bounds.width < 700) {
                 Text(dateLabel ?? "—")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -2361,6 +2393,7 @@ private struct BundleTableRow: View {
             open: open,
             toggleExpand: nil,
             isExpanded: nil,
+            rename: rename,
             importHere: importHere,
             delete: delete
         )
@@ -2395,6 +2428,7 @@ private struct SubdirBundleCard: View {
     let isExpanded: () -> Bool
     let importHere: () -> Void
     let delete: () -> Void
+    let rename: () -> Void
     /// v0.7.6：导入日期（元数据 importedAt → 最早文件时间回退加 ~）
     @State private var dateLabel: String?
     /// v0.7.7：作者（bib 解析 → front matter 回退）
@@ -2554,6 +2588,7 @@ private struct SubdirBundleCard: View {
             open: open,
             toggleExpand: toggleExpand,
             isExpanded: isExpanded,
+            rename: rename,
             importHere: importHere,
             delete: delete
         )

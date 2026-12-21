@@ -315,6 +315,7 @@ struct RustIndexResponse: Decodable {
 enum LibraryError: LocalizedError {
     case invalidName
     case duplicateProject
+    case duplicateEntry
     case projectMissing
     case unsafePath
     case unsupportedFile
@@ -324,6 +325,7 @@ enum LibraryError: LocalizedError {
         switch self {
         case .invalidName: "请输入有效名称，且不要包含 /、\\ 或冒号。"
         case .duplicateProject: "同名项目已经存在，请换一个名称。"
+        case .duplicateEntry: "同名条目已经存在，请换一个名称。"
         case .projectMissing: "项目不存在或已被移走。"
         case .unsafePath: "路径越出项目目录，已拒绝。"
         case .unsupportedFile: "暂不支持直接阅读这个文件，可通过系统分享面板打开。"

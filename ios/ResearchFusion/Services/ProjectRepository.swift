@@ -568,6 +568,25 @@ func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
         return try safeURL(root: root, relativePath: file.relativePath)
     }
 
+    /// v0.8.14：重命名项目内文件/目录（条目）——仅改名，不迁移内部文件。
+    @discardableResult
+    func rename(project: ResearchProject, file: FileNode, to newName: String) throws -> FileNode {
+        let root = try rootURL(for: project)
+        let url = try safeURL(root: root, relativePath: file.relativePath)
+        let clean = try validatedName(newName)
+        let dst = url.deletingLastPathComponent().appendingPathComponent(clean, isDirectory: file.isDirectory)
+        guard dst.standardizedFileURL.path != url.standardizedFileURL.path else { return file }
+        guard !fileManager.fileExists(atPath: dst.path) else { throw LibraryError.duplicateEntry }
+        try fileManager.moveItem(at: url, to: dst)
+        return FileNode(
+            relativePath: relativePath(of: dst, root: root),
+            name: clean,
+            isDirectory: file.isDirectory,
+            children: nil,
+            modificationDate: file.modificationDate
+        )
+    }
+
     func delete(project: ResearchProject, file: FileNode) throws {
         let root = try rootURL(for: project)
         try fileManager.removeItem(at: safeURL(root: root, relativePath: file.relativePath))
