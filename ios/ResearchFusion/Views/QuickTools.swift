@@ -988,47 +988,57 @@ struct PadQuickNotePanel: View {
         } message: { Text(errorMessage ?? "") }
     }
 
+    /// v0.8.18：顶部左侧项目选择、右侧关闭（用户定案），标题保持居中。
     private var header: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-                NotificationCenter.default.post(name: .padPanelClose, object: nil)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭速记")
-            Spacer(minLength: 0)
+        ZStack {
             Text("速记").font(.headline)
-            Spacer(minLength: 0)
-            Menu {
-                ForEach(store.sortedProjects) { item in
-                    Button { project = item } label: {
-                        HStack(spacing: 8) {
-                            if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
-                                Image(uiImage: image)
-                            }
-                            Text(item.name)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    if let project,
-                       let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
-                        Image(uiImage: image)
-                    }
-                    Text(project?.name ?? "选择项目")
-                }
-                .font(.system(size: 12))
-                .lineLimit(1)
+            HStack(spacing: 10) {
+                projectMenu
+                Spacer(minLength: 0)
+                closeButton
             }
-            .menuOrder(.fixed)
-            .accessibilityLabel("所属项目")
         }
+    }
+
+    private var projectMenu: some View {
+        Menu {
+            ForEach(store.sortedProjects) { item in
+                Button { project = item } label: {
+                    HStack(spacing: 8) {
+                        if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
+                            Image(uiImage: image)
+                        }
+                        Text(item.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let project,
+                   let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
+                    Image(uiImage: image)
+                }
+                Text(project?.name ?? "选择项目")
+            }
+            .font(.system(size: 12))
+            .lineLimit(1)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("所属项目")
+    }
+
+    private var closeButton: some View {
+        Button {
+            dismiss()
+            NotificationCenter.default.post(name: .padPanelClose, object: nil)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 26, height: 26)
+                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭速记")
     }
 
     private var inputRow: some View {
@@ -1449,20 +1459,9 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
 
     // MARK: 顶部
 
+    /// v0.8.18：顶部左侧项目选择、右侧关闭（用户定案），清空保持居中。
     private var header: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-                NotificationCenter.default.post(name: .padPanelClose, object: nil)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭问 AI")
-            Spacer(minLength: 0)
+        ZStack {
             Button { clearChat() } label: {
                 Label("清空", systemImage: "trash")
                     .font(.system(size: 12, weight: .medium))
@@ -1470,32 +1469,53 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
             .buttonStyle(.plain)
             .disabled(isSending)
             .accessibilityLabel("清空本次聊天")
-            Spacer(minLength: 0)
-            Menu {
-                ForEach(store.sortedProjects) { item in
-                    Button { project = item } label: {
-                        HStack(spacing: 8) {
-                            if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
-                                Image(uiImage: image)
-                            }
-                            Text(item.name)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    if let project,
-                       let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
-                        Image(uiImage: image)
-                    }
-                    Text(project?.name ?? "选择项目")
-                }
-                .font(.system(size: 12))
-                .lineLimit(1)
+            HStack(spacing: 10) {
+                projectMenu
+                Spacer(minLength: 0)
+                closeButton
             }
-            .menuOrder(.fixed)
-            .accessibilityLabel("所属项目")
         }
+    }
+
+    private var projectMenu: some View {
+        Menu {
+            ForEach(store.sortedProjects) { item in
+                Button { project = item } label: {
+                    HStack(spacing: 8) {
+                        if let image = ProjectIconRenderer.menuImage(icon: item.icon, systemImage: item.type.symbol) {
+                            Image(uiImage: image)
+                        }
+                        Text(item.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let project,
+                   let image = ProjectIconRenderer.menuImage(icon: project.icon, systemImage: project.type.symbol, size: 12) {
+                    Image(uiImage: image)
+                }
+                Text(project?.name ?? "选择项目")
+            }
+            .font(.system(size: 12))
+            .lineLimit(1)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("所属项目")
+    }
+
+    private var closeButton: some View {
+        Button {
+            dismiss()
+            NotificationCenter.default.post(name: .padPanelClose, object: nil)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 26, height: 26)
+                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭问 AI")
     }
 
     // MARK: 聊天区
