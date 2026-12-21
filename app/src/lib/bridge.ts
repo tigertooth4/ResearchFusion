@@ -31,6 +31,18 @@ export async function projImportFiles(root: string, relDir: string, files: strin
   throw new Error("演示模式不支持导入");
 }
 
+/** v0.12.27：literature 容器导入——按 stem 分组，每组建一个 bundle。返回导入后的 rel。 */
+export async function literatureImportFiles(root: string, files: string[]): Promise<string[]> {
+  if (isTauri) return invoke<string[]>("literature_import_files", { root, files });
+  throw new Error("演示模式不支持导入");
+}
+
+/** v0.12.27：把 literature 根层历史「平铺导入」的一组文件收进 bundle；返回 [旧 rel, 新 rel]。 */
+export async function literatureWrapLoose(root: string): Promise<[string, string][]> {
+  if (!isTauri) return [];
+  return invoke<[string, string][]>("literature_wrap_loose", { root });
+}
+
 export type BundleExportFormat = "md" | "pdf" | "images" | "bib" | "all";
 
 /** Bundle 导出：把条目目录内选定形态（md/pdf/images/bib/all）拷贝到 dest 文件夹 */
@@ -785,65 +797,31 @@ function sanitizeNameBase(title: string): string {
   return [...s].slice(0, 60).join("").replace(/^[\-.]+|[\-.]+$/g, "");
 }
 
-/** 改名核心：把笔记目录里的 pdf/md/派生产物统一改到 <base>.*（冲突 -2 续号，绝不覆盖）。
- *  返回更新后的 rel；任何一步不可用返回 null（调用方退回原名，不阻断主流程）。 */
+/** v0.12.26：notes bundle 规范化（Rust 侧统一实现）——目录与主文件同 stem
+ *  `yy-mm-dd-短标题`；md/pdf/structure.log/隐藏 OCR sidecar 一并改名并回写引用。
+ *  返回更新后的 rel；失败返回 null（调用方退回原名，不阻断主流程）。 */
 async function renameNoteFiles(
   root: string,
   pdfRel: string,
   mdRel: string,
-  base: string,
+  _base: string,
   jsonRel?: string,
 ): Promise<{ mdPath: string; paddleJsonRel?: string; imageRel: string } | null> {
-  const slash = pdfRel.lastIndexOf("/");
-  const dir = slash >= 0 ? pdfRel.slice(0, slash + 1) : "";
-  const pdfStem = pdfRel.split("/").pop()?.replace(/\.pdf$/i, "") ?? "";
-  // proj_rename 在目标已存在时报错——直接拿它做冲突探测：base、base-2、base-3… 直到成功
-  const renameWithDedup = async (oldRel: string, ext: string): Promise<string | null> => {
-    for (let i = 0; i < 50; i++) {
-      const name = i === 0 ? `${base}.${ext}` : `${base}-${i + 1}.${ext}`;
-      try {
-        await projRename(root, oldRel, name);
-        return name;
-      } catch {
-        /* 已存在同名项，尝试下一个后缀 */
-      }
-    }
+  try {
+    const r = await invoke<{
+      dirRel: string;
+      mdRel: string | null;
+      pdfRel: string | null;
+      jsonRel: string | null;
+    }>("note_bundle_normalize", { root, rel: mdRel || pdfRel });
+    return {
+      mdPath: r.mdRel ?? mdRel,
+      paddleJsonRel: r.jsonRel ?? jsonRel,
+      imageRel: r.pdfRel ?? pdfRel,
+    };
+  } catch {
     return null;
-  };
-  const newPdfName = await renameWithDedup(pdfRel, "pdf");
-  if (!newPdfName) return null;
-  const newPdfRel = `${dir}${newPdfName}`;
-  let newMdRel = mdRel;
-  const newMdName = await renameWithDedup(mdRel, "md");
-  if (newMdName) newMdRel = `${dir}${newMdName}`;
-  // v0.11.27：扫描加工版跟随重命名（<pdfStem>.scan.pdf → <base>.scan.pdf），否则名字脱节
-  const oldScan = `${dir}${pdfStem}.scan.pdf`;
-  try {
-    await projRename(root, oldScan, `${base}.scan.pdf`);
-  } catch {
-    /* 没有加工版或冲突，跳过 */
   }
-  // 派生产物：.<pdfStem>.ocr.json / .ocr.md → .<base>.*（单次尝试，冲突就跳过）
-  let newJsonRel = jsonRel;
-  for (const rest of ["ocr.json", "ocr.md"]) {
-    const oldSide = `${dir}.${pdfStem}.${rest}`;
-    try {
-      await projRename(root, oldSide, `.${base}.${rest}`);
-      if (jsonRel === oldSide) newJsonRel = `${dir}.${base}.${rest}`;
-    } catch {
-      if (jsonRel === oldSide) newJsonRel = `${dir}.${base}.${rest}`;
-    }
-  }
-  // 同步 md 内的 image: 引用
-  try {
-    const mdText = await projRead(root, newMdRel);
-    if (mdText.includes(pdfRel)) {
-      await projWrite(root, newMdRel, mdText.split(pdfRel).join(newPdfRel));
-    }
-  } catch {
-    /* 忽略 */
-  }
-  return { mdPath: newMdRel, paddleJsonRel: newJsonRel, imageRel: newPdfRel };
 }
 
 /** 批量合成笔记（note.pdf + note.md）按 front matter 标题改名（识别完成时调用） */
@@ -868,25 +846,12 @@ async function renameSynthesizedNote(
 }
 
 /**
- * v0.10.63：结构化完成后按正文第一处 `# 标题` 重命名笔记文件。
- * 返回更新后的 mdPath；无标题/未改名返回 null。
+ * v0.10.63 的「按正文标题重命名主文件」已由 v0.12.26 命名规范取代：
+ * notes bundle 主文件恒与目录同 stem，标题只用于目录短标题（noteDatedRename）。
+ * 保留空实现以便调用方链路不变。
  */
-export async function renameNoteByHeading(root: string, mdRel: string): Promise<{ mdPath: string; imageRel: string } | null> {
-  let mdText: string;
-  try {
-    mdText = await projRead(root, mdRel);
-  } catch {
-    return null;
-  }
-  const body = mdText.startsWith("---") ? mdText.slice(mdText.indexOf("\n---", 3) + 4) : mdText;
-  const heading = body.split("\n").find((l) => l.startsWith("# "))?.slice(2).trim() ?? "";
-  const base = sanitizeNameBase(heading.replace(/[#*_`]/g, ""));
-  if (!base) return null;
-  const curStem = mdRel.split("/").pop()?.replace(/\.md$/i, "") ?? "";
-  if (base === curStem) return null;
-  const pdfRel = mdText.match(/^image:\s*(.+)$/m)?.[1]?.trim();
-  if (!pdfRel || !pdfRel.toLowerCase().endsWith(".pdf")) return null;
-  return await renameNoteFiles(root, pdfRel, mdRel, base);
+export async function renameNoteByHeading(_root: string, _mdRel: string): Promise<{ mdPath: string; imageRel: string } | null> {
+  return null;
 }
 
 /** OCR 笔记全文模板（front matter + 标题 + 正文；v0.11.34 起不再生成「原始图像/转写方式」说明段）；AI 校对确认覆盖时也用它重建笔记 */
@@ -1317,6 +1282,14 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     totalCommits: 0,
     currentBranch: "main",
   };
+}
+
+/** v0.12.26：项目打开时迁移 notes bundle 命名（yy-mm-dd-短标题；目录与主文件同 stem）。
+ *  幂等；返回改动数与被改名目录的 [旧 rel, 新 rel] 映射。 */
+export async function notesNormalize(root: string): Promise<{ changed: number; dirs: [string, string][] }> {
+  if (!isTauri) return { changed: 0, dirs: [] };
+  const r = await invoke<{ changed: number; dirs?: [string, string][] }>("notes_normalize", { root });
+  return { changed: r.changed ?? 0, dirs: r.dirs ?? [] };
 }
 
 /** 库文件命名规范化（v0.10.60）：literature 按引用名-短标题、手写笔记按「YYMMDD-标题」统一重命名；调用前应先打 git 快照 */

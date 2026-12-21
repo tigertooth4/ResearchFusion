@@ -1962,6 +1962,198 @@ fn title_of_text(text: &str) -> Option<String> {
     None
 }
 
+// ---------- v0.12.27：literature 容器导入 → 每个文档一个 bundle ----------
+
+/// 按文件名 stem（小写）分组，保持首次出现顺序。
+fn stem_groups(files: &[PathBuf]) -> Vec<(String, Vec<PathBuf>)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, Vec<PathBuf>> = std::collections::HashMap::new();
+    for p in files {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let key = stem.to_lowercase();
+        if !map.contains_key(&key) {
+            order.push(key.clone());
+        }
+        map.entry(key).or_default().push(p.clone());
+    }
+    order
+        .into_iter()
+        .filter_map(|k| map.remove(&k).map(|v| (k, v)))
+        .collect()
+}
+
+/// 目标名冲突时追加 -2/-3…（保留扩展名）。
+fn dedup_target(dir: &Path, name: &str) -> PathBuf {
+    let mut target = dir.join(name);
+    if !target.exists() {
+        return target;
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_string());
+    for i in 2..100 {
+        let cand = match &ext {
+            Some(e) if !e.is_empty() => dir.join(format!("{stem}-{i}.{e}")),
+            _ => dir.join(format!("{stem}-{i}")),
+        };
+        if !cand.exists() {
+            target = cand;
+            break;
+        }
+    }
+    target
+}
+
+/// literature 容器导入：同 stem 的 pdf/md/图片/附件收进 `literature/<slug>/`，
+/// 主 pdf/md 统一为 `<slug>.pdf` / `<slug>.md`。返回导入后的项目相对路径（供转换管线）。
+fn literature_import_work(root: &str, files: &[String]) -> Result<Vec<String>, String> {
+    let lit = proj_abs(root, "literature")?;
+    if !lit.is_dir() {
+        return Err("literature 目录不存在".into());
+    }
+    let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+    for p in &paths {
+        if !p.is_file() {
+            return Err(format!("源文件不存在: {}", p.display()));
+        }
+    }
+    let mut out = Vec::new();
+    for (_key, group) in stem_groups(&paths) {
+        let display_stem = group
+            .first()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let base = engine::sanitize_name_base(&display_stem);
+        let base = if base.is_empty() {
+            format!("import-{}", Local::now().format("%y%m%d-%H%M%S"))
+        } else {
+            base
+        };
+        let mut slug = base.clone();
+        let mut i = 2;
+        while lit.join(&slug).exists() && i < 100 {
+            slug = format!("{base}-{i}");
+            i += 1;
+        }
+        let dir = lit.join(&slug);
+        fs::create_dir_all(&dir).map_err(|e| format!("创建文献目录失败：{e}"))?;
+        for src in group {
+            let ext = src.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let desired = match ext.as_str() {
+                "pdf" => format!("{slug}.pdf"),
+                "md" => format!("{slug}.md"),
+                "bib" => format!("{slug}.bib"),
+                _ => src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            };
+            let target = dedup_target(&dir, &desired);
+            fs::copy(&src, &target).map_err(|e| format!("拷贝失败 {}: {e}", src.display()))?;
+            let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            out.push(format!("literature/{slug}/{name}"));
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn literature_import_files(root: String, files: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || literature_import_work(&root, &files))
+        .await
+        .map_err(|e| format!("文献导入任务异常：{e}"))?
+}
+
+/// 修复历史平铺导入：literature 根层只有一组文档（pfd/md/图片，可带 imgs 等辅助目录）时，
+/// 整体收进 `literature/<slug>/` 并统一主文件名。多组并存时不动（无法判定图片归属）。
+/// 返回 [旧 rel, 新 rel] 映射，供修正最近打开记录。
+fn literature_wrap_loose_work(root: &str) -> Result<Vec<(String, String)>, String> {
+    let lit = proj_abs(root, "literature")?;
+    if !lit.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for e in fs::read_dir(&lit).map_err(|e| format!("读取 literature 失败：{e}"))?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p.is_file() {
+            files.push(p);
+        }
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 文档 stem：只认正文类扩展名；bib/json 等视为附件
+    let mut doc_stems: Vec<String> = Vec::new();
+    for f in &files {
+        let ext = f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "pdf" | "md" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "avif" | "tex" | "typ" | "txt") {
+            let stem = f.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if !doc_stems.contains(&stem) {
+                doc_stems.push(stem);
+            }
+        }
+    }
+    if doc_stems.len() != 1 {
+        return Ok(Vec::new());
+    }
+    let target_stem = &doc_stems[0];
+    let display_stem = files
+        .iter()
+        .find(|f| f.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) == Some(target_stem.clone()))
+        .and_then(|f| f.file_stem())
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let base = engine::sanitize_name_base(&display_stem);
+    let base = if base.is_empty() {
+        format!("import-{}", Local::now().format("%y%m%d-%H%M%S"))
+    } else {
+        base
+    };
+    let mut slug = base.clone();
+    let mut i = 2;
+    while lit.join(&slug).exists() && i < 100 {
+        slug = format!("{base}-{i}");
+        i += 1;
+    }
+    let bundle = lit.join(&slug);
+    fs::create_dir_all(&bundle).map_err(|e| format!("创建文献目录失败：{e}"))?;
+    let mut moved = Vec::new();
+    for src in files {
+        let ext = src.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let desired = match ext.as_str() {
+            "pdf" => format!("{slug}.pdf"),
+            "md" => format!("{slug}.md"),
+            _ => src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        };
+        let target = dedup_target(&bundle, &desired);
+        fs::rename(&src, &target).map_err(|e| format!("移动文献文件失败：{e}"))?;
+        moved.push((
+            format!("literature/{}", src.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+            format!("literature/{slug}/{}", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+        ));
+    }
+    for src in dirs {
+        let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let target = bundle.join(&name);
+        if target.exists() {
+            continue;
+        }
+        fs::rename(&src, &target).map_err(|e| format!("移动辅助目录失败：{e}"))?;
+        moved.push((format!("literature/{name}"), format!("literature/{slug}/{name}")));
+    }
+    Ok(moved)
+}
+
+#[tauri::command]
+fn literature_wrap_loose(root: String) -> Result<Vec<(String, String)>, String> {
+    literature_wrap_loose_work(&root)
+}
+
 /// @ 补全候选：文献 slug、手写笔记、项目里其他 md（隐藏文件与索引库除外）。
 #[tauri::command]
 fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
@@ -1978,10 +2170,16 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
             let slug = e.file_name().to_string_lossy().to_string();
             let fusion = p.join(format!("{slug}-fusion.md"));
             let legacy = p.join("paper.md");
+            let converted = p.join(format!("{slug}.md"));
             let (rel, md) = if fusion.exists() {
                 (format!("literature/{slug}/{slug}-fusion.md"), fusion)
-            } else {
+            } else if legacy.exists() {
                 (format!("literature/{slug}/paper.md"), legacy)
+            } else if converted.exists() {
+                // v0.12.27：直接导入/转换的 bundle 以 <slug>.md 为主文稿
+                (format!("literature/{slug}/{slug}.md"), converted)
+            } else {
+                continue;
             };
             let title = fs::read_to_string(&md)
                 .ok()
@@ -1995,7 +2193,7 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
             });
         }
     }
-    // notes/<dir>/note.md（手写笔记，slug = 目录名）
+    // notes/<dir>/：主 md 与目录同 stem（v0.12.26；旧布局 note.md 兼容），slug = 目录名
     let notes = base.join("notes");
     if let Ok(rd) = fs::read_dir(&notes) {
         for e in rd.flatten() {
@@ -2004,16 +2202,27 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
                 continue;
             }
             let dir = e.file_name().to_string_lossy().to_string();
-            let md = p.join("note.md");
-            if !md.exists() {
-                continue;
-            }
+            let md = [format!("{dir}.md"), "note.md".to_string()]
+                .iter()
+                .map(|n| p.join(n))
+                .find(|f| f.is_file())
+                .or_else(|| {
+                    let mut cands: Vec<String> = fs::read_dir(&p)
+                        .ok()?
+                        .flatten()
+                        .map(|x| x.file_name().to_string_lossy().to_string())
+                        .filter(|n| n.ends_with(".md") && !n.starts_with('.') && n != "annotations.md")
+                        .collect();
+                    cands.sort();
+                    cands.into_iter().map(|n| p.join(n)).find(|f| f.is_file())
+                });
+            let Some(md) = md else { continue };
             let title = fs::read_to_string(&md)
                 .ok()
                 .and_then(|t| title_of_text(&t))
                 .unwrap_or_else(|| dir.clone());
             out.push(RefCandidate {
-                rel: format!("notes/{dir}/note.md"),
+                rel: format!("notes/{dir}/{}", md.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                 slug: dir.clone(),
                 title,
                 kind: "note".into(),
@@ -2408,11 +2617,14 @@ fn target_slugs(rel: &str) -> Vec<String> {
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.len() == 3
         && parts[0] == "literature"
-        && (parts[2] == "paper.md" || parts[2] == format!("{}-fusion.md", parts[1]))
+        && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
     {
         return vec![parts[1].to_string()];
     }
-    if parts.len() == 3 && parts[0] == "notes" && parts[2] == "note.md" {
+    if parts.len() == 3
+        && parts[0] == "notes"
+        && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
+    {
         return vec![parts[1].to_string()];
     }
     rel.rsplit('/')
@@ -2827,6 +3039,21 @@ fn ensure_note_stub(root: &str, rel_orig: &str) -> Result<Option<String>, String
     Ok(Some(rel_note))
 }
 
+// ---------- v0.8.16 / v0.12.26：notes 命名规范（yy-mm-dd-short-title） ----------
+
+/// 项目打开时自动迁移 notes bundle：目录与主文件统一 `yy-mm-dd-短标题` stem。幂等。
+#[tauri::command]
+fn notes_normalize(root: String) -> Result<serde_json::Value, String> {
+    let dirs = engine::notes_normalize_work(&root)?;
+    Ok(serde_json::json!({ "changed": dirs.len(), "dirs": dirs }))
+}
+
+/// 单个笔记 bundle 规范化（OCR 完成 / 菜单改名后调用）；返回新的项目相对路径。
+#[tauri::command]
+fn note_bundle_normalize(root: String, rel: String) -> Result<engine::NoteBundleRels, String> {
+    engine::note_bundle_normalize_work(&root, &rel)
+}
+
 // ---------- 手写照片批量导入：按拍摄时间戳分组 → 笔记目录 + note.pdf ----------
 
 #[derive(serde::Serialize, Debug)]
@@ -2888,11 +3115,11 @@ fn unique_note_dir(root: &str, base: &str) -> Result<String, String> {
 }
 
 /// 系统选图（可多选）→ 按拍摄时间戳分组（相邻 ≤5 分钟算同一次拍摄）→
-/// 每组一个笔记目录（DESIGN 数据模型）。v0.11.3 精简管线（用户裁定：本地不做任何图像增强）：
+/// 每组一个笔记目录（DESIGN 数据模型），目录名 yy-mm-dd-HHMM。v0.11.3 精简管线（用户裁定：本地不做任何图像增强）：
 ///   page-NN.jpg  真相源：EXIF 转正 + 分辨率归一化（短边≥736、长边≤2400）+ 转 JPG q90（保彩色）
-///   note.pdf     派生物：page-*.jpg 原稿逐页直接合成（不裁切/去噪/拉伸/美白/纠偏——
+///   <目录>.pdf   派生物：page-*.jpg 原稿逐页直接合成（不裁切/去噪/拉伸/美白/纠偏——
 ///                倾斜与倒置交给识别引擎的服务端预处理：PaddleOCR useDocOrientationClassify/useDocUnwarping）
-///   note.md      占位（ocr: 待识别，image 指向 note.pdf）
+///   <目录>.md    占位（ocr: 待识别，image 指向同名 PDF）
 /// 耗时操作整体挪后台线程；导入完成后由前端自动对每份 note.pdf 发起手写识别。
 /// app 传 None 时静默（单元测试无 AppHandle 可用）
 fn handwriting_import_work(app: Option<&tauri::AppHandle>, root: &str, files: &[PathBuf]) -> Result<HandwritingImportResult, String> {
@@ -2923,7 +3150,7 @@ fn handwriting_import_work(app: Option<&tauri::AppHandle>, root: &str, files: &[
         let dt = chrono::DateTime::from_timestamp(first.0, 0)
             .map(|d| d.with_timezone(&Local))
             .unwrap_or_else(Local::now);
-        let dir_rel = unique_note_dir(root, &dt.format("%Y%m%d-%H%M").to_string())?;
+        let dir_rel = unique_note_dir(root, &dt.format("%y-%m-%d-%H%M").to_string())?;
         let srcs: Vec<PathBuf> = seen[s..e].iter().map(|x| x.1.clone()).collect();
         let group = build_note_group(
             app,
@@ -2946,7 +3173,7 @@ fn handwriting_import_work(app: Option<&tauri::AppHandle>, root: &str, files: &[
 }
 
 /// 单组笔记构建（照片组与扫描 PDF 拆页共用，v0.11.40 抽出）：笔记目录 +
-/// page-NN.jpg（EXIF 转正 + 分辨率归一化 + 转 JPG q90）+ note.pdf + note.md 占位。
+/// page-NN.jpg（EXIF 转正 + 分辨率归一化 + 转 JPG q90）+ <目录>.pdf + <目录>.md 占位。
 /// srcs 须已按页序排好；dHash 相邻剔重在内（连拍重复 / 扫描空白背页）。
 fn build_note_group(
     app: Option<&tauri::AppHandle>,
@@ -3011,11 +3238,13 @@ fn build_note_group(
         }
     }
 
-    let pdf_rel = format!("{dir_rel}/note.pdf");
+    // v0.12.26：主文件与目录同 stem（yy-mm-dd-短标题）
+    let dir_stem = Path::new(dir_rel).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let pdf_rel = format!("{dir_rel}/{dir_stem}.pdf");
     notepdf::write_jpeg_pdf(&pdf_pages, &proj_abs(root, &pdf_rel)?)
-        .map_err(|e| format!("合成 note.pdf 失败：{e}"))?;
+        .map_err(|e| format!("合成笔记 PDF 失败：{e}"))?;
 
-    let note_rel = format!("{dir_rel}/note.md");
+    let note_rel = format!("{dir_rel}/{dir_stem}.md");
     let title = format!("手写笔记 {}", started_at);
     // v0.11.34：标题下的「原始图像/转写方式」说明段不再生成（用户裁定）
     let body = format!(
@@ -3087,16 +3316,17 @@ async fn handwriting_import_pdf(app: tauri::AppHandle, root: String, name: Strin
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let stem: String = stem_raw
-            .chars()
-            .map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c })
-            .collect::<String>()
-            .trim()
-            .to_string();
+        let stem = engine::sanitize_name_base(
+            &stem_raw
+                .chars()
+                .map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c })
+                .collect::<String>(),
+        );
+        let date = Local::now().format("%y-%m-%d").to_string();
         let base = if stem.is_empty() {
-            Local::now().format("%Y%m%d-%H%M").to_string()
+            format!("{date}-{}", Local::now().format("%H%M"))
         } else {
-            stem.clone()
+            format!("{date}-{stem}")
         };
         let dir_rel = unique_note_dir(&root, &base)?;
         let tmp = std::env::temp_dir().join(format!("rf-pdfscan-{}", std::process::id()));
@@ -3865,6 +4095,10 @@ fn main() {
             proj_write,
             refs_sync,
             ref_candidates,
+            notes_normalize,
+            note_bundle_normalize,
+            literature_import_files,
+            literature_wrap_loose,
             ref_anchors,
             note_cards,
             proj_mkdir,
@@ -3968,6 +4202,9 @@ fn main() {
 mod tests {
     use super::{author_slug_part, b64_encode, bib_entry_key, ensure_note_stub, group_by_time_gap, handwriting_import_work, note_apply_orientation_work, note_finish_pdf_work, note_scan_build_work, note_scan_finish_work, parse_page_marker, proj_delete, scan_at_slugs, scan_ref_tokens};
     use crate::imaging;
+    use crate::literature_import_work;
+    use crate::literature_wrap_loose_work;
+    use std::path::Path;
 
     #[test]
     fn group_by_time_gap_rules() {
@@ -4149,7 +4386,16 @@ mod tests {
             let note = std::fs::read_to_string(root.join(&g.note)).unwrap();
             assert!(note.contains("ocr: 待识别"));
             assert!(note.contains("title: 手写笔记 "));
-            assert!(note.contains("image: ") && note.contains("note.pdf"));
+            // v0.12.26：目录与主文件同 stem（yy-mm-dd-HHMM），image 指向同名 PDF
+            let dir = Path::new(&g.note)
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap();
+            assert_eq!(dir.len(), 13, "目录应为 yy-mm-dd-HHMM：{dir}");
+            assert!(g.pdf.ends_with(&format!("{dir}.pdf")), "pdf={}", g.pdf);
+            assert!(g.note.ends_with(&format!("{dir}.md")), "note={}", g.note);
+            assert!(note.contains(&format!("image: notes/{dir}/{dir}.pdf")), "{note}");
             for p in &g.pages {
                 assert!(root.join(p).is_file(), "缺页面 {p}");
             }
@@ -4160,6 +4406,71 @@ mod tests {
         assert!(!note0.contains("原始图像"), "占位 note 不应再有说明段：{note0}");
         assert!(!note0.contains("转写方式"), "占位 note 不应再有说明段：{note0}");
         assert!(note0.contains("# 手写笔记 "), "占位 note 标题应保留：{note0}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn literature_import_groups_same_stem_into_one_bundle() {
+        let root = std::env::temp_dir().join(format!("rf-lit-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("literature")).unwrap();
+        let src = root.join("incoming");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("Paper A.pdf"), b"%PDF").unwrap();
+        std::fs::write(src.join("Paper A.md"), "---\ntitle: A\n---\n").unwrap();
+        std::fs::write(src.join("Paper A.bib"), "@misc{a}").unwrap();
+        std::fs::write(src.join("Other.pdf"), b"%PDF").unwrap();
+        let files = vec![
+            src.join("Paper A.pdf").to_string_lossy().into_owned(),
+            src.join("Paper A.md").to_string_lossy().into_owned(),
+            src.join("Paper A.bib").to_string_lossy().into_owned(),
+            src.join("Other.pdf").to_string_lossy().into_owned(),
+        ];
+        let rels = literature_import_work(root.to_str().unwrap(), &files).unwrap();
+        assert_eq!(rels.len(), 4, "{rels:?}");
+        // 两个文档 → 两个 bundle，同 stem 的三件收进一个目录且主文件同名
+        assert!(root.join("literature/Paper-A/Paper-A.pdf").is_file());
+        assert!(root.join("literature/Paper-A/Paper-A.md").is_file());
+        assert!(root.join("literature/Paper-A/Paper-A.bib").is_file());
+        assert!(root.join("literature/Other/Other.pdf").is_file());
+        assert!(!root.join("literature/Paper A.pdf").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn literature_wrap_loose_bundles_single_document_with_imgs() {
+        let root = std::env::temp_dir().join(format!("rf-lit-wrap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lit = root.join("literature");
+        std::fs::create_dir_all(lit.join("imgs")).unwrap();
+        std::fs::write(lit.join("A.pdf"), b"%PDF").unwrap();
+        std::fs::write(lit.join("A.md"), "---\ntitle: A\n---\n\n![](imgs/x.jpg)\n").unwrap();
+        std::fs::write(lit.join("imgs/x.jpg"), b"jpg").unwrap();
+        std::fs::write(lit.join("entry.bib"), "@misc{a}").unwrap();
+
+        let moved = literature_wrap_loose_work(root.to_str().unwrap()).unwrap();
+        assert!(!moved.is_empty());
+        assert!(root.join("literature/A/A.pdf").is_file());
+        assert!(root.join("literature/A/A.md").is_file());
+        assert!(root.join("literature/A/entry.bib").is_file());
+        assert!(root.join("literature/A/imgs/x.jpg").is_file());
+        assert!(!root.join("literature/A.pdf").exists());
+        assert!(!root.join("literature/imgs").exists());
+        // 幂等：目录已成形后无平铺文件，不再改动
+        assert!(literature_wrap_loose_work(root.to_str().unwrap()).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn literature_wrap_loose_skips_ambiguous_multiple_docs() {
+        let root = std::env::temp_dir().join(format!("rf-lit-ambiguous-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lit = root.join("literature");
+        std::fs::create_dir_all(&lit).unwrap();
+        std::fs::write(lit.join("A.pdf"), b"%PDF").unwrap();
+        std::fs::write(lit.join("B.pdf"), b"%PDF").unwrap();
+        assert!(literature_wrap_loose_work(root.to_str().unwrap()).unwrap().is_empty());
+        assert!(lit.join("A.pdf").is_file() && lit.join("B.pdf").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

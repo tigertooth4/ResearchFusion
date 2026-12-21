@@ -184,7 +184,8 @@ function itemNode(item: FsItem, parentRel: string): BundleNode {
   const audios = files.filter((c) => /\.(mp3|wav|m4a|flac|ogg)$/i.test(c.name));
 
   // 注：md 的选择口径已收进 mainMdItem（annotations.md 恒为附加文件，不进 facet/主文稿候选）
-  const pdf = prefer(pdfs, ["original.pdf", "paper.pdf", "scan.pdf", "note.pdf"]);
+  // v0.12.26：notes bundle 主 PDF 与目录同 stem（<目录>.pdf），其次旧命名
+  const pdf = prefer(pdfs, [`${lower(item.name)}.pdf`, "original.pdf", "paper.pdf", "scan.pdf", "note.pdf"]);
   const image = images[0] ?? null;
   const video = videos[0] ?? null;
   const audio = audios[0] ?? null;
@@ -235,7 +236,8 @@ function itemNode(item: FsItem, parentRel: string): BundleNode {
 
   const visualFacet = facets.find((f) => f.kind !== "markdown") ?? facets[0] ?? null;
   const defaultFacet = facets.find((f) => f.kind === "markdown") ?? facets[0] ?? null;
-  const displayName = kind === "note" ? item.name.replace(/^\d{6}-/, "") : item.name;
+  // v0.12.26：隐去日期前缀（yy-mm-dd- / 旧 YYMMDD- / YYYYMMDD-）
+  const displayName = kind === "note" ? item.name.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : item.name;
 
   return {
     rel: item.rel,

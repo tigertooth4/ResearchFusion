@@ -4,6 +4,7 @@ import {
   bundleExportSelection,
   imageDataUrl,
   mediaDataUrl,
+  notesNormalize,
   pdfDataUrl,
   pdfThumbDataUrl,
   pickFolder,
@@ -1226,7 +1227,12 @@ export default function DirGallery(props: Props) {
                 const name = window.prompt("条目名称", current.name);
                 if (!name?.trim() || name.trim() === current.name) return;
                 void projRename(root, current.rel, name.trim())
-                  .then(() => { onMutate(); onInfo(`已重命名为 ${name.trim()}`); })
+                  .then(async () => {
+                    // v0.12.26：notes bundle 改名后主文件与目录 stem 重新对齐（幂等）
+                    if (current.kind === "note" && current.isDir) await notesNormalize(root).catch(() => 0);
+                    onMutate();
+                    onInfo(`已重命名为 ${name.trim()}`);
+                  })
                   .catch((error) => onError(`重命名失败：${String(error)}`));
               })}
               {menuRow("导出全部内容", () => { setMenu(null); void exportNodeAll(menu.node); })}

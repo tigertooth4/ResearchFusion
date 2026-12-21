@@ -24,7 +24,9 @@ import {
   isTauri,
   loadLlmConfig,
   llmProofread,
+  literatureWrapLoose,
   noteScanFinish,
+  notesNormalize,
   noteStructure,
   renameNoteByHeading,
   noteDatedRename,
@@ -300,6 +302,50 @@ export default function App() {
           // 迁移后把最近记录里的 paper.md 指向新的融合稿，避免点开即失效
           setRecentFiles((list) => {
             const next = list.map((f) => (f.root === project.root ? { ...f, rel: remapFusedRel(f.rel) } : f));
+            saveRecentFiles(next);
+            return next;
+          });
+          bumpTree();
+        })
+        .catch(() => { /* 迁移失败不阻塞主流程 */ });
+      // v0.12.27：文献根层「平铺导入」的历史文件收进 bundle（仅单组时生效，幂等）
+      void literatureWrapLoose(project.root)
+        .then((moved) => {
+          if (moved.length === 0) return;
+          const map = new Map(moved);
+          setRecentFiles((list) => {
+            const next = list.map((f) => {
+              if (f.root !== project.root) return f;
+              const to = map.get(f.rel);
+              return to ? { ...f, rel: to } : f;
+            });
+            saveRecentFiles(next);
+            return next;
+          });
+          bumpTree();
+        })
+        .catch(() => { /* 迁移失败不阻塞主流程 */ });
+      // v0.12.26：notes bundle 命名迁移（yy-mm-dd-短标题；目录与主文件同 stem，幂等）
+      void notesNormalize(project.root)
+        .then(({ dirs }) => {
+          if (dirs.length === 0) return;
+          // 被改名目录里的最近打开记录指向新的主文件
+          setRecentFiles((list) => {
+            const next = list.map((f) => {
+              if (f.root !== project.root) return f;
+              for (const [from, to] of dirs) {
+                if (!f.rel.startsWith(`${from}/`)) continue;
+                const rest = f.rel.slice(from.length + 1);
+                const stem = to.slice(to.lastIndexOf("/") + 1);
+                const name = rest.toLowerCase().endsWith(".md")
+                  ? `${stem}.md`
+                  : rest.toLowerCase().endsWith(".pdf")
+                    ? `${stem}.pdf`
+                    : rest;
+                return { ...f, rel: `${to}/${name}` };
+              }
+              return f;
+            });
             saveRecentFiles(next);
             return next;
           });

@@ -109,10 +109,10 @@ struct FileNode: Identifiable, Hashable {
         }
     }
 
-    /// 卡片显示名：notes 隐去 YYMMDD- 日期前缀
+    /// 卡片显示名：notes 隐去日期前缀（yy-MM-dd- / 旧 YYMMDD- / YYYYMMDD-）
     var bundleDisplayName: String {
         guard bundleKind == "note" else { return name }
-        return name.replacingOccurrences(of: #"^\d{6}-"#, with: "", options: .regularExpression)
+        return name.replacingOccurrences(of: #"^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-"#, with: "", options: .regularExpression)
     }
 
     /// 主文稿：v0.8.2 起优先 <目录名>-fusion.md（融合稿）→ 与目录同名 md → paper.md → 第一个非隐藏 md
@@ -124,10 +124,11 @@ struct FileNode: Identifiable, Hashable {
             ?? mds.first
     }
 
-    /// 扫描稿：original/scan/note.pdf → 第一个 pdf
+    /// 扫描稿：v0.8.16 起优先与目录同 stem 的 <目录>.pdf → 旧命名 original/scan/note.pdf → 第一个 pdf
     var scanPDF: FileNode? {
         let pdfs = (children ?? []).filter { !$0.isDirectory && $0.name.lowercased().hasSuffix(".pdf") }
-        return pdfs.first(where: { ["original.pdf", "scan.pdf", "note.pdf"].contains($0.name.lowercased()) })
+        return pdfs.first(where: { $0.name.lowercased() == "\(name.lowercased()).pdf" })
+            ?? pdfs.first(where: { ["original.pdf", "scan.pdf", "note.pdf"].contains($0.name.lowercased()) })
             ?? pdfs.first
     }
 

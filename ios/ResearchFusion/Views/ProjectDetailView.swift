@@ -655,7 +655,10 @@ struct ProjectDetailView: View {
         Task {
             defer { isImporting = false }
             do {
-                let imported = try store.repository.importExternalFiles(project: project, directory: directory, urls: urls)
+                // v0.8.16：literature 容器导入按 stem 分组建 bundle（PDF 在 bundle 内转换）
+                let imported = directory == "literature"
+                    ? try store.repository.importLiteratureFiles(project: project, urls: urls)
+                    : try store.repository.importExternalFiles(project: project, directory: directory, urls: urls)
                 store.notice = "已导入 \(imported.count) 个文件\(directory.isEmpty ? "" : "到 \(directory)")"
                 for node in imported where node.name.lowercased().hasSuffix(".pdf") {
                     store.notice = "正在渲染 \(node.name) 为 Markdown…"
@@ -1906,7 +1909,7 @@ struct SubdirGalleryView: View {
             Button("保存") { performEntryRename() }
             Button("取消", role: .cancel) { renameNode = nil }
         } message: {
-            Text("只修改条目目录名；内部文件名保持不变。")
+            Text("notes 条目将统一为「yy-MM-dd-短标题」，目录与主文件同名。")
         }
     }
 

@@ -296,16 +296,189 @@ struct ProjectRepository {
         return nodes
     }
 
-    /// 手写速记：页图写入 notes/<扫描时间>/page-XX.jpg，同时生成 note.pdf 与 note.md 占位。
+    /// v0.8.16：literature 容器导入——按文件名 stem 分组，每组建一个
+    /// `literature/<slug>/` bundle；主 pdf/md 统一为 `<slug>.pdf` / `<slug>.md`。
+    func importLiteratureFiles(project: ResearchProject, urls: [URL]) throws -> [FileNode] {
+        let root = try rootURL(for: project)
+        let literature = root.appendingPathComponent("literature", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: literature.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LibraryError.projectMissing
+        }
+        var order: [String] = []
+        var groups: [String: [URL]] = [:]
+        for url in urls {
+            let key = url.deletingPathExtension().lastPathComponent.lowercased()
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(url)
+        }
+        var nodes: [FileNode] = []
+        for key in order {
+            let group = groups[key] ?? []
+            let displayStem = group.first?.deletingPathExtension().lastPathComponent ?? "import"
+            var base = Self.sanitizeSlug(displayStem)
+            if base.isEmpty {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyMMdd-HHmmss"
+                base = "import-\(formatter.string(from: .now))"
+            }
+            var slug = base
+            var index = 2
+            while fileManager.fileExists(atPath: literature.appendingPathComponent(slug).path), index < 100 {
+                slug = "\(base)-\(index)"
+                index += 1
+            }
+            let dir = literature.appendingPathComponent(slug, isDirectory: true)
+            try fileManager.createDirectory(at: dir, withIntermediateDirectories: false)
+            for url in group {
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                let ext = url.pathExtension.lowercased()
+                let desired: String
+                switch ext {
+                case "pdf": desired = "\(slug).pdf"
+                case "md": desired = "\(slug).md"
+                case "bib": desired = "\(slug).bib"
+                default: desired = url.lastPathComponent
+                }
+                let target = Self.uniqueFileURL(in: dir, name: desired)
+                try fileManager.copyItem(at: url, to: target)
+                nodes.append(FileNode(
+                    relativePath: relativePath(of: target, root: root),
+                    name: target.lastPathComponent,
+                    isDirectory: false,
+                    children: nil
+                ))
+            }
+            stampBundleImported(project: project, rel: "literature/\(slug)", isDirectory: true)
+        }
+        return nodes
+    }
+
+    /// v0.8.16：修复历史「平铺导入」——literature 根层只有一组文档（可带 imgs 等辅助目录）时
+    /// 整体收进 `literature/<slug>/`；多组并存无法判定图片归属时不动。返回 [旧 rel: 新 rel]。
+    @discardableResult
+    func wrapLooseLiterature(project: ResearchProject) -> [String: String] {
+        guard let root = try? rootURL(for: project) else { return [:] }
+        let literature = root.appendingPathComponent("literature", isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: literature,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var files: [URL] = []
+        var dirs: [URL] = []
+        for url in entries {
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue { dirs.append(url) } else { files.append(url) }
+        }
+        guard !files.isEmpty else { return [:] }
+        let documentExtensions: Set<String> = ["pdf", "md", "png", "jpg", "jpeg", "webp", "gif", "heic", "avif", "tex", "typ", "txt"]
+        var stems: [String] = []
+        for file in files where documentExtensions.contains(file.pathExtension.lowercased()) {
+            let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+            if !stems.contains(stem) { stems.append(stem) }
+        }
+        guard stems.count == 1 else { return [:] }
+        let displayStem = files
+            .first { $0.deletingPathExtension().lastPathComponent.lowercased() == stems[0] }?
+            .deletingPathExtension().lastPathComponent ?? ""
+        var base = Self.sanitizeSlug(displayStem)
+        if base.isEmpty {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyMMdd-HHmmss"
+            base = "import-\(formatter.string(from: .now))"
+        }
+        var slug = base
+        var index = 2
+        while fileManager.fileExists(atPath: literature.appendingPathComponent(slug).path), index < 100 {
+            slug = "\(base)-\(index)"
+            index += 1
+        }
+        let bundle = literature.appendingPathComponent(slug, isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: bundle, withIntermediateDirectories: false)
+        } catch {
+            return [:]
+        }
+        var moved: [String: String] = [:]
+        for file in files {
+            let ext = file.pathExtension.lowercased()
+            let desired: String
+            switch ext {
+            case "pdf": desired = "\(slug).pdf"
+            case "md": desired = "\(slug).md"
+            default: desired = file.lastPathComponent
+            }
+            let target = Self.uniqueFileURL(in: bundle, name: desired)
+            do {
+                try fileManager.moveItem(at: file, to: target)
+                moved["literature/\(file.lastPathComponent)"] = relativePath(of: target, root: root)
+            } catch {
+                continue
+            }
+        }
+        for dir in dirs {
+            let name = dir.lastPathComponent
+            let target = bundle.appendingPathComponent(name, isDirectory: true)
+            guard !fileManager.fileExists(atPath: target.path) else { continue }
+            if (try? fileManager.moveItem(at: dir, to: target)) != nil {
+                moved["literature/\(name)"] = "literature/\(slug)/\(name)"
+            }
+        }
+        return moved
+    }
+
+    /// 目录内重名时追加 -2/-3…；返回目标 URL。
+    static func uniqueFileURL(in dir: URL, name: String) -> URL {
+        let candidate = dir.appendingPathComponent(name)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let ns = name as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        var index = 2
+        while true {
+            let next = ext.isEmpty ? "\(stem)-\(index)" : "\(stem)-\(index).\(ext)"
+            let url = dir.appendingPathComponent(next)
+            if !fm.fileExists(atPath: url.path) { return url }
+            index += 1
+        }
+    }
+
+    /// 文献 slug：保留中英文/数字/连字符，其余转连字符（与桌面 sanitize_name_base 同口径，保留大小写），限长 60。
+    static func sanitizeSlug(_ raw: String) -> String {
+        var out = ""
+        var lastDash = false
+        for scalar in raw.trimmingCharacters(in: .whitespaces).unicodeScalars {
+            let keep = (scalar.isASCII && CharacterSet.alphanumerics.contains(scalar))
+                || (0x4e00...0x9fff).contains(Int(scalar.value))
+            if keep {
+                out.append(Character(scalar))
+                lastDash = false
+            } else if !lastDash, !out.isEmpty {
+                out.append("-")
+                lastDash = true
+            }
+            if out.count >= 60 { break }
+        }
+        return out.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+    }
+
+    /// 手写速记：页图写入 notes/<yy-MM-dd-HHmm>/page-XX.jpg，同时生成同名 PDF 与 md 占位（v0.8.16）。
     func createScannedNote(project: ResearchProject, stamp: String, images: [UIImage]) throws -> (note: FileNode, pdf: FileNode, pages: [FileNode]) {
         guard !images.isEmpty else { throw LibraryError.unsupportedFile }
         let root = try rootURL(for: project)
         let notes = root.appendingPathComponent("notes", isDirectory: true)
         try fileManager.createDirectory(at: notes, withIntermediateDirectories: true)
-        var name = "扫描 \(stamp)"
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yy-MM-dd-HHmm"
+        let base = formatter.string(from: .now)
+        var name = base
         var index = 2
         while fileManager.fileExists(atPath: notes.appendingPathComponent(name).path) {
-            name = "扫描 \(stamp)-\(index)"
+            name = "\(base)-\(index)"
             index += 1
         }
         let directory = notes.appendingPathComponent(name, isDirectory: true)
@@ -337,7 +510,7 @@ struct ProjectRepository {
                 ))
             }
         }
-        let pdfURL = directory.appendingPathComponent("note.pdf")
+        let pdfURL = directory.appendingPathComponent("\(name).pdf")
         try pdf.write(to: pdfURL, options: .atomic)
         let created = ISO8601DateFormatter().string(from: .now).prefix(10)
         let noteText = """
@@ -345,17 +518,18 @@ struct ProjectRepository {
         title: "手写笔记 \(stamp)"
         created: \(created)
         source: 手写拍摄
+        image: notes/\(name)/\(name).pdf
         ocr: 待识别
         ---
 
         # 手写笔记 \(stamp)
 
         """
-        let noteURL = directory.appendingPathComponent("note.md")
+        let noteURL = directory.appendingPathComponent("\(name).md")
         try noteText.write(to: noteURL, atomically: true, encoding: .utf8)
 
-        let note = FileNode(relativePath: "notes/\(name)/note.md", name: "note.md", isDirectory: false, children: nil)
-        let pdfNode = FileNode(relativePath: "notes/\(name)/note.pdf", name: "note.pdf", isDirectory: false, children: nil)
+        let note = FileNode(relativePath: "notes/\(name)/\(name).md", name: "\(name).md", isDirectory: false, children: nil)
+        let pdfNode = FileNode(relativePath: "notes/\(name)/\(name).pdf", name: "\(name).pdf", isDirectory: false, children: nil)
         return (note, pdfNode, pageNodes)
     }
 
@@ -578,6 +752,10 @@ func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
         guard dst.standardizedFileURL.path != url.standardizedFileURL.path else { return file }
         guard !fileManager.fileExists(atPath: dst.path) else { throw LibraryError.duplicateEntry }
         try fileManager.moveItem(at: url, to: dst)
+        // v0.8.16：notes bundle 改名后主文件与目录 stem 重新对齐（幂等）
+        if file.isDirectory, file.relativePath.hasPrefix("notes/") {
+            normalizeNotes(project: project)
+        }
         return FileNode(
             relativePath: relativePath(of: dst, root: root),
             name: clean,
@@ -585,6 +763,280 @@ func fileURL(project: ResearchProject, file: FileNode) throws -> URL {
             children: nil,
             modificationDate: file.modificationDate
         )
+    }
+
+
+    // MARK: - v0.8.16 notes 命名规范（yy-MM-dd-短标题；目录与主文件同 stem）
+
+    /// 全库迁移 notes bundle 命名（项目打开时调用，幂等）。
+    /// 返回被改名目录的 [旧目录 rel: 新目录 rel]，供调用方修正最近打开记录。
+    @discardableResult
+    func normalizeNotes(project: ResearchProject) -> [String: String] {
+        guard let root = try? rootURL(for: project) else { return [:] }
+        let notes = root.appendingPathComponent("notes", isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: notes,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var moved: [String: String] = [:]
+        for dir in entries {
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
+            let old = dir.lastPathComponent
+            let new = normalizeNoteBundle(at: dir)
+            if !new.isEmpty, new != old {
+                moved["notes/\(old)"] = "notes/\(new)"
+            }
+        }
+        return moved
+    }
+
+    /// 单个笔记 bundle：目录 → yy-MM-dd-短标题，主 md/pdf/structure.log/隐藏 OCR sidecar 同 stem，
+    /// 回写 md 内的根相对引用。返回最终目录名；无法确定短标题或改名失败返回空串。
+    private func normalizeNoteBundle(at dir: URL) -> String {
+        let fm = fileManager
+        let old = dir.lastPathComponent
+        guard !old.isEmpty else { return "" }
+        let entries = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
+        func exists(_ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
+
+        var mdCandidates = ["\(old).md", "note.md", "note-ocr.md"]
+        mdCandidates += entries.filter { $0.hasSuffix(".md") && !$0.hasPrefix(".") && $0 != "annotations.md" }
+        let mdName = mdCandidates.first(where: exists)
+        let mdText = mdName.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) } ?? ""
+        let mdStem = mdName.map { ($0 as NSString).deletingPathExtension } ?? ""
+
+        let (titleShort, titleDate) = Self.noteTitleParts(mdText)
+        let createdPrefix: () -> String = {
+            if let created = Self.frontMatterValue(mdText, key: "created:"), created.contains(where: \.isNumber) {
+                return Self.noteStampYMD(created)
+            }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yy-MM-dd"
+            return formatter.string(from: .now)
+        }
+        let prefix: String
+        var short: String
+        if let (p, rest) = Self.noteDirSplit(old) {
+            prefix = p
+            short = Self.sanitizeShortTitle(rest)
+            if short.isEmpty || short.lowercased() == "note" { short = titleShort ?? "" }
+        } else if let t = titleShort, let d = titleDate {
+            prefix = Self.noteStampYMD(d)
+            short = t
+        } else if let t = titleShort {
+            prefix = createdPrefix()
+            short = t
+        } else {
+            prefix = createdPrefix()
+            short = Self.sanitizeShortTitle(old)
+        }
+        guard !short.isEmpty else { return "" }
+
+        let parent = dir.deletingLastPathComponent()
+        var stem = "\(prefix)-\(short)"
+        var index = 2
+        while stem != old, fm.fileExists(atPath: parent.appendingPathComponent(stem).path), index < 100 {
+            stem = "\(prefix)-\(short)-\(index)"
+            index += 1
+        }
+
+        // 主 md
+        if let mdName, mdName != "\(stem).md" {
+            let target = "\(stem).md"
+            if !exists(target) {
+                try? fm.moveItem(at: dir.appendingPathComponent(mdName), to: dir.appendingPathComponent(target))
+            }
+        }
+        // 主 PDF + 扫描加工版
+        var pdfCandidates = ["\(old).pdf", "note.pdf"]
+        if !mdStem.isEmpty { pdfCandidates.append("\(mdStem).pdf") }
+        pdfCandidates += entries.filter { $0.lowercased().hasSuffix(".pdf") && !$0.hasPrefix(".") }
+        let pdfName = pdfCandidates.first(where: exists)
+        let oldPdfStem = pdfName.map { ($0 as NSString).deletingPathExtension }
+        if let pdfName, pdfName != "\(stem).pdf", !exists("\(stem).pdf") {
+            try? fm.moveItem(at: dir.appendingPathComponent(pdfName), to: dir.appendingPathComponent("\(stem).pdf"))
+        }
+        if let oldPdfStem {
+            let scan = "\(oldPdfStem).scan.pdf"
+            if exists(scan), !exists("\(stem).scan.pdf") {
+                try? fm.moveItem(at: dir.appendingPathComponent(scan), to: dir.appendingPathComponent("\(stem).scan.pdf"))
+            }
+        }
+        // 结构化日志
+        var logCandidates = ["\(old).structure.log"]
+        if !mdStem.isEmpty { logCandidates.append("\(mdStem).structure.log") }
+        if let oldPdfStem { logCandidates.append("\(oldPdfStem).structure.log") }
+        logCandidates.append("note.structure.log")
+        if let logName = logCandidates.first(where: exists), !exists("\(stem).structure.log") {
+            try? fm.moveItem(at: dir.appendingPathComponent(logName), to: dir.appendingPathComponent("\(stem).structure.log"))
+        }
+        // 隐藏 OCR sidecar
+        var sideStems = [old, "note"]
+        if !mdStem.isEmpty { sideStems.append(mdStem) }
+        if let oldPdfStem { sideStems.append(oldPdfStem) }
+        for rest in ["ocr.json", "ocr.md"] {
+            if let side = sideStems.map({ ".\($0).\(rest)" }).first(where: exists),
+               side != ".\(stem).\(rest)",
+               !exists(".\(stem).\(rest)") {
+                try? fm.moveItem(at: dir.appendingPathComponent(side), to: dir.appendingPathComponent(".\(stem).\(rest)"))
+            }
+        }
+        // md 内引用：notes/<旧>/ → notes/<新>/；image: 指向重命名后的 PDF
+        let newMdURL = dir.appendingPathComponent("\(stem).md")
+        if let text = try? String(contentsOf: newMdURL, encoding: .utf8) {
+            var out = text.replacingOccurrences(of: "notes/\(old)/", with: "notes/\(stem)/")
+            let finalPdf = exists("\(stem).pdf") ? "\(stem).pdf" : (pdfName ?? "")
+            if !finalPdf.isEmpty {
+                out = out
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { line -> String in
+                        guard line.hasPrefix("image:") else { return String(line) }
+                        let value = String(line.dropFirst("image:".count)).trimmingCharacters(in: .whitespaces)
+                        let valueStem = (value as NSString).deletingPathExtension
+                        let own = value.contains("\(old)/")
+                            || (!mdStem.isEmpty && valueStem == mdStem)
+                            || (oldPdfStem != nil && valueStem == oldPdfStem)
+                        guard own else { return String(line) }
+                        return "image: " + (value.contains("/") ? "notes/\(stem)/\(finalPdf)" : finalPdf)
+                    }
+                    .joined(separator: "\n")
+            }
+            if out != text {
+                try? out.write(to: newMdURL, atomically: true, encoding: .utf8)
+            }
+        }
+        // 目录改名放最后
+        if stem != old {
+            guard !fm.fileExists(atPath: parent.appendingPathComponent(stem).path) else { return "" }
+            do {
+                try fm.moveItem(at: dir, to: parent.appendingPathComponent(stem))
+            } catch {
+                return ""
+            }
+        }
+        return stem
+    }
+
+    /// md front matter 字段值（首个 --- 到闭合 ---，键前缀匹配，去首尾引号）。
+    private static func frontMatterValue(_ text: String, key: String) -> String? {
+        var seenOpening = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line == "---" {
+                if seenOpening { break }
+                seenOpening = true
+                continue
+            }
+            guard seenOpening, line.hasPrefix(key) else { continue }
+            return line.dropFirst(key.count)
+                .trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        }
+        return nil
+    }
+
+    /// created（"2026-11-24 23:45" / "2026-11-24" / ISO）→ yy-MM-dd。
+    static func noteStampYMD(_ created: String) -> String {
+        var digits = String(created.filter(\.isNumber).prefix(8))
+        while digits.count < 8 { digits.append("0") }
+        let chars = Array(digits)
+        return "\(String(chars[2...3]))-\(String(chars[4...5]))-\(String(chars[6...7]))"
+    }
+
+    /// 目录名 → (yy-MM-dd 前缀, 剩余段)。支持 26-12-15-x / 261215[-HHMM][-短标题] /
+    /// 20261215[-HHMM][-短标题] / 2026-12-15[-短标题]。
+    static func noteDirSplit(_ name: String) -> (String, String)? {
+        let b = Array(name.utf8)
+        func isDigit(_ i: Int, _ j: Int) -> Bool { j <= b.count && b[i..<j].allSatisfy { $0 >= 48 && $0 <= 57 } }
+        func isSep(_ i: Int) -> Bool { i < b.count && (b[i] == 45 || b[i] == 95) }
+        func seg(_ i: Int, _ j: Int) -> String { String(decoding: b[i..<j], as: UTF8.self) }
+        func tail(_ i0: Int) -> String {
+            var i = i0
+            while i < b.count, b[i] == 45 || b[i] == 95 { i += 1 }
+            return String(decoding: b[i...], as: UTF8.self)
+        }
+        if b.count >= 8, isDigit(0, 2), isDigit(3, 5), isDigit(6, 8), isSep(2), isSep(5) {
+            return ("\(seg(0, 2))-\(seg(3, 5))-\(seg(6, 8))", tail(8))
+        }
+        if b.count >= 10, isDigit(0, 4), isDigit(5, 7), isDigit(8, 10), isSep(4), isSep(7) {
+            return ("\(seg(2, 4))-\(seg(5, 7))-\(seg(8, 10))", tail(10))
+        }
+        if b.count >= 8, isDigit(0, 4), isDigit(4, 6), isDigit(6, 8) {
+            return ("\(seg(2, 4))-\(seg(4, 6))-\(seg(6, 8))", tail(8))
+        }
+        if b.count >= 6, isDigit(0, 2), isDigit(2, 4), isDigit(4, 6) {
+            return ("\(seg(0, 2))-\(seg(2, 4))-\(seg(4, 6))", tail(6))
+        }
+        return nil
+    }
+
+    /// 笔记正文 → (短标题候选, 内嵌日期候选)：front matter title（半占位拆主题+日期）→ 正文首个 # 标题。
+    static func noteTitleParts(_ text: String) -> (String?, String?) {
+        var date: String?
+        var title = frontMatterValue(text, key: "title:") ?? ""
+        if title.hasPrefix("手写笔记 ") {
+            if let (topic, day) = splitPlaceholderTopic(title) {
+                title = topic
+                date = day
+            } else {
+                title = ""
+            }
+        }
+        if title.trimmingCharacters(in: .whitespaces).isEmpty {
+            title = text
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .first(where: { $0.hasPrefix("# ") })
+                .map { String($0.dropFirst(2)) } ?? ""
+        }
+        let slug = sanitizeShortTitle(title)
+        guard !slug.isEmpty, slug.lowercased() != "note" else { return (nil, date) }
+        return (slug, date)
+    }
+
+    /// 「手写笔记 16-<主题>-2026-11-26」→ (主题, 日期)；纯日期占位/无日期返回 nil。
+    static func splitPlaceholderTopic(_ title: String) -> (String, String)? {
+        guard title.hasPrefix("手写笔记 ") else { return nil }
+        let rest = String(title.dropFirst("手写笔记 ".count)).trimmingCharacters(in: .whitespaces)
+        guard rest.count >= 10 else { return nil }
+        let tail = Array(rest.suffix(10))
+        let separators: Set<Character> = ["-", "–", "—", ".", "/", "_", " "]
+        guard tail[0..<4].allSatisfy(\.isNumber),
+              separators.contains(tail[4]),
+              tail[5..<7].allSatisfy(\.isNumber),
+              tail[7] == tail[4],
+              tail[8..<10].allSatisfy(\.isNumber) else { return nil }
+        var mid = String(rest.dropLast(10)).trimmingCharacters(in: .whitespaces)
+        while let last = mid.last, separators.contains(last) || last == ":" {
+            mid.removeLast()
+        }
+        mid = mid.trimmingCharacters(in: .whitespaces)
+        let leadingDigits = mid.prefix(while: \.isNumber).count
+        if leadingDigits > 0 {
+            mid = String(mid.dropFirst(leadingDigits))
+            mid = String(mid.drop(while: { separators.contains($0) })).trimmingCharacters(in: .whitespaces)
+        }
+        guard !mid.isEmpty else { return nil }
+        return (mid, String(rest.suffix(10)))
+    }
+
+    /// 短标题清洗：保留中英文/数字/连字符，其余转连字符，压缩重复，限长 48。
+    static func sanitizeShortTitle(_ raw: String) -> String {
+        var out = ""
+        var lastDash = false
+        for scalar in raw.trimmingCharacters(in: .whitespaces).unicodeScalars {
+            let keep = (scalar.isASCII && CharacterSet.alphanumerics.contains(scalar))
+                || (0x4e00...0x9fff).contains(Int(scalar.value))
+            if keep {
+                out.append(Character(scalar).lowercased())
+                lastDash = false
+            } else if !lastDash, !out.isEmpty {
+                out.append("-")
+                lastDash = true
+            }
+            if out.count >= 48 { break }
+        }
+        return out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
     func delete(project: ResearchProject, file: FileNode) throws {

@@ -11387,69 +11387,41 @@ pub fn note_short_title_work(
     Ok(if title.is_empty() { None } else { Some(title) })
 }
 
-/// 笔记目录按「YY-MM-DD-短标题」改名：notes/<旧目录>/<stem>.md → notes/YY-MM-DD-<短标题>/<stem>.md。
-/// 目录内相对引用（page-*.jpg、.scan.pdf 等）不受影响；note.md front matter 的 image: 根相对路径回写新目录。
-/// short_title 为 None/空时回退用正文首个 # 标题；都拿不到或已是目标形态则不改名（Ok(None)）。
-/// 返回新 md 相对路径。同名冲突自动加 -2、-3…。
+/// 笔记目录按「yy-mm-dd-短标题」改名：日期取目录既有前缀（无前缀时取 front matter created），
+/// 短标题为 LLM/正文标题；主 md/pdf 等同步到新目录 stem（bundle 同 stem 不变式）。
+/// short_title 为 None/空时回退用正文首个 # 标题；拿不到短标题返回 Ok(None)。
+/// 返回新 md 相对路径；同名冲突自动加 -2、-3…。
 pub fn note_dir_dated_rename_work(
     root: &str,
     md_rel: &str,
     short_title: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let rel = md_rel.trim();
-    let Some(dir_end) = rel.rfind('/') else { return Ok(None) };
-    let dir_rel = &rel[..dir_end]; // notes/<dir>
-    let file = &rel[dir_end + 1..]; // <stem>.md
-    if !dir_rel.starts_with("notes/") || dir_rel.len() <= "notes/".len() {
+    let parts: Vec<&str> = md_rel.split('/').collect();
+    if parts.len() < 3 || parts[0] != "notes" {
         return Ok(None);
     }
-    let abs = crate::proj_abs(root, rel)?;
-    let text = match fs::read_to_string(&abs) {
-        Ok(t) => t,
-        Err(_) => return Ok(None),
-    };
+    let abs = crate::proj_abs(root, md_rel)?;
+    if !abs.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&abs).unwrap_or_default();
+    let (_, body) = split_note_fm(&text);
     let base = short_title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
         .map(sanitize_short_title)
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let (_, body) = split_note_fm(&text);
             body.lines()
-                .find(|l| l.starts_with("# "))
-                .map(|l| sanitize_short_title(&l[2..]))
+                .find_map(|l| l.strip_prefix("# ").map(sanitize_short_title))
                 .filter(|s| !s.is_empty())
         });
     let Some(base) = base else { return Ok(None) };
-    let date = chrono::Local::now().format("%y-%m-%d").to_string();
-    let new_dir_name = format!("{date}-{base}");
-    // 已是目标形态则不动（同一天重复触发/LLM 给的标题与现名一致）
-    if dir_rel["notes/".len()..] == new_dir_name {
+    let dir_abs = crate::proj_abs(root, &format!("notes/{}", parts[1]))?;
+    let r = normalize_note_dir(&dir_abs, Some(&base))?;
+    if r.changed == 0 {
         return Ok(None);
     }
-    let parent = dir_rel.rfind('/').map(|i| &dir_rel[..i]).unwrap_or(""); // notes
-    let mut candidate = format!("{parent}/{new_dir_name}");
-    let mut n = 2;
-    while crate::proj_abs(root, &candidate)?.exists() {
-        candidate = format!("{parent}/{new_dir_name}-{n}");
-        n += 1;
-        if n > 100 {
-            return Ok(None);
-        }
-    }
-    let old_abs = crate::proj_abs(root, dir_rel)?;
-    let new_abs = crate::proj_abs(root, &candidate)?;
-    fs::rename(&old_abs, &new_abs).map_err(|e| format!("笔记目录改名失败：{e}"))?;
-    // 回写 note.md front matter 里根相对的 image: 路径（如 image: notes/<旧目录>/note.pdf）
-    let new_md_abs = new_abs.join(file);
-    if let Ok(t) = fs::read_to_string(&new_md_abs) {
-        let old_image = format!("image: {dir_rel}/");
-        let new_image = format!("image: {candidate}/");
-        if t.contains(&old_image) {
-            let _ = fs::write(&new_md_abs, t.replacen(&old_image, &new_image, 1));
-        }
-    }
-    Ok(Some(format!("{candidate}/{file}")))
+    let root_abs = crate::proj_abs(root, "")?;
+    Ok(r.md.as_ref().and_then(|p| rel_of(&root_abs, p)))
 }
 
 // ---------- iOS 手写速记后台管线 ----------
@@ -11970,7 +11942,7 @@ let s = \"@code\";
     }
 
     #[test]
-    fn normalize_note_dir_renames_by_fm_title() {
+    fn normalize_note_dir_unifies_stem_and_prefix() {
         let root = tmp_root("note");
         let dir = root.join("notes").join("2026-11-09-10-30-00");
         std::fs::create_dir_all(&dir).unwrap();
@@ -11982,27 +11954,26 @@ let s = \"@code\";
         .unwrap();
         std::fs::write(dir.join(".note.ocr.json"), b"{}").unwrap();
 
-        let (renamed, _) = normalize_note_dir(&dir).unwrap();
-        // v0.11.52：pdf + md + 派生 .note.ocr.json + 子目录本身（YYMMDD-标题）
-        assert_eq!(renamed, 4);
-        // 子目录已改名为 YYMMDD-标题，md 内 image: 前缀同步
-        let new_dir = root.join("notes").join("261109-群作用与轨道分解");
-        assert!(new_dir.join("群作用与轨道分解.pdf").exists());
-        assert!(new_dir.join("群作用与轨道分解.md").exists());
-        assert!(new_dir.join(".群作用与轨道分解.ocr.json").exists());
-        let md = std::fs::read_to_string(new_dir.join("群作用与轨道分解.md")).unwrap();
-        assert!(md.contains("image: notes/261109-群作用与轨道分解/群作用与轨道分解.pdf"), "{md}");
+        let r = normalize_note_dir(&dir, None).unwrap();
+        // md + pdf + 隐藏 sidecar + 目录本身；md 内引用回写另计 touched
+        assert_eq!(r.changed, 4, "changed={}", r.changed);
+        assert_eq!(r.touched, 1, "touched={}", r.touched);
+        let new_dir = root.join("notes").join("26-11-09-10-30-00");
+        assert!(new_dir.join("26-11-09-10-30-00.pdf").exists());
+        assert!(new_dir.join("26-11-09-10-30-00.md").exists());
+        assert!(new_dir.join(".26-11-09-10-30-00.ocr.json").exists());
+        let md = std::fs::read_to_string(new_dir.join("26-11-09-10-30-00.md")).unwrap();
+        assert!(md.contains("image: notes/26-11-09-10-30-00/26-11-09-10-30-00.pdf"), "{md}");
 
-        // 幂等（对新目录再跑一遍零重命名）
-        let (r2, _) = normalize_note_dir(&new_dir).unwrap();
-        assert_eq!(r2, 0);
+        // 幂等：再跑一遍零改动
+        let r2 = normalize_note_dir(&new_dir, None).unwrap();
+        assert_eq!(r2.changed, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // v0.11.53 回归：首轮规范化已把 note.md → <标题>.md，之后因早期 return 永远走不到
-    // 目录改名分支——此类「文件已改名、目录名仍旧」的陈旧目录必须在再点规范化时被补上。
+    // 「文件已按标题改名、目录名仍是旧时间戳」的陈旧目录：目录与文件统一到新 stem。
     #[test]
-    fn normalize_note_dir_renames_stale_dir_after_files_renamed() {
+    fn normalize_note_dir_aligns_stale_files_to_dir_stem() {
         let root = tmp_root("note-stale");
         let dir = root.join("notes").join("20261126-1430");
         std::fs::create_dir_all(&dir).unwrap();
@@ -12013,24 +11984,22 @@ let s = \"@code\";
         )
         .unwrap();
 
-        let (renamed, touched) = normalize_note_dir(&dir).unwrap();
-        // 只剩目录改名这一步（文件已是正确名，PDF 幂等保护不再加 -2）
-        assert_eq!(renamed, 1, "renamed={renamed}");
-        assert!(touched >= 1, "image 前缀引用应同步，touched={touched}");
-        let new_dir = root.join("notes").join("261126-群作用与轨道分解");
-        assert!(new_dir.join("群作用与轨道分解.pdf").exists());
-        let md = std::fs::read_to_string(new_dir.join("群作用与轨道分解.md")).unwrap();
-        assert!(md.contains("image: notes/261126-群作用与轨道分解/群作用与轨道分解.pdf"), "{md}");
+        let r = normalize_note_dir(&dir, None).unwrap();
+        // md + pdf + 目录（目录名取时间戳后缀，文件跟随）
+        assert_eq!(r.changed, 3, "changed={}", r.changed);
+        assert_eq!(r.touched, 1, "touched={}", r.touched);
+        let new_dir = root.join("notes").join("26-11-26-1430");
+        assert!(new_dir.join("26-11-26-1430.pdf").exists());
+        let md = std::fs::read_to_string(new_dir.join("26-11-26-1430.md")).unwrap();
+        assert!(md.contains("image: notes/26-11-26-1430/26-11-26-1430.pdf"), "{md}");
 
-        // 幂等：对新目录再跑一遍零改动
-        let (r2, _) = normalize_note_dir(&new_dir).unwrap();
-        assert_eq!(r2, 0);
-        assert!(new_dir.join("群作用与轨道分解.pdf").exists(), "幂等保护：PDF 不许被改名");
+        let r2 = normalize_note_dir(&new_dir, None).unwrap();
+        assert_eq!(r2.changed, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // v0.11.54（用户裁定）：半占位标题「手写笔记 16-integration on manifold-2026-11-26」
-    // 抽出主题当文件名、内嵌日期当时间戳，目录名日期在前 → 261126-integration-on-manifold。
+    // 半占位标题「手写笔记 16-integration on manifold-2026-11-26」：抽主题当短标题、
+    // 内嵌日期当前缀 → 26-11-26-integration-on-manifold，文件同 stem。
     #[test]
     fn normalize_note_dir_semi_placeholder_date_first() {
         let root = tmp_root("note-semi");
@@ -12043,21 +12012,19 @@ let s = \"@code\";
         )
         .unwrap();
 
-        let (renamed, _) = normalize_note_dir(&dir).unwrap();
-        // pdf + md + 子目录本身
-        assert_eq!(renamed, 3, "renamed={renamed}");
-        let new_dir = root.join("notes").join("261126-integration-on-manifold");
-        assert!(new_dir.join("integration-on-manifold.pdf").exists());
-        assert!(new_dir.join("integration-on-manifold.md").exists());
-        let md = std::fs::read_to_string(new_dir.join("integration-on-manifold.md")).unwrap();
+        let r = normalize_note_dir(&dir, None).unwrap();
+        assert_eq!(r.changed, 3, "changed={}", r.changed);
+        let new_dir = root.join("notes").join("26-11-26-integration-on-manifold");
+        assert!(new_dir.join("26-11-26-integration-on-manifold.pdf").exists());
+        assert!(new_dir.join("26-11-26-integration-on-manifold.md").exists());
+        let md = std::fs::read_to_string(new_dir.join("26-11-26-integration-on-manifold.md")).unwrap();
         assert!(
-            md.contains("image: notes/261126-integration-on-manifold/integration-on-manifold.pdf"),
+            md.contains("image: notes/26-11-26-integration-on-manifold/26-11-26-integration-on-manifold.pdf"),
             "{md}"
         );
 
-        // 幂等：再跑一遍零改动
-        let (r2, _) = normalize_note_dir(&new_dir).unwrap();
-        assert_eq!(r2, 0);
+        let r2 = normalize_note_dir(&new_dir, None).unwrap();
+        assert_eq!(r2.changed, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -12075,8 +12042,7 @@ let s = \"@code\";
         assert!(split_placeholder_topic("手写笔记 integration on manifold").is_none());
     }
 
-    // v0.11.53 回归：老格式目录（2026-11-09-群作用与轨道分解，日期全写）同样能被
-    // 兜底扫描定位到 md 并完成 YYMMDD 规范化。
+    // 老格式目录（2026-11-09-群作用与轨道分解，日期全写）→ 前缀缩为 yy-mm-dd。
     #[test]
     fn normalize_note_dir_renames_legacy_dated_dir() {
         let root = tmp_root("note-legacy");
@@ -12089,23 +12055,37 @@ let s = \"@code\";
         )
         .unwrap();
 
-        let (renamed, _) = normalize_note_dir(&dir).unwrap();
-        assert_eq!(renamed, 1, "renamed={renamed}");
-        assert!(root.join("notes").join("261109-群作用与轨道分解").join("群作用与轨道分解.pdf").exists());
+        let r = normalize_note_dir(&dir, None).unwrap();
+        assert_eq!(r.changed, 3, "changed={}", r.changed);
+        assert!(root
+            .join("notes")
+            .join("26-11-09-群作用与轨道分解")
+            .join("26-11-09-群作用与轨道分解.pdf")
+            .exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn note_stamp_parses_created_variants() {
-        assert_eq!(note_stamp("2026-11-24 23:45"), "261124"); // v0.11.52：只到日
-        assert_eq!(note_stamp("2026-11-09"), "261109");
-        assert_eq!(note_stamp("2026-11-24T23:45:07"), "261124"); // ISO
-        assert_eq!(note_stamp("\"2026-01-02 03:04\""), "260102"); // 带引号也认
+    fn note_stamp_ymd_parses_created_variants() {
+        assert_eq!(note_stamp_ymd("2026-11-24 23:45"), "26-11-24");
+        assert_eq!(note_stamp_ymd("2026-11-09"), "26-11-09");
+        assert_eq!(note_stamp_ymd("2026-11-24T23:45:07"), "26-11-24"); // ISO
+        assert_eq!(note_stamp_ymd("\"2026-01-02 03:04\""), "26-01-02"); // 带引号也认
     }
 
-    // v0.11.48：占位标题（结构化前的「手写笔记 20…」）不触发子目录改名——等真标题
     #[test]
-    fn normalize_note_dir_keeps_placeholder_title_dir() {
+    fn note_dir_split_formats() {
+        assert_eq!(note_dir_split("26-12-15-x"), Some(("26-12-15".into(), "x".into())));
+        assert_eq!(note_dir_split("261215-0930"), Some(("26-12-15".into(), "0930".into())));
+        assert_eq!(note_dir_split("261215-同调代数引理"), Some(("26-12-15".into(), "同调代数引理".into())));
+        assert_eq!(note_dir_split("20261215-0930"), Some(("26-12-15".into(), "0930".into())));
+        assert_eq!(note_dir_split("2026-11-09-群作用与轨道分解"), Some(("26-11-09".into(), "群作用与轨道分解".into())));
+        assert_eq!(note_dir_split("群作用与轨道分解"), None);
+    }
+
+    // 纯占位标题（「手写笔记 20…」）：短标题沿用目录时间戳，目录与文件统一 stem。
+    #[test]
+    fn normalize_note_dir_keeps_placeholder_timestamp_short() {
         let root = tmp_root("note-ph");
         let dir = root.join("notes").join("20261124-2345");
         std::fs::create_dir_all(&dir).unwrap();
@@ -12114,24 +12094,19 @@ let s = \"@code\";
             "---\ntitle: 手写笔记 2026-11-24 23:45\ncreated: 2026-11-24\n---\n\n# 手写笔记 2026-11-24 23:45\n",
         )
         .unwrap();
-        let (renamed, _) = normalize_note_dir(&dir).unwrap();
-        // md 仍按占位标题改名（既有行为），但子目录必须保持原名（不改 YYMMDD-标题）
-        assert_eq!(renamed, 1);
-        assert!(dir.join("手写笔记-2026-11-24-23-45.md").exists());
-        assert!(dir.exists());
-        assert!(!root.join("notes").join("2026-11-24-手写笔记-2026-11-24-23-45").exists());
+        let r = normalize_note_dir(&dir, None).unwrap();
+        assert_eq!(r.changed, 2, "changed={}", r.changed);
+        assert!(root.join("notes").join("26-11-24-2345").join("26-11-24-2345.md").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn normalize_note_dir_skips_when_title_unusable() {
+    fn normalize_note_dir_skips_when_no_name() {
         let root = tmp_root("note-skip");
-        let dir = root.join("notes").join("g");
+        let dir = root.join("notes").join("---");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("note.md"), "---\ntitle: note\n---\n\nx\n").unwrap();
-        let (renamed, _) = normalize_note_dir(&dir).unwrap();
-        assert_eq!(renamed, 0);
-        assert!(dir.join("note.md").exists());
+        let r = normalize_note_dir(&dir, None).unwrap();
+        assert_eq!(r.changed, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -12151,8 +12126,12 @@ let s = \"@code\";
         let msg = normalize_library_names_work(root.to_str().unwrap()).unwrap();
         assert!(msg.contains("文献目录 1 个"), "{msg}");
         assert!(lit.join("Johnson2020.pdf").exists());
-        // v0.11.52：笔记子目录同步改为 YYMMDD-标题
-        assert!(root.join("notes").join("261120-同调代数引理").join("同调代数引理.pdf").exists());
+        // v0.12.26：目录 yy-mm-dd-短标题，主文件与目录同 stem
+        assert!(root
+            .join("notes")
+            .join("26-11-20-同调代数引理")
+            .join("26-11-20-同调代数引理.pdf")
+            .exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -12166,7 +12145,8 @@ let s = \"@code\";
 // 只改文件名与文件内引用，内容不动；操作可重入（已规范化的目录直接跳过）。
 
 /// 把任意标题清洗成合法文件基名：非法字符 → -，折叠空白，去掉首尾点/空格，截断 60 字符。
-fn sanitize_name_base(title: &str) -> String {
+#[allow(dead_code)]
+pub(crate) fn sanitize_name_base(title: &str) -> String {
     let mut s = String::with_capacity(title.len().min(64));
     let mut prev_dash = false;
     for ch in title.trim().chars() {
@@ -12186,47 +12166,20 @@ fn sanitize_name_base(title: &str) -> String {
     s
 }
 
-/// 批量合成笔记（note.pdf + 占位 note.md）按标题改名。成功返回 (新 pdf 的 rel, 新 md 路径)；
-/// 标题不可用（空/就叫 note）返回 None。目标已存在时跳过对应项，绝不覆盖。
-fn rename_synthesized_note(dir: &Path, rel: &str, title: &str) -> Result<Option<(String, PathBuf)>, String> {
-    let base = sanitize_name_base(title);
-    if base.is_empty() || base.eq_ignore_ascii_case("note") {
+/// 旧「批量合成笔记」路径（stem = note）识别完成后调用：按 bundle 规范把
+/// note.pdf / note.md / 隐藏 sidecar 统一到目录 stem（不再按标题另起名）。
+fn rename_synthesized_note(dir: &Path, rel: &str, _title: &str) -> Result<Option<(String, PathBuf)>, String> {
+    let r = normalize_note_dir(dir, None)?;
+    if r.changed == 0 {
         return Ok(None);
     }
-    // PDF：note.pdf → <base>.pdf（冲突 -2）
-    let new_pdf = format!("{}.pdf", dedup_name(dir, &base, "pdf"));
-    fs::rename(dir.join("note.pdf"), dir.join(&new_pdf)).map_err(|e| format!("重命名 PDF 失败：{e}"))?;
-    let new_rel = format!("{}{}", rel.strip_suffix("note.pdf").unwrap_or(rel), new_pdf);
-    // md：note.md / note-ocr.md → <base>.md
-    let new_md = dir.join(format!("{}.md", dedup_name(dir, &base, "md")));
-    for old_name in ["note.md", "note-ocr.md"] {
-        let old = dir.join(old_name);
-        if old.exists() && !new_md.exists() {
-            fs::rename(&old, &new_md).map_err(|e| format!("重命名笔记失败：{e}"))?;
-            break;
-        }
-    }
-    // 派生产物：.note.ocr.json / .note.ocr.md → .<base>.*
-    for rest in ["ocr.json", "ocr.md"] {
-        let old = dir.join(format!(".note.{rest}"));
-        let target = dir.join(format!(".{base}.{rest}"));
-        if old.exists() && !target.exists() {
-            fs::rename(&old, &target).map_err(|e| format!("重命名派生产物失败：{e}"))?;
-        }
-    }
-    Ok(Some((new_rel, new_md)))
-}
-
-/// 目标已存在时在基名后追加 -2/-3…（上限 50，防死循环）。
-fn dedup_name(dir: &Path, base: &str, ext: &str) -> String {
-    let mut candidate = base.to_string();
-    for i in 2..50 {
-        if !dir.join(format!("{candidate}.{ext}")).exists() {
-            return candidate;
-        }
-        candidate = format!("{base}-{i}");
-    }
-    candidate
+    let Some(md) = r.md else { return Ok(None) };
+    let Some(pdf) = r.pdf else { return Ok(Some((rel.to_string(), md))) };
+    let dir_name = r.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let pdf_name = pdf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // rel = notes/<dir>/<file> → 父级 + 新目录名 + 新文件名
+    let parent = rel.rsplit_once('/').and_then(|(d, _)| d.rsplit_once('/')).map(|(p, _)| p.to_string()).unwrap_or_default();
+    Ok(Some((format!("{parent}/{dir_name}/{pdf_name}"), md)))
 }
 
 /// 目录内所有 *.md 的内容替换（文件名引用同步更新）。
@@ -12291,15 +12244,6 @@ fn normalize_literature_dir(dir: &Path, slug: &str) -> Result<(usize, usize), St
     Ok((renamed, touched_md))
 }
 
-/// v0.11.52（用户裁定）：笔记目录时间戳段 YYMMDD——只到日，不写时分。
-/// front matter created（"2026-11-24 23:45" / "2026-11-24" / ISO 均可）取数字，
-/// 不足 8 位右补 0，再去掉世纪两位 → 6 位。
-fn note_stamp(created: &str) -> String {
-    let digits: String = created.chars().filter(|c| c.is_ascii_digit()).take(8).collect();
-    let padded = format!("{digits:0<8}");
-    padded.chars().skip(2).take(6).collect()
-}
-
 /// 取 md front matter 字段值（首行 --- 之后到闭合 --- 为止，键前缀匹配，去首尾引号）；无则 None。
 fn fm_field(text: &str, key: &str) -> Option<String> {
     text.lines()
@@ -12334,133 +12278,348 @@ fn split_placeholder_topic(title: &str) -> Option<(String, String)> {
     Some((mid, date))
 }
 
-/// 规范化一个手写笔记目录：note.pdf + note(-ocr).md → <title>.*（title 取自 md front matter）。
-/// v0.11.54：半占位标题（带主题+内嵌日期）抽出主题当文件名、内嵌日期当时间戳——
-/// 目录名一律「日期在前-title 在后」（用户裁定）。
-fn normalize_note_dir(dir: &Path) -> Result<(usize, usize), String> {
-    let mut renamed = 0;
-    let mut touched_md = 0;
-    // 主 md 定位：优先原地更新的 note.md，其次 note-ocr.md；
-    // 都没有 → 找目录里第一个带 front matter title 的普通 .md（v0.11.53 修复：
-    // 此前此时直接返回，而首轮规范化已把 note.md 改成 <标题>.md——之后无论标题
-    // 何时结构化出来，再点规范化都永远走不到下面的目录改名分支，整库静默零改动）。
-    let md_name: Option<String> = ["note.md", "note-ocr.md"]
-        .iter()
-        .find(|n| dir.join(n).exists())
-        .map(|s| s.to_string())
-        .or_else(|| {
-            let mut cands: Vec<String> = fs::read_dir(dir)
-                .ok()?
-                .flatten()
+/// v0.12.26 / v0.8.16（用户裁定）：notes bundle 命名规范——
+/// 目录名与主文件同 stem「yy-mm-dd-短标题」，主 md/pdf/structure.log/隐藏 OCR sidecar 均跟随。
+/// created（"2026-11-24 23:45" / "2026-11-24" / ISO …）→ yy-mm-dd；不足 8 位数字右补 0。
+fn note_stamp_ymd(created: &str) -> String {
+    let digits: String = created.chars().filter(|c| c.is_ascii_digit()).take(8).collect();
+    let padded = format!("{digits:0<8}");
+    format!("{}-{}-{}", &padded[2..4], &padded[4..6], &padded[6..8])
+}
+
+/// 目录名 → (yy-mm-dd 前缀, 剩余段)。支持 26-12-15-x / 261215[-HHMM][-短标题] /
+/// 20261215[-HHMM][-短标题] / 2026-12-15[-短标题]；不匹配返回 None。
+fn note_dir_split(name: &str) -> Option<(String, String)> {
+    let b = name.as_bytes();
+    let digits = |lo: usize, hi: usize| hi <= b.len() && b[lo..hi].iter().all(|c| c.is_ascii_digit());
+    let sep = |i: usize| b.get(i).map(|c| *c == b'-' || *c == b'_').unwrap_or(false);
+    let tail = |mut i: usize| -> String {
+        while i < b.len() && (b[i] == b'-' || b[i] == b'_') {
+            i += 1;
+        }
+        name.get(i..).unwrap_or("").to_string()
+    };
+    if b.len() >= 8 && digits(0, 2) && digits(3, 5) && digits(6, 8) && sep(2) && sep(5) {
+        return Some((format!("{}-{}-{}", &name[0..2], &name[3..5], &name[6..8]), tail(8)));
+    }
+    if b.len() >= 10 && digits(0, 4) && digits(5, 7) && digits(8, 10) && sep(4) && sep(7) {
+        return Some((format!("{}-{}-{}", &name[2..4], &name[5..7], &name[8..10]), tail(10)));
+    }
+    if b.len() >= 8 && digits(0, 4) && digits(4, 6) && digits(6, 8) {
+        return Some((format!("{}-{}-{}", &name[2..4], &name[4..6], &name[6..8]), tail(8)));
+    }
+    if b.len() >= 6 && digits(0, 2) && digits(2, 4) && digits(4, 6) {
+        return Some((format!("{}-{}-{}", &name[0..2], &name[2..4], &name[4..6]), tail(6)));
+    }
+    None
+}
+
+/// 笔记正文 → (短标题候选, 内嵌日期候选)：front matter title（半占位拆主题+日期）→ 正文首个 # 标题。
+fn note_title_parts(text: &str) -> (Option<String>, Option<String>) {
+    let mut date = None;
+    let mut title = fm_field(text, "title:").unwrap_or_default();
+    if title.starts_with("手写笔记 ") {
+        match split_placeholder_topic(&title) {
+            Some((topic, d)) => {
+                title = topic;
+                date = Some(d);
+            }
+            None => title = String::new(),
+        }
+    }
+    if title.trim().is_empty() {
+        let (_, body) = split_note_fm(text);
+        title = body.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or("").to_string();
+    }
+    let slug = sanitize_short_title(&title);
+    if slug.is_empty() || slug.eq_ignore_ascii_case("note") {
+        (None, date)
+    } else {
+        (Some(slug), date)
+    }
+}
+
+struct NoteNorm {
+    changed: usize,
+    /// 仅测试断言用（md 内容回写计数）
+    #[allow(dead_code)]
+    touched: usize,
+    dir: PathBuf,
+    md: Option<PathBuf>,
+    pdf: Option<PathBuf>,
+}
+
+/// 规范化一个笔记 bundle：目录 → yy-mm-dd-短标题，主 md/pdf/log/隐藏 sidecar → 同 stem，
+/// 并回写 md 内的根相对引用。幂等；short_override 供 AI 结构化后的显式短标题。
+fn normalize_note_dir(dir: &Path, short_override: Option<&str>) -> Result<NoteNorm, String> {
+    let old_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut changed = 0usize;
+    let mut touched = 0usize;
+    if old_name.is_empty() {
+        return Ok(NoteNorm { changed, touched, dir: dir.to_path_buf(), md: None, pdf: None });
+    }
+    // 主 md：<目录>.md → note.md（旧） → 其它普通 md
+    let mut md_names: Vec<String> = vec![format!("{old_name}.md"), "note.md".into(), "note-ocr.md".into()];
+    let mut others: Vec<String> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .filter(|n| n.ends_with(".md") && !n.starts_with('.') && n != "annotations.md")
-                .collect();
-            cands.sort();
-            cands.into_iter().find(|n| {
-                fs::read_to_string(dir.join(n))
-                    .map(|t| fm_field(&t, "title:").is_some())
-                    .unwrap_or(false)
-            })
-        });
-    let Some(md_name) = md_name else { return Ok((0, 0)) };
-    let text = fs::read_to_string(dir.join(&md_name)).map_err(|e| format!("读取笔记失败：{e}"))?;
-    let mut title = fm_field(&text, "title:").unwrap_or_default();
-    // v0.11.54：半占位标题（「手写笔记 16-integration on manifold-2026-11-26」）——
-    // 带真主题和内嵌日期，用户裁定目录名日期在前：抽主题当 base、内嵌日期当时间戳；
-    // 抽不出主题（纯时间占位）的维持跳过，等结构化出真标题。
-    let mut stamp_override: Option<String> = None;
-    if title.starts_with("手写笔记 ") {
-        if let Some((topic, date)) = split_placeholder_topic(&title) {
-            title = topic;
-            stamp_override = Some(note_stamp(&date));
-        }
-    }
-    let base = sanitize_name_base(&title);
-    if base.is_empty() || base.eq_ignore_ascii_case("note") {
-        return Ok((0, 0)); // 没有可用标题（或标题就叫 note）——保持原名，交给用户
-    }
-    // PDF：note.pdf（或上一轮按旧标题改过的 <旧名>.pdf，占位标题跳过目录后标题更新了的情况）
-    // → <base>.pdf（冲突加 -2）
-    let pdf_target_name = {
-        let target = format!("{}.pdf", dedup_name(dir, &base, "pdf"));
-        let old = [md_name.as_str(), "note.md"]
-            .iter()
-            .map(|s| format!("{}.pdf", s.strip_suffix(".md").unwrap_or(s)))
-            // stem == base 的 PDF 已是正确名（幂等保护，防 <base>.pdf 被当旧名重复加 -2）
-            .find(|n| {
-                let stem = n.strip_suffix(".pdf").unwrap_or(n);
-                stem != base && *n != target && dir.join(n).exists()
-            });
-        match old {
-            Some(old) => {
-                fs::rename(dir.join(&old), dir.join(&target)).map_err(|e| format!("重命名 PDF 失败：{e}"))?;
-                renamed += 1;
-                target
-            }
-            None => "note.pdf".to_string(), // 没有 PDF 也没有引用可同步
+                .collect()
+        })
+        .unwrap_or_default();
+    others.sort();
+    md_names.extend(others);
+    let md_path = md_names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    let text = md_path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let md_stem = md_path
+        .as_ref()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+
+    let (title_short, title_date) = note_title_parts(&text);
+    let created_prefix = || {
+        let created = fm_field(&text, "created:").unwrap_or_default();
+        if created.chars().any(|c| c.is_ascii_digit()) {
+            note_stamp_ymd(&created)
+        } else {
+            chrono::Local::now().format("%y-%m-%d").to_string()
         }
     };
-    // md：note.md / note-ocr.md / <旧名>.md → <base>.md
-    let md_target = dir.join(format!("{base}.md"));
-    if !md_target.exists() {
-        fs::rename(dir.join(&md_name), &md_target).map_err(|e| format!("重命名笔记失败：{e}"))?;
-        renamed += 1;
-    }
-    // 派生产物：.note.* → .<base>.*
-    let entries = fs::read_dir(dir).map_err(|e| format!("读取目录失败：{e}"))?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(rest) = name.strip_prefix(".note.") {
-            let target = dir.join(format!(".{base}.{rest}"));
-            if target.exists() {
-                continue;
+    let (prefix, short) = if let Some((p, rest)) = note_dir_split(&old_name) {
+        let mut s = short_override
+            .map(sanitize_short_title)
+            .unwrap_or_else(|| sanitize_short_title(&rest));
+        if s.is_empty() || s.eq_ignore_ascii_case("note") {
+            if let Some(t) = title_short.clone() {
+                s = t;
             }
-            fs::rename(entry.path(), &target).map_err(|e| format!("重命名派生产物失败：{e}"))?;
-            renamed += 1;
         }
+        (p, s)
+    } else if let Some(o) = short_override {
+        let p = title_date.clone().map(|d| note_stamp_ymd(&d)).unwrap_or_else(&created_prefix);
+        (p, sanitize_short_title(o))
+    } else if let (Some(t), Some(d)) = (title_short.clone(), title_date.clone()) {
+        (note_stamp_ymd(&d), t)
+    } else if let Some(t) = title_short.clone() {
+        (created_prefix(), t)
+    } else {
+        (created_prefix(), sanitize_short_title(&old_name))
+    };
+    if short.is_empty() {
+        return Ok(NoteNorm { changed, touched, dir: dir.to_path_buf(), md: md_path, pdf: None });
     }
-    // 同步 md 内的 note.pdf 引用为新的 PDF 名
-    if pdf_target_name != "note.pdf" {
-        touched_md += replace_in_dir_mds(dir, "note.pdf", &pdf_target_name)?;
+    let base = format!("{prefix}-{short}");
+    let parent = dir.parent().ok_or("笔记目录无父级")?;
+    let mut stem = base.clone();
+    let mut n = 2;
+    while stem != old_name && parent.join(&stem).exists() && n < 100 {
+        stem = format!("{base}-{n}");
+        n += 1;
     }
-    // v0.11.52（用户裁定）：Note 子目录名 = 「YYMMDD-标题」——只到日，后缀就是笔记标题。
-    // v0.11.51 曾用 LLM 概括（≤10 汉字）当后缀，实测对短标题笔记会返回指令回声式废话
-    //（如「我们需要回答用户用户」）——撤销 LLM 环节，直接用 front matter 标题。
-    // 占位标题（v0.11.54 起只跳过「纯时间占位」；带主题+内嵌日期的半占位已在上面
-    // 拆出主题/日期，同样走日期在前的目录名）跳过，等结构化出真标题再规范化。
-    if stamp_override.is_some() || !title.starts_with("手写笔记 ") {
-        let created = text
-            .lines()
-            .skip(1)
-            .find_map(|l| l.strip_prefix("created:").map(|v| v.trim().trim_matches('"').trim_matches('\'')))
+
+    // 主 md → <stem>.md
+    let mut new_md: Option<PathBuf> = None;
+    if let Some(md) = md_path.clone() {
+        let target = dir.join(format!("{stem}.md"));
+        if md.file_name() != target.file_name() && !target.exists() {
+            fs::rename(&md, &target).map_err(|e| format!("重命名笔记 md 失败：{e}"))?;
+            changed += 1;
+        }
+        new_md = Some(target);
+    }
+    // 主 PDF + 扫描加工版
+    let mut pdf_names: Vec<String> = vec![format!("{old_name}.pdf"), "note.pdf".into()];
+    if !md_stem.is_empty() {
+        pdf_names.push(format!("{md_stem}.pdf"));
+    }
+    let mut pdf = pdf_names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    if pdf.is_none() {
+        let mut all: Vec<PathBuf> = fs::read_dir(dir)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        let stamp = if let Some(s) = stamp_override {
-            s // 半占位标题内嵌日期优先（用户裁定：日期在前）
-        } else if created.chars().filter(|c| c.is_ascii_digit()).count() >= 8 {
-            note_stamp(&created)
-        } else {
-            chrono::Local::now().format("%y%m%d").to_string()
-        };
-        let new_name = format!("{stamp}-{base}");
-        let cur_name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !cur_name.is_empty() && cur_name != new_name {
-            let parent = dir.parent().ok_or("笔记目录无父级")?;
-            // 同名去重（-2、-3…；与 unique_note_dir 同口径）
-            let mut final_name = new_name.clone();
-            let mut i = 2;
-            while parent.join(&final_name).exists() && final_name != cur_name && i < 100 {
-                final_name = format!("{new_name}-{i}");
-                i += 1;
-            }
-            if final_name != cur_name && !parent.join(&final_name).exists() {
-                // 先同步 md 里的目录前缀引用（image: notes/<旧>/… → notes/<新>/…），再改名
-                touched_md += replace_in_dir_mds(dir, &format!("notes/{cur_name}/"), &format!("notes/{final_name}/"))?;
-                fs::rename(dir, parent.join(&final_name)).map_err(|e| format!("重命名笔记目录失败：{e}"))?;
-                renamed += 1;
+        all.sort();
+        pdf = all.into_iter().find(|p| {
+            p.is_file()
+                && p.extension().map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false)
+                && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)
+        });
+    }
+    let old_pdf_stem = pdf.as_ref().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
+    let mut new_pdf: Option<PathBuf> = None;
+    if let Some(pdf) = pdf.clone() {
+        let target = dir.join(format!("{stem}.pdf"));
+        if pdf.file_name() != target.file_name() && !target.exists() {
+            fs::rename(&pdf, &target).map_err(|e| format!("重命名笔记 pdf 失败：{e}"))?;
+            changed += 1;
+        }
+        new_pdf = Some(target);
+    }
+    if let Some(pst) = old_pdf_stem.as_ref() {
+        let scan = dir.join(format!("{pst}.scan.pdf"));
+        if scan.is_file() {
+            let target = dir.join(format!("{stem}.scan.pdf"));
+            if target != scan && !target.exists() {
+                fs::rename(&scan, &target).map_err(|e| format!("重命名扫描版失败：{e}"))?;
+                changed += 1;
             }
         }
     }
-    Ok((renamed, touched_md))
+    // 结构化日志
+    let mut log_names: Vec<String> = vec![format!("{old_name}.structure.log")];
+    if !md_stem.is_empty() {
+        log_names.push(format!("{md_stem}.structure.log"));
+    }
+    if let Some(pst) = old_pdf_stem.as_ref() {
+        log_names.push(format!("{pst}.structure.log"));
+    }
+    log_names.push("note.structure.log".into());
+    if let Some(log) = log_names.iter().map(|n| dir.join(n)).find(|p| p.is_file()) {
+        let target = dir.join(format!("{stem}.structure.log"));
+        if log.file_name() != target.file_name() && !target.exists() {
+            fs::rename(&log, &target).map_err(|e| format!("重命名结构日志失败：{e}"))?;
+            changed += 1;
+        }
+    }
+    // 隐藏 OCR sidecar（.note.ocr.json / .<旧stem>.ocr.* → .<stem>.ocr.*）
+    let mut side_stems: Vec<String> = vec![old_name.clone(), "note".into()];
+    if !md_stem.is_empty() {
+        side_stems.push(md_stem.clone());
+    }
+    if let Some(pst) = old_pdf_stem.clone() {
+        side_stems.push(pst);
+    }
+    side_stems.sort();
+    side_stems.dedup();
+    for rest in ["ocr.json", "ocr.md"] {
+        if let Some(old) = side_stems.iter().map(|c| dir.join(format!(".{c}.{rest}"))).find(|p| p.is_file()) {
+            let target = dir.join(format!(".{stem}.{rest}"));
+            if old.file_name() != target.file_name() && !target.exists() {
+                fs::rename(&old, &target).map_err(|e| format!("重命名派生文件失败：{e}"))?;
+                changed += 1;
+            }
+        }
+    }
+    // md 内根相对引用：notes/<旧>/ → notes/<新>/；image: 指向重命名后的 PDF
+    if let Some(md) = new_md.clone() {
+        if let Ok(t) = fs::read_to_string(&md) {
+            let pdf_name = new_pdf
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let root_pdf = format!("notes/{stem}/{pdf_name}");
+            let mut out = t.replace(&format!("notes/{old_name}/"), &format!("notes/{stem}/"));
+            if !pdf_name.is_empty() {
+                out = out
+                .lines()
+                .map(|line| {
+                    if let Some(rest) = line.strip_prefix("image:") {
+                        let v = rest.trim();
+                        let stem_of = |p: &str| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string());
+                        let own = v.contains(&format!("{old_name}/"))
+                            || v.contains(&format!("/{old_name}/"))
+                            || old_pdf_stem.as_deref().map(|s| stem_of(v).as_deref() == Some(s)).unwrap_or(false)
+                            || (!md_stem.is_empty() && stem_of(v).as_deref() == Some(md_stem.as_str()));
+                        if own {
+                            return format!("image: {}", if v.contains('/') { root_pdf.clone() } else { pdf_name.clone() });
+                        }
+                    }
+                    line.to_string()
+                })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            if out != t {
+                fs::write(&md, if t.ends_with('\n') { out + "\n" } else { out })
+                    .map_err(|e| format!("写回笔记失败：{e}"))?;
+                touched += 1;
+            }
+        }
+    }
+    // 目录改名放最后（文件已按新 stem 就位）
+    let final_dir = if stem != old_name {
+        let target = parent.join(&stem);
+        fs::rename(dir, &target).map_err(|e| format!("重命名笔记目录失败：{e}"))?;
+        changed += 1;
+        target
+    } else {
+        dir.to_path_buf()
+    };
+    let md_final = new_md
+        .as_deref()
+        .map(|p| final_dir.join(p.file_name().map(|n| n.to_owned()).unwrap_or_default()));
+    let pdf_final = new_pdf
+        .as_deref()
+        .map(|p| final_dir.join(p.file_name().map(|n| n.to_owned()).unwrap_or_default()));
+    Ok(NoteNorm {
+        changed,
+        touched,
+        dir: final_dir,
+        md: md_final,
+        pdf: pdf_final,
+    })
+}
+
+/// 笔记 bundle 规范化结果（项目相对路径）。
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteBundleRels {
+    pub dir_rel: String,
+    pub md_rel: Option<String>,
+    pub pdf_rel: Option<String>,
+    pub json_rel: Option<String>,
+}
+
+fn rel_of(root_abs: &Path, p: &Path) -> Option<String> {
+    p.strip_prefix(root_abs).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+}
+
+/// 全库迁移：notes/<dir> 逐个规范化（项目打开时自动调用，幂等）。
+/// 返回发生目录改名的 (旧目录 rel, 新目录 rel)，供调用方修正最近打开记录。
+pub fn notes_normalize_work(root: &str) -> Result<Vec<(String, String)>, String> {
+    let notes = crate::proj_abs(root, "notes")?;
+    if !notes.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut moved = Vec::new();
+    for entry in fs::read_dir(&notes).map_err(|e| format!("读取 notes 失败：{e}"))?.flatten() {
+        let p = entry.path();
+        let old = entry.file_name().to_string_lossy().to_string();
+        if !p.is_dir() || old.starts_with('.') {
+            continue;
+        }
+        let r = normalize_note_dir(&p, None)?;
+        let new = r.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !new.is_empty() && new != old {
+            moved.push((format!("notes/{old}"), format!("notes/{new}")));
+        }
+    }
+    Ok(moved)
+}
+
+/// 单个笔记 bundle 规范化（OCR 完成 / 菜单改名后调用）。
+pub fn note_bundle_normalize_work(root: &str, rel: &str) -> Result<NoteBundleRels, String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() < 3 || parts[0] != "notes" {
+        return Err("不是 notes 笔记路径".into());
+    }
+    let root_abs = crate::proj_abs(root, "")?;
+    let dir_abs = crate::proj_abs(root, &format!("notes/{}", parts[1]))?;
+    let r = normalize_note_dir(&dir_abs, None)?;
+    let dir_name = r.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let json = r
+        .dir
+        .join(format!(".{dir_name}.ocr.json"))
+        .is_file()
+        .then(|| r.dir.join(format!(".{dir_name}.ocr.json")))
+        .and_then(|p| rel_of(&root_abs, &p));
+    Ok(NoteBundleRels {
+        dir_rel: format!("notes/{dir_name}"),
+        md_rel: r.md.as_ref().and_then(|p| rel_of(&root_abs, p)),
+        pdf_rel: r.pdf.as_ref().and_then(|p| rel_of(&root_abs, p)),
+        json_rel: json,
+    })
 }
 
 fn normalize_library_names_work(root: &str) -> Result<String, String> {
@@ -12488,15 +12647,10 @@ fn normalize_library_names_work(root: &str) -> Result<String, String> {
     // notes/<任意子目录>/：一次手写拍摄一组
     let notes_root = base.join("notes");
     if notes_root.is_dir() {
-        for entry in fs::read_dir(&notes_root).map_err(|e| format!("读取 notes 失败：{e}"))?.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            note_dirs += 1;
-            let (r, _) = normalize_note_dir(&dir)?;
-            note_renamed += r;
-        }
+        note_dirs = fs::read_dir(&notes_root)
+            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count())
+            .unwrap_or(0);
+        note_renamed = notes_normalize_work(root)?.len();
     }
 
     Ok(format!(

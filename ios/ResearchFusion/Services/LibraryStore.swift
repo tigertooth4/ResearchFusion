@@ -95,6 +95,38 @@ final class LibraryStore: ObservableObject {
                     if touched { saveRecentPages() }
                 }
             }
+            // v0.8.16：文献根层「平铺导入」的历史文件收进 bundle（仅单组时生效，幂等）
+            for project in projects {
+                let moved = repository.wrapLooseLiterature(project: project)
+                guard !moved.isEmpty else { continue }
+                var touched = false
+                recentPages = recentPages.map { page in
+                    guard page.projectID == project.id, let to = moved[page.relativePath] else { return page }
+                    var updated = page
+                    updated.relativePath = to
+                    touched = true
+                    return updated
+                }
+                if touched { saveRecentPages() }
+            }
+            // v0.8.16：启动时迁移 notes bundle 命名（yy-MM-dd-短标题；目录与主文件同 stem，幂等）
+            for project in projects {
+                let moved = repository.normalizeNotes(project: project)
+                guard !moved.isEmpty else { continue }
+                var touched = false
+                recentPages = recentPages.map { page in
+                    guard page.projectID == project.id, page.relativePath.hasPrefix("notes/") else { return page }
+                    let parts = page.relativePath.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+                    guard parts.count == 3, let newDir = moved["notes/\(parts[1])"] else { return page }
+                    let stem = newDir.split(separator: "/").last.map(String.init) ?? ""
+                    var updated = page
+                    let ext = parts[2].lowercased().hasSuffix(".pdf") ? "pdf" : "md"
+                    updated.relativePath = "\(newDir)/\(stem).\(ext)"
+                    touched = true
+                    return updated
+                }
+                if touched { saveRecentPages() }
+            }
         } catch {
             fatalError("无法建立 ResearchFusion 文档库：\(error.localizedDescription)")
         }
@@ -138,8 +170,8 @@ final class LibraryStore: ObservableObject {
         Task {
             defer { finishQuickNoteTask() }
             do {
-                let pdfNode = FileNode(relativePath: pdfRel, name: "note.pdf", isDirectory: false, children: nil)
-                let noteNode = FileNode(relativePath: noteRel, name: "note.md", isDirectory: false, children: nil)
+                let pdfNode = FileNode(relativePath: pdfRel, name: URL(fileURLWithPath: pdfRel).lastPathComponent, isDirectory: false, children: nil)
+                let noteNode = FileNode(relativePath: noteRel, name: URL(fileURLWithPath: noteRel).lastPathComponent, isDirectory: false, children: nil)
                 let mdRel: String
                 var markdown: String
                 if !AppSettings.paddleURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -207,6 +239,14 @@ final class LibraryStore: ObservableObject {
                 ) {
                     finalRel = renamed
                     extra += "；已按日期-短标题改名"
+                }
+                // v0.8.16：OCR/AI 结构化可能产生新文件名——按 bundle 规范再对齐一次，并回读主 md 路径
+                _ = repository.normalizeNotes(project: project)
+                if finalRel.hasPrefix("notes/") {
+                    let parts = finalRel.split(separator: "/")
+                    if parts.count >= 3 {
+                        finalRel = "notes/\(parts[1])/\(parts[1]).md"
+                    }
                 }
                 rebuildIndex(for: project)
                 notice = "手写速记已生成 Markdown：\(finalRel)\(extra)"

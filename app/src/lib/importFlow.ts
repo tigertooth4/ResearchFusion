@@ -1,5 +1,5 @@
 // v0.11.94：子目录导入 + 转换流程（Sidebar 菜单与目录画廊共用，避免两处复制）
-import { imageOcrSmart, pdfConvert, pickFiles, projImportFiles } from "./bridge";
+import { imageOcrSmart, literatureImportFiles, pdfConvert, pickFiles, projImportFiles } from "./bridge";
 import { kindForRel } from "./bundleModel";
 import { stampImportedMetadata } from "./bundleMeta";
 import { convertFinish, convertStart, emitPdfConverted } from "./convertBus";
@@ -69,9 +69,25 @@ export async function importFilesIntoDir(root: string, relDir: string, pdfEngine
   }
   let rels: string[];
   try {
-    rels = await projImportFiles(root, relDir, files);
+    // v0.12.27：导入到 literature 容器 → 同 stem 文件收进一个 bundle，PDF 在 bundle 内转换
+    rels = relDir === "literature" ? await literatureImportFiles(root, files) : await projImportFiles(root, relDir, files);
   } catch (e) {
     hooks.onError(`导入失败：${e instanceof Error ? e.message : String(e)}`);
+    return;
+  }
+  if (relDir === "literature") {
+    hooks.onMutate();
+    // 元信息盖在 bundle 目录上（每个导入文档一个）
+    for (const dir of new Set(rels.map((rel) => rel.split("/").slice(0, 2).join("/")))) {
+      void stampImportedMetadata(root, dir, "literature", true).catch(() => {});
+    }
+    for (const rel of rels) {
+      if (rel.toLowerCase().endsWith(".pdf")) {
+        void convertPdfItem(root, rel, pdfEngine, hooks);
+      } else {
+        hooks.onInfo(`已导入：${rel}`);
+      }
+    }
     return;
   }
   hooks.onMutate();

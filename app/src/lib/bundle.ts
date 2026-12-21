@@ -52,7 +52,9 @@ export function bundleInfo(item: FsItem): BundleInfo {
     null;
 
   const pdfs = files.filter((c) => lower(c.name).endsWith(".pdf"));
+  // v0.12.26：notes 主 PDF 与目录同 stem（<目录>.pdf），其次旧命名
   const scan =
+    pdfs.find((c) => lower(c.name) === `${lower(item.name)}.pdf`) ??
     pdfs.find((c) => ["original.pdf", "scan.pdf", "note.pdf"].includes(lower(c.name))) ??
     pdfs[0] ??
     null;
@@ -69,8 +71,8 @@ export function bundleInfo(item: FsItem): BundleInfo {
   const top = item.rel.split("/")[0];
   const kind: BundleInfo["kind"] = top === "literature" ? "literature" : top === "notes" ? "note" : "generic";
 
-  // notes/261113-0930-标题 → 卡片显示「0930-标题」? 只隐去 YYMMDD 日期前缀
-  const displayName = kind === "note" ? item.name.replace(/^\d{6}-/, "") : item.name;
+  // notes/26-11-13-0930-标题 → 卡片隐去日期前缀（yy-mm-dd- / 旧 YYMMDD-）
+  const displayName = kind === "note" ? item.name.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : item.name;
 
   return {
     rel: item.rel,
