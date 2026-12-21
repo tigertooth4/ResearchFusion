@@ -118,13 +118,22 @@ export function stripStrayMetaBlocks(body: string): string {
 
 interface RefEntry { key: string; text: string }
 
+/** 文献区标题判定：兼容 OCR 拆字与括注——「参 考 文 献」「[参 考 文 献]」「【参考文献】」。 */
+function isReferencesHeading(line: string): boolean {
+  const m = line.trim().match(/^#{1,6}\s*(.+)$/);
+  if (!m) return false;
+  const text = m[1].replace(/[\s\[\]【】〔〕()（）]/g, "");
+  return /^(参考文献|references?|bibliography|literaturecited)$/i.test(text);
+}
+
 export function extractReferences(body: string): { body: string; entries: RefEntry[] } {
   const lines = body.split(/\r?\n/);
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     // v0.10.95：AMS 风格刊物的文献区标题是 "LITERATURE CITED"（Ferapontov 1991 实测），
     // 不识别则 [n] 引用配不上条目、悬浮卡缺失
-    if (/^#{1,6}\s*(参考文献|References?|Bibliography|Literature\s+Cited)\s*$/i.test(lines[i].trim())) { start = i; break; }
+    // v0.12.28：中文期刊常排成「[参 考 文 献]」（字符间空格 + 方括号），需先归一化再比对
+    if (isReferencesHeading(lines[i])) { start = i; break; }
   }
   if (start < 0) return { body, entries: [] };
   const head = lines.slice(0, start).join("\n");

@@ -76,7 +76,8 @@ export function matchBlockStart(line: string): BlockMatch | null {
   const m = t.match(BLOCK_START_RE);
   if (!m || t.startsWith("#") || t.startsWith("|") || t.startsWith(">") || t.startsWith("```")) return null;
   const word = m[2].toLowerCase();
-  const kind = KIND_BY_ZH[m[2]] ?? KIND_BY_EN_WORD[word] ?? word;
+  // v0.12.28：中文期刊常写「注1」（单字），KIND_BY_ZH 只有「注记」——单字同样建 remark 块
+  const kind = KIND_BY_ZH[m[2]] ?? (m[2] === "注" ? "remark" : undefined) ?? KIND_BY_EN_WORD[word] ?? word;
   if (!BLOCK_KINDS[kind]) return null;
   const rest = t.slice(m[0].length);
   {
