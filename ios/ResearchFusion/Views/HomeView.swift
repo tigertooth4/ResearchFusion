@@ -432,6 +432,7 @@ struct HomeView: View {
     @State private var showSync = false
     @State private var showChats = false
     @State private var pendingMirror: WebDAVMirrorMode?
+    @State private var pendingMirrorProject: ResearchProject?
     @State private var activeDocument: DocumentRoute?
     @State private var activeChat: AgentChatRoute?
     @State private var quickTool: QuickTool?
@@ -590,18 +591,27 @@ struct HomeView: View {
                 store.errorMessage = error.localizedDescription
             }
         }
-        .confirmationDialog("同步全部项目", isPresented: Binding(
+        .confirmationDialog(pendingMirrorProject == nil ? "同步全部项目" : "同步项目「\(pendingMirrorProject?.name ?? "")」", isPresented: Binding(
             get: { pendingMirror != nil },
-            set: { if !$0 { pendingMirror = nil } }
+            set: { if !$0 { pendingMirror = nil; pendingMirrorProject = nil } }
         ), titleVisibility: .visible) {
-            Button(pendingMirror == .mirrorLocal ? "以本地覆盖全部远端" : "以远端覆盖全部本地", role: .destructive) {
+            Button(pendingMirror == .mirrorLocal
+                   ? (pendingMirrorProject == nil ? "以本地覆盖全部远端" : "以本地覆盖远端")
+                   : (pendingMirrorProject == nil ? "以远端覆盖全部本地" : "以远端覆盖本地"),
+                   role: .destructive) {
                 guard let mirror = pendingMirror else { return }
+                let project = pendingMirrorProject
                 pendingMirror = nil
-                runLibrarySync(mirror == .mirrorLocal ? .mirrorLocal : .mirrorRemote)
+                pendingMirrorProject = nil
+                if let project {
+                    executeProjectMirror(project, mode: mirror)
+                } else {
+                    runLibrarySync(mirror == .mirrorLocal ? .mirrorLocal : .mirrorRemote)
+                }
             }
-            Button("取消", role: .cancel) { pendingMirror = nil }
+            Button("取消", role: .cancel) { pendingMirror = nil; pendingMirrorProject = nil }
         } message: {
-            Text((pendingMirror == .mirrorLocal ? LibrarySyncMode.mirrorLocal : .mirrorRemote).detail)
+            Text((pendingMirror == .mirrorLocal ? LibrarySyncMode.mirrorLocal : LibrarySyncMode.mirrorRemote).detail)
         }
         .alert("操作未完成", isPresented: errorPresented) {
             Button("知道了", role: .cancel) { store.errorMessage = nil }
@@ -722,8 +732,8 @@ struct HomeView: View {
         PadBarChrome(
             leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal, includeAI: false)),
             leadingVertical: AnyView(quickToolLeading(axis: .vertical, includeAI: false)),
-            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
-            trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
+            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal, contextProject: currentContextProject)),
+            trailingVertical: AnyView(quickToolTrailing(axis: .vertical, contextProject: currentContextProject)),
             quickNote: AnyView(
                 PadQuickNotePanel(initialProject: currentContextProject, barEdge: padBarEdge) { route in
                     pendingDocument = route
@@ -801,8 +811,8 @@ struct HomeView: View {
         PadBarChrome(
             leadingHorizontal: AnyView(quickToolLeading(axis: .horizontal, includeAI: false)),
             leadingVertical: AnyView(quickToolLeading(axis: .vertical, includeAI: false)),
-            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal)),
-            trailingVertical: AnyView(quickToolTrailing(axis: .vertical)),
+            trailingHorizontal: AnyView(quickToolTrailing(axis: .horizontal, contextProject: padContextProject)),
+            trailingVertical: AnyView(quickToolTrailing(axis: .vertical, contextProject: padContextProject)),
             quickNote: AnyView(
                 PadQuickNotePanel(initialProject: padContextProject, barEdge: padBarEdge) { route in
                     activeDocument = route
@@ -1179,6 +1189,71 @@ struct HomeView: View {
         }
     }
 
+    /// v0.8.13：项目上下文里的同步——三种模式默认只作用于当前项目。
+    private func runProjectSync(_ project: ResearchProject, mode: LibrarySyncMode) {
+        guard store.beginBackgroundSync("\(project.name)：同步中…") else { return }
+        Task {
+            do {
+                let report = try await CoreService.synchronize(
+                    project: project,
+                    repository: store.repository,
+                    configuration: AppSettings.webdavConfiguration
+                )
+                store.notice = "\(project.name)：\(report.summary)"
+                store.rebuildIndex(for: project)
+                store.refreshProjectAppearances()
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+            store.endBackgroundSync()
+        }
+    }
+
+    private func beginProjectMirror(_ project: ResearchProject, mode: WebDAVMirrorMode) {
+        guard store.beginBackgroundSync("正在检查 \(project.name) 的变更…") else { return }
+        Task {
+            defer { store.endBackgroundSync() }
+            do {
+                let preview = try await CoreService.previewMirror(
+                    project: project,
+                    repository: store.repository,
+                    configuration: AppSettings.webdavConfiguration,
+                    mode: mode
+                )
+                if preview.blocked {
+                    store.errorMessage = preview.blockReason ?? "已被安全保护阻止"
+                } else if preview.changeCount == 0 {
+                    store.notice = "本地与远端已一致"
+                } else {
+                    pendingMirrorProject = project
+                    pendingMirror = mode
+                }
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func executeProjectMirror(_ project: ResearchProject, mode: WebDAVMirrorMode) {
+        guard store.beginBackgroundSync("\(project.name)：\(mode.title)同步中…") else { return }
+        Task {
+            do {
+                let report = try await CoreService.executeMirror(
+                    project: project,
+                    repository: store.repository,
+                    configuration: AppSettings.webdavConfiguration,
+                    mode: mode
+                )
+                store.notice = "\(project.name)：\(report.summary)"
+                store.rebuildIndex(for: project)
+                store.refreshProjectAppearances()
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+            store.endBackgroundSync()
+        }
+    }
+
     /// 首页右上角菜单的整库同步：按所选模式同步全部项目，气泡通知汇总结果。
     private func runLibrarySync(_ mode: LibrarySyncMode) {
         guard store.beginBackgroundSync("正在同步全部项目…") else { return }
@@ -1443,7 +1518,7 @@ struct HomeView: View {
         layout {
             quickToolLeading(axis: axis)
             quickNoteToolButton
-            quickToolTrailing(axis: axis)
+            quickToolTrailing(axis: axis, contextProject: currentContextProject)
         }
     }
 
@@ -1500,7 +1575,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func quickToolTrailing(axis: Axis) -> some View {
+    private func quickToolTrailing(axis: Axis, contextProject: ResearchProject?) -> some View {
         let layout: AnyLayout = axis == .horizontal
             ? AnyLayout(HStackLayout(spacing: 2))
             : AnyLayout(VStackLayout(spacing: 2))
@@ -1508,21 +1583,27 @@ struct HomeView: View {
             // v0.6.10：倒数第二「同步」——可选三种同步方向（与右上角菜单同一条链路）；
             // 双向合并立即执行，两种镜像模式仍先弹确认对话框
             Menu {
-                Button { runLibrarySync(.merge) } label: {
-                    Label("双向合并（同步全部）", systemImage: "arrow.left.arrow.right")
+                Button {
+                    if let project = contextProject { runProjectSync(project, mode: .merge) } else { runLibrarySync(.merge) }
+                } label: {
+                    Label(contextProject == nil ? "双向合并（同步全部）" : "双向合并（本项目）", systemImage: "arrow.left.arrow.right")
                 }
-                Button { pendingMirror = .mirrorLocal } label: {
-                    Label("以本地为准（同步全部）", systemImage: "arrow.up.to.line")
+                Button {
+                    if let project = contextProject { beginProjectMirror(project, mode: .mirrorLocal) } else { pendingMirror = .mirrorLocal }
+                } label: {
+                    Label(contextProject == nil ? "以本地为准（同步全部）" : "以本地为准（本项目）", systemImage: "arrow.up.to.line")
                 }
-                Button { pendingMirror = .mirrorRemote } label: {
-                    Label("以远端为准（同步全部）", systemImage: "arrow.down.to.line")
+                Button {
+                    if let project = contextProject { beginProjectMirror(project, mode: .mirrorRemote) } else { pendingMirror = .mirrorRemote }
+                } label: {
+                    Label(contextProject == nil ? "以远端为准（同步全部）" : "以远端为准（本项目）", systemImage: "arrow.down.to.line")
                 }
             } label: {
                 quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
             }
             .menuOrder(.fixed)
             .disabled(store.syncInProgress)
-            .accessibilityLabel("同步全部项目")
+            .accessibilityLabel(contextProject.map { "同步项目 \($0.name)" } ?? "同步全部项目")
             // v0.6.6：倒数第一「更多」；v0.6.10：三种同步方向归入「同步」按钮，这里保留库级工具
             Menu {
                 Button { store.rebuildAllIndexes(showNotice: true) } label: {

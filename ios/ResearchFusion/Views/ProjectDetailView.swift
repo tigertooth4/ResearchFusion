@@ -1467,6 +1467,7 @@ struct GalleryNamedViews {
 
 struct SubdirGalleryView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let projectID: UUID
     let dirRel: String
     /// v0.8.2：全局悬浮条（由 HomeView / 上层页面显式下发）。
@@ -1983,18 +1984,21 @@ struct SubdirGalleryView: View {
     }
 
     private var tableHeader: some View {
-        HStack(spacing: 10) {
+        let compact = horizontalSizeClass == .compact
+        return HStack(spacing: 10) {
             sortHeader("引用名 / 名称", key: "name")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
             sortHeader("关联笔记", key: "related")
-                .frame(width: GalleryTableMetrics.related, alignment: .leading)
-            sortHeader("导入日期", key: "date")
-                .frame(width: GalleryTableMetrics.date, alignment: .leading)
-            Text("作者")
-                .frame(width: GalleryTableMetrics.authors, alignment: .leading)
+                .frame(width: compact ? 52 : GalleryTableMetrics.related, alignment: .leading)
+            if !compact {
+                sortHeader("导入日期", key: "date")
+                    .frame(width: GalleryTableMetrics.date, alignment: .leading)
+                Text("作者")
+                    .frame(width: GalleryTableMetrics.authors, alignment: .leading)
+            }
             Text("更多")
-                .frame(width: GalleryTableMetrics.more, alignment: .leading)
+                .frame(width: compact ? 34 : GalleryTableMetrics.more, alignment: .leading)
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -2096,10 +2100,12 @@ struct SubdirGalleryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.related, alignment: .leading)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.date, alignment: .leading)
-            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.authors, alignment: .leading)
-            Color.clear.frame(width: GalleryTableMetrics.more, height: 1)
+            Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: horizontalSizeClass == .compact ? 52 : GalleryTableMetrics.related, alignment: .leading)
+            if horizontalSizeClass != .compact {
+                Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.date, alignment: .leading)
+                Text("—").font(.system(size: 12)).foregroundStyle(.tertiary).frame(width: GalleryTableMetrics.authors, alignment: .leading)
+            }
+            Color.clear.frame(width: horizontalSizeClass == .compact ? 34 : GalleryTableMetrics.more, height: 1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -2248,6 +2254,7 @@ private enum GalleryTableMetrics {
 /// v0.8.1：列表模式的一行（桌面 v0.12.7 列表列：名称 / 关联笔记 / 导入日期 / 作者 / 更多）
 private struct BundleTableRow: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let project: ResearchProject
     let node: FileNode
     let original: FileNode
@@ -2280,16 +2287,18 @@ private struct BundleTableRow: View {
             Text("\(relatedCount)")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: GalleryTableMetrics.related, alignment: .leading)
+                .frame(width: horizontalSizeClass == .compact ? 52 : GalleryTableMetrics.related, alignment: .leading)
 
-            Text(dateLabel ?? "—")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(width: GalleryTableMetrics.date, alignment: .leading)
+            if horizontalSizeClass != .compact {
+                Text(dateLabel ?? "—")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(width: GalleryTableMetrics.date, alignment: .leading)
 
-            authorBubbles
-                .frame(width: GalleryTableMetrics.authors, alignment: .leading)
-                .clipped()
+                authorBubbles
+                    .frame(width: GalleryTableMetrics.authors, alignment: .leading)
+                    .clipped()
+            }
 
             Menu {
                 menuContent
