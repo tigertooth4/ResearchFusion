@@ -1,8 +1,16 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.21**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.22**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.21（2026-12-22）
+## 当前版本：v0.8.22（2026-12-22）
+
+### 无感 WebDAV 同步 + 本地 git 快照
+
+- 启动全库检查一次，回到前台（距今 ≥ 2 分钟）与持续使用时每 10 分钟检查当前项目；只自动执行无歧义方向（本地较新上传、远端较新下载），冲突、删除未决、首次同步留给同步中心决定。设置中新增「自动无感同步」开关与「立即给当前项目打点」。
+- 新增 iOS 本地 git 快照（内嵌 libgit2）：每轮先打点、有改动才提交；编辑中的文件会报给 store，自动拉取跳过未保存文件；同步期间悬浮条「同步」图标持续旋转，界面照常可用。
+- iOS 新增 `dav_sync_check` / `dav_sync_apply` FFI：逐文件推进基线，写前复核本地与远端，冲突/跳过/失败保留旧基线。
+
+## 早前版本：v0.8.21（2026-12-22）
 
 ### 同步后台执行，仅图标旋转提示
 

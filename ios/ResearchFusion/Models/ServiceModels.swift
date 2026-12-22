@@ -126,6 +126,79 @@ struct WebDAVMirrorReport: Decodable {
     }
 }
 
+/// v0.12.39 无感同步：只读检查报告（与桌面 `dav_sync_check` 同一份 Rust 类型）。
+struct DavSyncCheckReport: Decodable {
+    let remoteDir: String
+    let firstSync: Bool
+    let baselineFiles: Int
+    let localFiles: Int
+    let remoteFiles: Int
+    let inSync: Int
+    let localNewer: [String]
+    let remoteNewer: [String]
+    let conflicts: [String]
+    let localOnly: [String]
+    let remoteOnly: [String]
+    let remoteMissing: [String]
+    let localMissing: [String]
+    let unknown: [String]
+    let hashed: Int
+
+    /// 可以无歧义自动执行的方向（推送本地较新/新增；拉取远端较新/新增）。
+    var pushableCount: Int { localNewer.count + localOnly.count }
+    var pullableCount: Int { remoteNewer.count + remoteOnly.count }
+
+    /// 冲突、删除未决、首次同步不清楚去向——自动同步永不擅自处理。
+    var pendingCount: Int {
+        conflicts.count + remoteMissing.count + localMissing.count + unknown.count
+    }
+
+    var isInSync: Bool {
+        localNewer.isEmpty && remoteNewer.isEmpty && localOnly.isEmpty && remoteOnly.isEmpty
+            && pendingCount == 0
+    }
+
+    /// 只自动做安全方向：推送、拉取，或二者同时指向不同文件的安全混合。
+    var canAutoApply: Bool { pushableCount + pullableCount > 0 && firstSync == false && pendingCount == 0 }
+
+    var pendingText: String {
+        var parts: [String] = []
+        if !conflicts.isEmpty { parts.append("冲突 \(conflicts.count)") }
+        if !remoteMissing.isEmpty { parts.append("远端缺失 \(remoteMissing.count)") }
+        if !localMissing.isEmpty { parts.append("本地缺失 \(localMissing.count)") }
+        if firstSync && !unknown.isEmpty { parts.append("首次同步待选方向 \(unknown.count)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// v0.12.39 无感同步：逐文件推进的结果。
+struct DavSyncApplyReport: Decodable {
+    let mode: String
+    let pushed: [String]
+    let pulled: [String]
+    let backedUp: [String]
+    let skippedConflicts: [String]
+    let skippedMissing: [String]
+    let skippedChanged: [String]
+    let skippedDirty: [String]
+    let errors: [String]
+    let firstSync: Bool
+    let unchanged: Int
+
+    var summary: String {
+        "上传 \(pushed.count) · 拉取 \(pulled.count) · 未变 \(unchanged)"
+    }
+}
+
+/// iOS 内嵌 libgit2 返回的状态（字段与桌面 GitStatus 相同）。
+struct GitSnapshotStatus: Decodable, Equatable {
+    let available: Bool
+    let dirty: Bool
+    let lastSnapshotAt: String?
+    let totalCommits: Int
+    let currentBranch: String
+}
+
 /// 库级同步的一行结果（LibraryStore.performLibrarySync 返回）。
 struct ProjectSyncLine: Identifiable {
     let projectID: UUID

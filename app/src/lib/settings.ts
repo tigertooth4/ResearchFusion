@@ -5,7 +5,8 @@ const KEY = "researchhub.settings.v1";
 
 export const DEFAULT_SETTINGS: Preferences = {
   theme: "system",
-  autoSnapshotMinutes: 60,
+  autoSnapshotMinutes: 10,
+  autoSync: true,
   zoteroDir: "",
   projectLibrary: "",
   editorTheme: "claude-like",

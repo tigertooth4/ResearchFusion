@@ -12,6 +12,8 @@ crate-type = ["staticlib", "rlib"]
 base64 = "0.22"
 chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# v0.12.39：iOS 本地 git 快照（内嵌 libgit2，不依赖系统 git 可执行文件）。
+git2 = { version = "0.19", default-features = false }
 quick-xml = { version = "0.37", features = ["serialize"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }

@@ -1763,9 +1763,11 @@ a.xref { text-decoration: none; }
 
 /* v0.12.38：后台同步——停靠坞同步图标旋转提示（其余操作不受影响） */
 .notion-tool-button.is-spinning svg { animation: rf-sync-spin 1.1s linear infinite; }
+.btn-ghost.is-spinning svg { animation: rf-sync-spin 1.1s linear infinite; }
 @keyframes rf-sync-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .notion-tool-button.is-spinning svg { animation-duration: 2.4s; }
+  .notion-tool-button.is-spinning svg,
+  .btn-ghost.is-spinning svg { animation-duration: 2.4s; }
 }
 
 /* ---------- AI 助理面板（v0.10.74）：对话气泡内的 Markdown 排版 ---------- */

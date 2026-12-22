@@ -758,6 +758,8 @@ interface Props {
   onOpenGallery?: (rel: string) => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
+  /** v0.12.39：上报尚未保存的标签（自动/手动 WebDAV pull 会跳过这些文件，等保存后再拉） */
+  onDirtyFilesChange?: (root: string, rels: string[]) => void;
   onEditProjectAppearance?: (tab: "icon" | "cover") => void;
 }
 
@@ -2109,7 +2111,7 @@ function NotionPage({
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onEditProjectAppearance, onOpenGallery }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onDirtyFilesChange, onEditProjectAppearance, onOpenGallery }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2122,6 +2124,15 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   useEffect(() => {
     onActiveTabChange?.(active);
   }, [active, onActiveTabChange]);
+  // v0.12.39：把未保存标签报给 App，WebDAV 自动同步拉取时避开这些本地缓冲区。
+  const dirtyRelsKey = tabs.filter((t) => t.dirty).map((t) => t.rel).sort().join("\n");
+  useEffect(() => {
+    onDirtyFilesChange?.(project.root, dirtyRelsKey ? dirtyRelsKey.split("\n") : []);
+  }, [project.root, dirtyRelsKey, onDirtyFilesChange]);
+  useEffect(
+    () => () => onDirtyFilesChange?.(project.root, []),
+    [project.root, onDirtyFilesChange],
+  );
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastReq = useRef(0);

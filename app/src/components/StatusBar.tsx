@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { gitStatus, isTauri } from "../lib/bridge";
 import type { GitStatus, ProjectMeta } from "../lib/types";
+import type { ProjectSyncStatus } from "../lib/syncCoordinator";
 
 /** v0.11.31（用户 UI 调整）：右下角聚齐三个全局控件——
     本地库状态（自顶栏迁入）、WebDAV 同步（自编辑器工具条迁入，旋转双箭头图标、无文字）、
@@ -9,14 +10,29 @@ export default function StatusBar({
   project,
   onOpenSettings,
   onOpenSync,
+  syncBusy = false,
+  syncStatus,
 }: {
   project: ProjectMeta | null;
   onOpenSettings: () => void;
   onOpenSync: () => void;
+  /** v0.12.39：任一的 WebDAV 检查/执行/git 快照期间为 true */
+  syncBusy?: boolean;
+  syncStatus?: ProjectSyncStatus;
 }) {
   const [git, setGit] = useState<GitStatus | null>(null);
   // 版本号构建时注入（vite define ← package.json），随每次发版自动更新
   const version = __APP_VERSION__;
+  const pending = syncStatus?.pending ?? 0;
+  const syncTitle = syncBusy
+    ? "正在后台同步…（不阻塞编辑；点击打开同步中心）"
+    : syncStatus?.error
+      ? `上轮同步出错：${syncStatus.error}`
+      : pending > 0
+        ? `WebDAV：有 ${pending} 项需要你处理（冲突 / 删除未决 / 首次同步）——点击打开同步中心`
+        : syncStatus?.lastAt
+          ? `WebDAV：已同步检查 ${new Date(syncStatus.lastAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+          : "WebDAV 同步：选项与手动方向选择";
 
   useEffect(() => {
     if (!project || !isTauri) {
@@ -53,6 +69,24 @@ export default function StatusBar({
         </span>
       )}
       <span className="ml-auto flex items-center gap-1">
+        {!syncBusy && pending > 0 && (
+          <span
+            className="rounded-full px-2 text-[10px] font-medium"
+            style={{ background: "rgba(217,119,6,0.14)", color: "#b45309" }}
+            title="有冲突 / 删除未决 / 首次同步等待你在同步中心决定"
+          >
+            待处理 {pending}
+          </span>
+        )}
+        {!syncBusy && syncStatus?.error && (
+          <span
+            className="text-[10px]"
+            style={{ color: "#b45309" }}
+            title={syncStatus.error}
+          >
+            同步异常
+          </span>
+        )}
         {/* 本地库状态（v0.11.31 自顶栏迁入） */}
         <span
           className="flex items-center gap-1.5 px-1.5 text-[11px]"
@@ -69,11 +103,12 @@ export default function StatusBar({
         {/* WebDAV 同步中心：项目三向同步 + OCR / LLM 设置同步 */}
         {isTauri && (
           <button
-            className="btn-ghost flex h-6 w-6 items-center justify-center"
-            style={{ color: "var(--ink-secondary)" }}
-            title="WebDAV 同步：选择双向合并、以本地为准或以远端为准；同步 OCR / LLM 设置"
+            className={`btn-ghost flex h-6 w-6 items-center justify-center${syncBusy ? " is-spinning" : ""}`}
+            style={{ color: pending > 0 || syncStatus?.error ? "#b45309" : "var(--ink-secondary)" }}
+            title={syncTitle}
             onClick={onOpenSync}
-            aria-label="打开 WebDAV 同步"
+            aria-label={syncBusy ? "正在后台同步，打开 WebDAV 同步中心" : "打开 WebDAV 同步"}
+            aria-busy={syncBusy}
           >
             <svg
               viewBox="0 0 16 16"

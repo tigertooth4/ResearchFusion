@@ -51,6 +51,8 @@ struct SettingsView: View {
     @AppStorage("rf.appearance") private var appearance = "system"
     /// v0.6.7：扫描拍摄的照片是否备份一份到系统相册（QuickNoteSheet 读取同一键）。
     @AppStorage("rf.scan.backupToPhotos") private var backupScanToPhotos = true
+    /// v0.12.39：无感 WebDAV 同步（安全方向自动执行；冲突/删除/首次同步留给用户）。
+    @AppStorage("rf.sync.auto") private var autoSync = true
     @State private var webdavURL = AppSettings.webdavURL
     @State private var webdavUser = AppSettings.webdavUser
     @State private var webdavPassword = AppSettings.webdavPassword
@@ -121,10 +123,17 @@ struct SettingsView: View {
                     if let webdavTestResult {
                         Text(webdavTestResult).font(.footnote).foregroundStyle(.secondary)
                     }
+                    Toggle("自动无感同步", isOn: $autoSync)
+                    Button {
+                        Task { await store.snapshotCurrentProject() }
+                    } label: {
+                        Text(store.syncInProgress ? "正在处理同步…" : "立即给当前项目打点（git 快照）")
+                    }
+                    .disabled(store.syncInProgress)
                 } header: {
                     Text("WebDAV 同步")
                 } footer: {
-                    Text("项目同步到远端 ResearchFusion/<项目名>。默认双向合并不传播删除；两种镜像模式需先预览。密码只存 Keychain。")
+                    Text("开启自动无感同步后：启动全库检查一次，之后每 10 分钟检查当前项目，只自动执行无歧义方向（本地较新推送、远端较新拉取），不经手冲突、删除未决和首次同步；每轮先为项目打 git 快照。同步时首页悬浮条「同步」按钮旋转。密码只存 Keychain。")
                 }
                 Section {
                     Button {

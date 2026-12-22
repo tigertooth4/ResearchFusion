@@ -65,6 +65,8 @@ export interface ApiKeys {
 export interface Preferences {
   theme: "system" | "light" | "dark";
   autoSnapshotMinutes: number;
+  /** v0.12.39：WebDAV 无感同步（启动 / 回前台 / 每 10 分钟自动检查并执行安全方向） */
+  autoSync?: boolean;
   /** Zotero 数据目录（含 zotero.sqlite 与 storage/），留空则用 ~/Zotero */
   zoteroDir: string;
   /** 项目库父文件夹：新建项目一律创建为其子文件夹，打开项目时默认从这里浏览；空 = 未设置 */

@@ -367,10 +367,24 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                     style={{ borderColor: "var(--hairline)" }}
                     value={draft.autoSnapshotMinutes}
                     onChange={(e) =>
-                      setDraft({ ...draft, autoSnapshotMinutes: Math.max(5, Number(e.target.value) || 60) })
+                      setDraft({ ...draft, autoSnapshotMinutes: Math.max(5, Number(e.target.value) || 10) })
                     }
                   />
                   分钟自动 git 快照（有改动时）
+                </label>
+                <label className="mt-3 flex items-start gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={draft.autoSync !== false}
+                    onChange={(e) => setDraft({ ...draft, autoSync: e.target.checked })}
+                  />
+                  <span>
+                    无感 WebDAV 同步：启动、回到前台和每 10 分钟自动检查；只执行无歧义的方向（本地较新就上传、远端较新就拉取），冲突、删除和首次同步不会自动动
+                    <span className="block text-xs" style={{ color: "var(--ink-secondary)" }}>
+                      同步始终在后台进行，工具栏的同步图标会旋转；手动选择同步方向仍随时可用（右下角 WebDAV 图标）。
+                    </span>
+                  </span>
                 </label>
               </section>
 

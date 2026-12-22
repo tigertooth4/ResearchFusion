@@ -108,6 +108,76 @@ enum CoreService {
         }.value
     }
 
+    /// v0.12.39 无感同步：只读检查（不写文件），自动同步据此决定是否安全搬运。
+    static func syncCheck(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        configuration: WebDAVConfiguration
+    ) async throws -> DavSyncCheckReport {
+        let root = try repository.rootURL(for: project).path
+        let json = try encode(configuration)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try json.withCString { jsonPointer in
+                    try decode(rf_webdav_sync_check_json(rootPointer, jsonPointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// v0.12.39 无感同步：mode = push / pull / auto；holdPaths 是有未保存编辑的文件，
+    /// 本轮拉取会跳过它们。auto 不会处理冲突、删除未决或首次同步。
+    static func syncApply(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        configuration: WebDAVConfiguration,
+        mode: String,
+        holdPaths: [String] = []
+    ) async throws -> DavSyncApplyReport {
+        let root = try repository.rootURL(for: project).path
+        let json = try encode(configuration)
+        let holds = try encode(holdPaths)
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try json.withCString { jsonPointer in
+                    try mode.withCString { modePointer in
+                        try holds.withCString { holdsPointer in
+                            try decode(rf_webdav_sync_apply_json(rootPointer, jsonPointer, modePointer, holdsPointer))
+                        }
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// v0.12.39：iOS 本地 git 快照。message 传空串走默认「快照 时间 · N 处改动」。
+    static func gitSnapshot(
+        project: ResearchProject,
+        repository: ProjectRepository,
+        message: String = ""
+    ) async throws -> GitSnapshotStatus {
+        let root = try repository.rootURL(for: project).path
+        return try await Task.detached(priority: .utility) {
+            #if canImport(ResearchFusionCore)
+            return try root.withCString { rootPointer in
+                try message.withCString { messagePointer in
+                    try decode(rf_git_snapshot_json(rootPointer, messagePointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func uploadSettings(
         configuration: WebDAVConfiguration,
         settings: SyncableSettings

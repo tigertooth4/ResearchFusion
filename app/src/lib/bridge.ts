@@ -1034,17 +1034,26 @@ export interface DavSyncApplyReport {
   backedUp: string[];
   skippedConflicts: string[];
   skippedMissing: string[];
+  /** v0.12.39：检查后又被改动而跳过的文件（下轮重新判定） */
+  skippedChanged?: string[];
+  /** v0.12.39：有未保存编辑缓冲、本轮未覆盖本地的文件 */
+  skippedDirty?: string[];
+  /** v0.12.39：逐文件失败信息（其余文件继续） */
+  errors?: string[];
+  firstSync?: boolean;
   unchanged: number;
 }
 
-/** 按检查结果单向搬运（push=本地较新/新增，pull=远端较新/新增；不删除，冲突不自动覆盖） */
+/** 按检查结果搬运：push/pull 是手动选的方向，auto 只做无歧义的安全双向子集；
+ *  holdPaths = 编辑器里尚未保存的本地相对路径，本轮 pull 不覆盖它们。 */
 export async function davSyncApply(
   cfg: DavConfig,
   root: string,
-  mode: "push" | "pull",
+  mode: "push" | "pull" | "auto",
+  holdPaths: string[] = [],
 ): Promise<DavSyncApplyReport> {
   if (!isTauri) throw new Error("浏览器演示模式不支持同步");
-  return invoke<DavSyncApplyReport>("dav_sync_apply", { root, mode, ...davArgs(cfg) });
+  return invoke<DavSyncApplyReport>("dav_sync_apply", { root, mode, holdPaths, ...davArgs(cfg) });
 }
 
 export type DavDirectionMode = "local" | "remote";

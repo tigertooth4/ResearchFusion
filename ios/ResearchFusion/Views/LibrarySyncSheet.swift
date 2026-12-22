@@ -252,6 +252,11 @@ struct LibrarySyncSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                } else if let pending = store.pendingSyncNotes[project.id] {
+                    Text("自动同步暂停 · \(pending)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
                 }
             }
             Spacer(minLength: 0)

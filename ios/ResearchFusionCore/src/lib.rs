@@ -173,6 +173,9 @@ pub mod davsync {
     include!("mobile_davsync.rs");
 }
 
+// v0.12.39：iOS 用内嵌 libgit2 生成本地快照；WebDAV 传输仍走上面的共享 davsync。
+pub mod ios_git;
+
 pub mod zotweb {
     include!(concat!(env!("OUT_DIR"), "/shared_zotweb.rs"));
 }
@@ -629,6 +632,76 @@ pub extern "C" fn rf_settings_download_json(config_json: *const c_char) -> *mut 
     ffi_json(|| {
         let request: DavRequest = json_arg(config_json)?;
         davsync::mobile_settings_download_work(&request.config())
+    })
+}
+
+/// v0.12.39 无感同步：只读检查（不写文件）——给 iOS 返回与桌面 `dav_sync_check` 相同的报告。
+#[no_mangle]
+pub extern "C" fn rf_webdav_sync_check_json(
+    root: *const c_char,
+    config_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: DavRequest = json_arg(config_json)?;
+        let report = davsync::sync_check_work(&request.config(), &root)?;
+        json_value(report)
+    })
+}
+
+/// v0.12.39 无感同步：mode 为 push / pull / auto；auto 处理无歧义方向，
+/// hold_paths_json 是未保存编辑的相对路径 JSON 数组（可为空串），这些文件不拉取。
+#[no_mangle]
+pub extern "C" fn rf_webdav_sync_apply_json(
+    root: *const c_char,
+    config_json: *const c_char,
+    mode: *const c_char,
+    hold_paths_json: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let request: DavRequest = json_arg(config_json)?;
+        let mode = string_arg(mode)?;
+        let hold_text = string_arg(hold_paths_json)?;
+        let holds: Vec<String> = if hold_text.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&hold_text)
+                .map_err(|e| format!("未保存文件列表格式不正确：{e}"))?
+        };
+        let report = davsync::apply_check_work_holds(&request.config(), &root, &mode, &holds)?;
+        json_value(report)
+    })
+}
+
+/// v0.12.39：iOS 本地 git 初始化（已有仓库则只补配置并返回状态）。
+#[no_mangle]
+pub extern "C" fn rf_git_init_json(root: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        json_value(ios_git::init_work(&root)?)
+    })
+}
+
+/// v0.12.39：有改动才提交；message 传空串时使用默认快照消息。
+#[no_mangle]
+pub extern "C" fn rf_git_snapshot_json(
+    root: *const c_char,
+    message: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let message = string_arg(message)?;
+        let message = if message.trim().is_empty() { None } else { Some(message) };
+        json_value(ios_git::snapshot_work(&root, message)?)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_git_status_json(root: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        json_value(ios_git::status_work(&root)?)
     })
 }
 

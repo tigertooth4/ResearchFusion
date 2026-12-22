@@ -11,6 +11,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var isSearching = false
     @Published private(set) var syncInProgress = false
     @Published private(set) var syncProgress: String?
+    /// v0.12.39：自动检查发现需要用户决定的文件数（冲突 / 删除未决 / 首次同步）。
+    @Published private(set) var pendingSyncNotes: [UUID: String] = [:]
     @Published private(set) var quickNoteProgress: String?
     @Published var errorMessage: String?
     @Published var notice: String?
@@ -24,6 +26,11 @@ final class LibraryStore: ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var quickNoteTaskCount = 0
     private var quickNoteBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /// v0.12.39：自动同步/自动快照调度（iOS 前台期间）。
+    private var autoSyncTask: Task<Void, Never>?
+    private var lastAutoSyncAt: Date?
+    /// 编辑器当前没保存的文档，自动拉取时跳过这些文件。
+    private var unsavedByProject: [UUID: Set<String>] = [:]
 
     @Published private(set) var recentPages: [RecentPage] = []
 
@@ -541,6 +548,146 @@ final class LibraryStore: ObservableObject {
         return lines
     }
 
+    // MARK: - v0.12.39 无感同步：自动快照 + 只自动执行无歧义方向
+
+    private enum AutoSyncScope { case all, current }
+
+    private var webdavConfigured: Bool {
+        !AppSettings.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !AppSettings.webdavUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !AppSettings.webdavPassword.isEmpty
+    }
+
+    /// 文档页把有未保存改动的相对路径报给 store，自动拉取时跳过这些文件。
+    func setUnsavedFile(projectID: UUID, relativePath: String, unsaved: Bool) {
+        var paths = unsavedByProject[projectID] ?? []
+        if unsaved { paths.insert(relativePath) } else { paths.remove(relativePath) }
+        if paths.isEmpty {
+            unsavedByProject.removeValue(forKey: projectID)
+        } else {
+            unsavedByProject[projectID] = paths
+        }
+    }
+
+    /// 首页/应用前台由 App 调一次；启动时全库查一轮，之后每 10 分钟只查当前项目。
+    /// 快照不依赖 WebDAV：即使未配置 WebDAV，也每轮给当前项目做一次 git 快照。
+    func startAutoSyncScheduler() {
+        guard autoSyncTask == nil else { return }
+        autoSyncTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runAutoSyncTick(scope: .all)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(600))
+                guard !Task.isCancelled else { return }
+                await self.runAutoSyncTick(scope: .current)
+            }
+        }
+    }
+
+    /// 回前台/网络恢复后：距上次自动检查不足 2 分钟不重复扫。
+    func autoSyncBecameActive() {
+        if let last = lastAutoSyncAt, Date().timeIntervalSince(last) < 120 { return }
+        Task { [weak self] in await self?.runAutoSyncTick(scope: .current) }
+    }
+
+    /// 手动给当前项目打点（同步中心「立即打点」和自动快照共用同一把单飞锁）。
+    func snapshotCurrentProject() async {
+        guard let project = selectedProjectID.flatMap(project(id:)) ?? projects.first else { return }
+        guard beginBackgroundSync("正在给「\(project.name)」打点…") else { return }
+        defer { endBackgroundSync() }
+        do {
+            _ = try await CoreService.gitSnapshot(
+                project: project, repository: repository
+            )
+            notice = "已检查 git 快照：\(project.name)（有改动才提交）"
+        } catch {
+            errorMessage = "git 打点失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func runAutoSyncTick(scope: AutoSyncScope) async {
+        guard !syncInProgress else { return }
+        let ordered: [ResearchProject]
+        switch scope {
+        case .all:
+            ordered = projects.sorted { a, b in
+                (a.id == selectedProjectID ? 1 : 0) > (b.id == selectedProjectID ? 1 : 0)
+            }
+        case .current:
+            if let p = selectedProjectID.flatMap(project(id:)) {
+                ordered = [p]
+            } else if let p = projects.first {
+                ordered = [p]
+            } else {
+                ordered = []
+            }
+        }
+        guard !ordered.isEmpty else { return }
+        guard beginBackgroundSync("自动同步：准备…") else { return }
+        lastAutoSyncAt = Date()
+        defer { endBackgroundSync() }
+        let autoWebDAV = AppSettings.autoSyncEnabled && webdavConfigured
+        var messages: [String] = []
+        for project in ordered {
+            // 先打点：既保留本地改动，也保证之后 apply 覆盖本地时工作区是干净的。
+            updateSyncProgress("自动同步：正在为「\(project.name)」打点…")
+            do {
+                _ = try await CoreService.gitSnapshot(project: project, repository: repository)
+            } catch {
+                messages.append("「\(project.name)」git 快照失败，已跳过本轮 WebDAV：\(error.localizedDescription)")
+                continue
+            }
+            guard autoWebDAV else { continue }
+            do {
+                updateSyncProgress("自动同步：检查「\(project.name)」…")
+                let check = try await CoreService.syncCheck(
+                    project: project,
+                    repository: repository,
+                    configuration: AppSettings.webdavConfiguration
+                )
+                if check.pendingCount > 0 {
+                    pendingSyncNotes[project.id] = check.pendingText
+                } else {
+                    pendingSyncNotes.removeValue(forKey: project.id)
+                }
+                guard check.canAutoApply else { continue }
+                updateSyncProgress("自动同步：同步「\(project.name)」…")
+                let holds = Array(unsavedByProject[project.id] ?? [])
+                let report = try await CoreService.syncApply(
+                    project: project,
+                    repository: repository,
+                    configuration: AppSettings.webdavConfiguration,
+                    mode: "auto",
+                    holdPaths: holds
+                )
+                let skipped = report.skippedConflicts + report.skippedMissing
+                    + report.skippedChanged + report.skippedDirty
+                if !skipped.isEmpty {
+                    pendingSyncNotes[project.id] = "待处理 \(skipped.count) 个文件：\(skipped.prefix(3).joined(separator: "、"))"
+                }
+                if !report.pushed.isEmpty || !report.pulled.isEmpty {
+                    rebuildIndex(for: project)
+                    refreshProjectAppearances()
+                    messages.append("自动同步「\(project.name)」：\(report.summary)")
+                    try? await CoreService.gitSnapshot(
+                        project: project,
+                        repository: repository,
+                        message: "同步快照：推送 \(report.pushed.count) 个 · 拉取 \(report.pulled.count) 个"
+                    )
+                }
+                if !report.errors.isEmpty {
+                    messages.append("「\(project.name)」部分文件同步失败：\(report.errors.prefix(2).joined(separator: "；"))")
+                }
+            } catch {
+                messages.append("自动同步「\(project.name)」失败：\(error.localizedDescription)")
+            }
+        }
+        if let text = messages.last {
+            notice = text
+        }
+    }
+
+    /// 重建全部项目的搜索索引（v0.5.2：首页右上角菜单入口）。
     /// 重建全部项目的搜索索引（v0.5.2：首页右上角菜单入口）。
     func rebuildAllIndexes(showNotice: Bool = false) {
         let repository = self.repository

@@ -112,6 +112,12 @@ enum AppSettings {
         WebDAVConfiguration(url: webdavURL, user: webdavUser, pass: webdavPassword)
     }
 
+    /// v0.12.39：默认开启无感自动同步（WebDAV 安全方向 + 每 10 分钟 git 快照）。
+    static var autoSyncEnabled: Bool {
+        guard UserDefaults.standard.object(forKey: "rf.sync.auto") != nil else { return true }
+        return UserDefaults.standard.bool(forKey: "rf.sync.auto")
+    }
+
     static var zoteroConfiguration: ZoteroConfiguration {
         ZoteroConfiguration(
             apiKey: zoteroAPIKey,

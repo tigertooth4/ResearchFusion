@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Sidebar from "./components/Sidebar";
 import CmdPalette from "./components/CmdPalette";
 import { blockRefInsertCtx, buildBlockRefPickerItems, bumpBlockIndex, getBlockLabels } from "./lib/blockRefs";
@@ -17,7 +17,8 @@ import GitDialog from "./components/GitDialog";
 import Welcome from "./components/Welcome";
 import {
   buildOcrNoteText,
-  davSync,
+  davSyncApply,
+  davSyncCheck,
   debugLogAppend,
   envRefine,
   gitInit,
@@ -44,6 +45,8 @@ import {
   projExists,
   projRead,
   projWrite,
+  type DavSyncApplyReport,
+  type DavSyncCheckReport,
 } from "./lib/bridge";
 import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
 import { migrateLiteratureFusion } from "./lib/literatureFusion";
@@ -63,6 +66,15 @@ import {
 import { applyAppearance, loadSettings, saveSettings } from "./lib/settings";
 import { getEditorTheme } from "./lib/editorThemes";
 import { readProjectFileMetadata, writeProjectFileMetadata } from "./lib/projectAppearance";
+import {
+  emptySyncStatus,
+  enqueueProjectSync,
+  getManualSyncIntent,
+  getSyncActivitySnapshot,
+  subscribeSyncActivity,
+  syncPendingCount,
+  type ProjectSyncStatus,
+} from "./lib/syncCoordinator";
 import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
 
 const PROJECTS_KEY = "researchhub.projects.v1";
@@ -92,6 +104,8 @@ function loadProjects(): ProjectMeta[] {
 
 export default function App() {
   const [projects, setProjects] = useState<ProjectMeta[]>(loadProjects);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
   // v0.11.66：顶部「新建页面」按钮信号（Sidebar 监听递增，在活动项目根目录发起新建文件）
@@ -104,8 +118,9 @@ export default function App() {
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
-  /** v0.12.38：后台双向合并同步中——只让停靠坞图标旋转，不阻塞其他操作 */
-  const [bgSyncing, setBgSyncing] = useState(false);
+  /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
+  const syncBusy = useSyncExternalStore(subscribeSyncActivity, getSyncActivitySnapshot, getSyncActivitySnapshot);
+  const [syncStatus, setSyncStatus] = useState<Record<string, ProjectSyncStatus>>({});
   const [appearanceRequest, setAppearanceRequest] = useState<{ root: string; tab: "icon" | "cover" } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
@@ -147,6 +162,8 @@ export default function App() {
   /** activeFile 的 ref 镜像：供异步回调（结构化改名等）读取而不引入 effect 重订阅 */
   const activeFileRef = useRef<string | null>(null);
   activeFileRef.current = activeFile;
+  const activeRootRef = useRef<string | null>(null);
+  activeRootRef.current = activeRoot;
   /** v0.11.71：活动标签上报——记入 Recent（跳过项目切换后的挂载恢复上报） */
   const handleActiveFile = useCallback(
     (rel: string | null) => {
@@ -175,6 +192,10 @@ export default function App() {
     corrected: string;
   } | null>(null);
   const [prefs, setPrefs] = useState<Preferences>(loadSettings);
+  /** v0.12.39：各项目编辑器里尚未保存的本地相对路径（自动同步 pull 不覆盖它们） */
+  const dirtyFilesRef = useRef<Record<string, string[]>>({});
+  const lastSyncAttemptRef = useRef<Map<string, number>>(new Map());
+  const startupSyncScanRef = useRef(false);
   // v0.10.42：深色外观实时状态（system 模式下跟随系统切换）
   const [sysDark, setSysDark] = useState<boolean>(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
@@ -295,33 +316,196 @@ export default function App() {
     bumpBlockIndex(); // v0.11.72：块引用标签索引随树变化失效
   }, []);
 
-  // v0.12.38：停靠坞「同步」——后台双向合并，界面照常可用，仅图标旋转提示
-  const runBackgroundSync = useCallback(async () => {
-    if (!activeRoot || bgSyncing) return;
+  const patchSyncStatus = useCallback((root: string, patch: Partial<ProjectSyncStatus>) => {
+    setSyncStatus((cur) => ({
+      ...cur,
+      [root]: { ...emptySyncStatus(), ...(cur[root] ?? {}), ...patch },
+    }));
+  }, []);
+
+  /** 手动打点 / 其它自动快照也进同一 FIFO，并点亮工具栏的「同步中」动画。 */
+  const queueSnapshot = useCallback((root: string, message?: string) => {
+    void enqueueProjectSync(root, () => gitSnapshot(root, message)).catch(() => undefined);
+  }, []);
+
+  const handleDirtyFilesChange = useCallback((root: string, rels: string[]) => {
+    if (rels.length) dirtyFilesRef.current[root] = rels;
+    else delete dirtyFilesRef.current[root];
+  }, []);
+
+  const refreshAfterPull = useCallback((root: string, pulled: string[]) => {
+    bumpTree();
+    if (root === activeRootRef.current && activeFileRef.current && pulled.includes(activeFileRef.current)) {
+      setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+    }
+  }, [bumpTree]);
+
+  // v0.12.39：无感 WebDAV 同步的一轮——只读检查 → 无歧义方向用 auto 执行 → 前后 git 快照。
+  // 同项目一律进 syncCoordinator 的 FIFO；用户若在检查后手动发起方向，放弃本轮自动执行。
+  const runAutoSyncRound = useCallback(async (
+    root: string,
+    trigger: "startup" | "interval" | "focus" | "switch" | "manual" = "interval",
+  ): Promise<boolean> => {
+    const manual = trigger === "manual";
     const cfg = loadDavConfig();
     if (!cfg) {
-      setError("未配置 WebDAV：请在 设置 → Zotero / WebDAV 填写地址、账号与第三方应用密码");
+      if (manual) setError("未配置 WebDAV：请在 设置 → Zotero / WebDAV 填写地址、账号与第三方应用密码");
+      return false;
+    }
+    lastSyncAttemptRef.current.set(root, Date.now());
+    const epoch = getManualSyncIntent(root);
+    try {
+      const result = await enqueueProjectSync<{
+        check: DavSyncCheckReport;
+        report: DavSyncApplyReport | null;
+        preempted?: boolean;
+      } | null>(root, async () => {
+        let check: DavSyncCheckReport;
+        try {
+          check = await davSyncCheck(cfg, root);
+        } catch (e) {
+          patchSyncStatus(root, { lastAt: Date.now(), error: errText(e) });
+          if (manual) setError(`WebDAV 同步检查失败：${errText(e)}`);
+          return null;
+        }
+        patchSyncStatus(root, {
+          pending: syncPendingCount(check),
+          lastAt: Date.now(),
+          firstSync: check.firstSync,
+          error: null,
+        });
+        // 用户已手动点了方向：让手动选择优先，本轮自动轮在检查后止步
+        if (getManualSyncIntent(root) !== epoch) return { check, report: null, preempted: true };
+        const pushable = check.localNewer.length + check.localOnly.length;
+        const pullable = check.remoteNewer.length + check.remoteOnly.length;
+        if (check.firstSync || pushable + pullable === 0) return { check, report: null };
+        try {
+          if (isTauri) await gitSnapshot(root);
+        } catch (e) {
+          patchSyncStatus(root, { error: `同步前 git 快照失败，已跳过本轮：${errText(e)}` });
+          if (manual) setError(`同步前 git 快照失败，本轮未改动任何文件：${errText(e)}`);
+          return null;
+        }
+        // 等待快照期间用户可能已在同步中心点了一个方向；手动选择永远优先。
+        if (getManualSyncIntent(root) !== epoch) return { check, report: null, preempted: true };
+        let report: DavSyncApplyReport;
+        try {
+          report = await davSyncApply(cfg, root, "auto", dirtyFilesRef.current[root] ?? []);
+        } catch (e) {
+          patchSyncStatus(root, { error: errText(e) });
+          if (manual) setError(`WebDAV 同步失败：${errText(e)}`);
+          return null;
+        }
+        if ((report.pushed.length || report.pulled.length) && isTauri) {
+          try {
+            const parts = [
+              report.pushed.length ? `推送 ${report.pushed.length}` : "",
+              report.pulled.length ? `拉取 ${report.pulled.length}` : "",
+            ].filter(Boolean);
+            await gitSnapshot(root, `同步快照：${parts.join(" / ")}`);
+          } catch (e) {
+            patchSyncStatus(root, { error: `同步后 git 快照失败：${errText(e)}` });
+          }
+        }
+        return { check, report };
+      });
+      if (!result) return false;
+      if (result.preempted) return false;
+      const { check, report } = result;
+      if (!report) {
+        if (manual) {
+          if (check.firstSync) setInfo("首次同步需要选择方向：请点右下角同步按钮打开同步中心");
+          else if (syncPendingCount(check) > 0) setInfo(`没有可自动同步的项；还有 ${syncPendingCount(check)} 项需要你在同步中心处理`);
+          else setInfo("已是最新：两端一致");
+        }
+        return false;
+      }
+      const moved = report.pushed.length + report.pulled.length;
+      if (moved > 0) {
+        refreshAfterPull(root, report.pulled);
+        setInfo(`自动同步：推送 ${report.pushed.length} 个文件 · 拉取 ${report.pulled.length} 个文件`);
+      } else if (manual) {
+        setInfo(report.errors && report.errors.length ? `同步未完成：${report.errors.join("；")}` : "没有可自动同步的项");
+      }
+      patchSyncStatus(root, {
+        lastAt: Date.now(),
+        pending: syncPendingCount(check),
+        lastPushed: report.pushed.length,
+        lastPulled: report.pulled.length,
+        error: report.errors && report.errors.length ? report.errors.join("；") : null,
+      });
+      if (report.errors && report.errors.length && manual) setError(`部分文件同步失败：${report.errors.join("；")}`);
+      return moved > 0;
+    } catch (e) {
+      patchSyncStatus(root, { lastAt: Date.now(), error: errText(e) });
+      if (manual) setError(`WebDAV 同步失败：${errText(e)}`);
+      return false;
+    }
+  }, [patchSyncStatus, refreshAfterPull]);
+
+  // v0.12.39：启动后全库扫描（当前项目优先，其余串行；只自动安全方向）。
+  useEffect(() => {
+    if (!isTauri) return;
+    if (prefs.autoSync === false) {
+      startupSyncScanRef.current = false;
       return;
     }
-    setBgSyncing(true);
-    try {
-      const report = await davSync(cfg, activeRoot);
-      bumpTree();
-      if (activeFileRef.current && report.pulled.includes(activeFileRef.current)) {
-        setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
-      }
-      const parts = [
-        report.pushed.length ? `上传 ${report.pushed.length}` : "",
-        report.pulled.length ? `拉取 ${report.pulled.length}` : "",
-        report.conflicts.length ? `冲突 ${report.conflicts.length}` : "",
-      ].filter(Boolean);
-      setInfo(`后台同步完成：${parts.join(" · ") || "两端无变化"}`);
-    } catch (e) {
-      setError(`后台同步失败：${errText(e)}`);
-    } finally {
-      setBgSyncing(false);
-    }
-  }, [activeRoot, bgSyncing, bumpTree]);
+    if (startupSyncScanRef.current) return;
+    startupSyncScanRef.current = true;
+    const ordered = [...projectsRef.current].sort(
+      (a, b) => Number(b.root === activeRootRef.current) - Number(a.root === activeRootRef.current),
+    );
+    void (async () => {
+      for (const p of ordered) await runAutoSyncRound(p.root, "startup");
+    })();
+  }, [prefs.autoSync, runAutoSyncRound]);
+
+  // v0.12.39：回前台 / 联网 / 切换项目（距上次尝试 ≥2 分钟）与每 10 分钟检查当前项目。
+  useEffect(() => {
+    if (!isTauri || prefs.autoSync === false) return;
+    const maybe = (trigger: "focus" | "switch") => {
+      const root = activeRootRef.current;
+      if (!root) return;
+      if (Date.now() - (lastSyncAttemptRef.current.get(root) ?? 0) < 120_000) return;
+      void runAutoSyncRound(root, trigger);
+    };
+    maybe("switch");
+    const onFocus = () => maybe("focus");
+    const onVisible = () => {
+      if (document.visibilityState === "visible") maybe("focus");
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [activeRoot, prefs.autoSync, runAutoSyncRound]);
+
+  useEffect(() => {
+    if (!isTauri || prefs.autoSync === false) return;
+    let cancelled = false;
+    let timer = 0;
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        const tick = async () => {
+          const root = activeRootRef.current;
+          if (root) await runAutoSyncRound(root, "interval");
+          // 从上一轮结束时再计时 10 分钟：慢网络/大项目不会导致检查请求堆积。
+          if (!cancelled) schedule(10 * 60_000);
+        };
+        void tick();
+      }, delay);
+    };
+    schedule(10 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [prefs.autoSync, runAutoSyncRound]);
 
   // v0.12.9：项目激活时迁移 literature 条目为 <slug>-fusion.md（幂等：改名 + 元信息进 frontmatter + 粘贴转换稿）
   const migratedRoots = useRef<Set<string>>(new Set());
@@ -473,15 +657,16 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [openProject]);
 
-  // 定时自动快照（有改动才提交；设置里可调间隔）
+  // 定时自动快照（有改动才提交；v0.12.39 默认 10 分钟，并与同步共用队列与旋转提示）
   useEffect(() => {
-    if (!activeRoot || !isTauri) return;
+    if (!isTauri) return;
     const ms = Math.max(5, prefs.autoSnapshotMinutes) * 60_000;
-    const t = setInterval(() => {
-      void gitSnapshot(activeRoot);
+    const t = window.setInterval(() => {
+      const root = activeRootRef.current;
+      if (root) queueSnapshot(root);
     }, ms);
-    return () => clearInterval(t);
-  }, [activeRoot, prefs.autoSnapshotMinutes]);
+    return () => window.clearInterval(t);
+  }, [prefs.autoSnapshotMinutes, queueSnapshot]);
 
   // v0.10.59 手写笔记 AI 结构化：给 OCR 转写稿加结构标记（# 标题/节、定理·定义等 Pandoc 围栏块、证明块与 ∎）。
   // 失败不翻案 OCR 结果（增强步骤），横幅与状态条提示。LLM 未配置时静默跳过。
@@ -654,7 +839,7 @@ export default function App() {
           p.noteRel,
           fullNote ? finalText : buildOcrNoteText(p.stem, p.imageRel, "paddleocr", finalText, title),
         );
-        if (isTauri) await gitSnapshot(p.root, "AI 校对覆盖");
+        if (isTauri) await enqueueProjectSync(p.root, () => gitSnapshot(p.root, "AI 校对覆盖"));
         bumpTree();
         setOpenFileReq({ rel: p.noteRel, n: Date.now() });
         setInfo(`AI 校对稿已覆盖写入 ${p.noteRel}`);
@@ -676,7 +861,7 @@ export default function App() {
         if (e.payload === "settings") setSettingsOpen(true);
         else if (e.payload === "open") void openProject();
         else if (e.payload === "new") setNewProjectOpen(true);
-        else if (e.payload === "snapshot" && activeRoot) void gitSnapshot(activeRoot, "手动打点");
+        else if (e.payload === "snapshot" && activeRoot) queueSnapshot(activeRoot, "手动打点");
         // v0.12.29：菜单「自动链接笔记」——全项目 notes/ 规则推断归属文献并写回锚点
         else if (e.payload === "autolink" && activeRoot)
           void (async () => {
@@ -844,7 +1029,7 @@ export default function App() {
           ? {
               id: "snapshot",
               label: "手动 git 打点",
-              run: () => void gitSnapshot(activeRoot, "手动打点"),
+              run: () => queueSnapshot(activeRoot, "手动打点"),
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
@@ -955,7 +1140,7 @@ export default function App() {
             // v0.10.63：已入库的文献不再重复拉取（保持一份），仅提示并打开现有条目
             setInfo(r.already ? `文献 @${r.slug} 此前已入库，未重复拉取` : `文献导入完成：@${r.slug}`);
             setOpenFileReq({ rel: r.relPaper, n: Date.now() });
-            if (activeRoot && !r.already) void gitSnapshot(activeRoot, `导入文献 ${r.slug}`);
+            if (activeRoot && !r.already) queueSnapshot(activeRoot, `导入文献 ${r.slug}`);
           }}
           onError={setError}
           onSaved={setInfo}
@@ -988,17 +1173,13 @@ export default function App() {
           prefs={prefs}
           onClose={() => setSyncOpen(false)}
           projects={projects}
-          onProjectApplied={(root, pulled) => {
-            bumpTree();
-            if (root === activeRoot && activeFile && pulled.includes(activeFile)) {
-              setOpenFileReq({ rel: activeFile, n: Date.now() });
-            }
-          }}
+          onProjectApplied={(root, pulled) => refreshAfterPull(root, pulled)}
           onProjectImported={(meta) => {
             setProjects((items) => items.some((item) => item.root === meta.root) ? items : [...items, meta]);
             bumpTree();
           }}
           onSettingsPulled={savePrefs}
+          getHoldPaths={(root) => dirtyFilesRef.current[root] ?? []}
         />
       )}
 
@@ -1080,8 +1261,10 @@ export default function App() {
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
           onOpenSync={() => setSyncOpen(true)}
-          onBackgroundSync={() => void runBackgroundSync()}
-          syncBusy={bgSyncing}
+          onBackgroundSync={() => {
+            if (activeRoot) void runAutoSyncRound(activeRoot, "manual");
+          }}
+          syncBusy={syncBusy}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           refreshTree={refreshTree}
@@ -1164,8 +1347,9 @@ export default function App() {
                 refreshTree={refreshTree}
                 onChanged={() => bumpTree()}
                 onSnapshot={async () => {
-                  if (activeRoot) await gitSnapshot(activeRoot, "手动打点");
+                  if (activeRoot) await enqueueProjectSync(activeRoot, () => gitSnapshot(activeRoot, "手动打点"));
                 }}
+                onDirtyFilesChange={handleDirtyFilesChange}
                 onError={setError}
                 onInfo={setInfo}
                 onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
@@ -1182,6 +1366,8 @@ export default function App() {
             project={active}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenSync={() => setSyncOpen(true)}
+            syncBusy={syncBusy}
+            syncStatus={activeRoot ? syncStatus[activeRoot] : undefined}
           />
         </div>
 

@@ -840,7 +840,15 @@ pub struct SyncCheckReport {
     pub hashed: usize,
 }
 
-pub(crate) fn sync_check_work(cfg: &DavConfig, root: &str) -> Result<SyncCheckReport, String> {
+/// 检查的完整结果：给前端看的报告，加上做并发复核需要的两端快照。
+struct CheckWork {
+    report: SyncCheckReport,
+    local: BTreeMap<String, (i64, u64)>,
+    remote: BTreeMap<String, (i64, u64)>,
+    in_sync: Vec<String>,
+}
+
+fn check_work(cfg: &DavConfig, root: &str) -> Result<CheckWork, String> {
     cfg.ok()?;
     let root_path = crate::proj_abs(root, ".")?;
     let remote_dir = project_remote_dir(&root_path);
@@ -859,6 +867,7 @@ pub(crate) fn sync_check_work(cfg: &DavConfig, root: &str) -> Result<SyncCheckRe
     let mut rels: Vec<&String> = state.files.keys().chain(local.keys()).chain(remote.keys()).collect();
     rels.sort();
     rels.dedup();
+    let mut in_sync = Vec::new();
     for rel in rels {
         let l = local.get(rel).copied();
         let r = remote.get(rel).copied();
@@ -880,7 +889,10 @@ pub(crate) fn sync_check_work(cfg: &DavConfig, root: &str) -> Result<SyncCheckRe
             }
         }
         match classify(base, l, r, same_content) {
-            CheckStatus::InSync => report.in_sync += 1,
+            CheckStatus::InSync => {
+                report.in_sync += 1;
+                in_sync.push(rel.clone());
+            }
             CheckStatus::LocalNewer => report.local_newer.push(rel.clone()),
             CheckStatus::RemoteNewer => report.remote_newer.push(rel.clone()),
             CheckStatus::Conflict => report.conflicts.push(rel.clone()),
@@ -891,7 +903,11 @@ pub(crate) fn sync_check_work(cfg: &DavConfig, root: &str) -> Result<SyncCheckRe
             CheckStatus::Unknown => report.unknown.push(rel.clone()),
         }
     }
-    Ok(report)
+    Ok(CheckWork { report, local, remote, in_sync })
+}
+
+pub(crate) fn sync_check_work(cfg: &DavConfig, root: &str) -> Result<SyncCheckReport, String> {
+    Ok(check_work(cfg, root)?.report)
 }
 
 #[derive(Serialize, Default)]
@@ -906,30 +922,52 @@ pub struct SyncApplyReport {
     pub skipped_conflicts: Vec<String>,
     /// 一侧缺失未处理（删除不传播）
     pub skipped_missing: Vec<String>,
+    /// 检查后被再次改动的文件（本轮跳过，不推进基线）
+    pub skipped_changed: Vec<String>,
+    /// 仍有未保存编辑内容、本轮不覆盖本地的文件
+    pub skipped_dirty: Vec<String>,
+    /// 逐文件失败信息（其余文件继续）
+    pub errors: Vec<String>,
+    /// 尚无共同基线，自动同步不会猜方向
+    pub first_sync: bool,
     pub unchanged: usize,
 }
 
-/// 按检查结果做单向搬运（不删除任何文件）：
-/// push = 本地较新 + 本地新增 + 首次同步无法判断；pull 对称。
-/// 冲突与单侧缺失不自动处理；覆盖本地前移入回收站，覆盖首次同步的远端前先备份远端内容。
+/// 按检查结果做搬运（不删除任何文件）：
+/// push / pull 是手动选择的方向（包含首次同步的 unknown）；auto 只处理无歧义的安全方向，
+/// 首次同步、冲突、删除未决都不自动处理。覆盖本地前移入回收站，覆盖首次同步的远端前先备份远端内容。
+/// hold_paths 是有未保存编辑的本地相对路径，本轮的 pull 不覆盖它们。
+#[allow(dead_code)]
 pub(crate) fn apply_check_work(
     cfg: &DavConfig,
     root: &str,
     mode: &str,
 ) -> Result<SyncApplyReport, String> {
+    apply_check_work_holds(cfg, root, mode, &[])
+}
+
+pub(crate) fn apply_check_work_holds(
+    cfg: &DavConfig,
+    root: &str,
+    mode: &str,
+    hold_paths: &[String],
+) -> Result<SyncApplyReport, String> {
     cfg.ok()?;
-    let push = match mode {
-        "push" => true,
-        "pull" => false,
-        _ => return Err("检查同步方向无效：只支持 push 或 pull。".into()),
+    let (push, pull, auto) = match mode {
+        "push" => (true, false, false),
+        "pull" => (false, true, false),
+        "auto" => (true, true, true),
+        _ => return Err("检查同步方向无效：只支持 push、pull 或 auto。".into()),
     };
     let root_path = crate::proj_abs(root, ".")?;
     let log_path = root_path.join(".webdav.log");
     let dav = DavClient::new(cfg)?.with_log(&log_path);
-    let check = sync_check_work(cfg, root)?;
+    let checked = check_work(cfg, root)?;
+    let check = checked.report;
     let mut report = SyncApplyReport {
         mode: mode.into(),
         unchanged: check.in_sync,
+        first_sync: check.first_sync,
         skipped_conflicts: check.conflicts.clone(),
         skipped_missing: check
             .remote_missing
@@ -939,37 +977,79 @@ pub(crate) fn apply_check_work(
             .collect(),
         ..SyncApplyReport::default()
     };
+    // 第一次同步没有共同基线，两端都有时无法判断谁先谁后；自动模式绝不猜方向。
+    if auto && check.first_sync {
+        return Ok(report);
+    }
     let unknown: std::collections::HashSet<String> = check.unknown.iter().cloned().collect();
-    let files: Vec<String> = if push {
-        check
+    let mut push_files: Vec<String> = if push {
+        let mut v: Vec<String> = check
             .local_newer
             .iter()
             .chain(check.local_only.iter())
-            .chain(check.unknown.iter())
             .cloned()
-            .collect()
+            .collect();
+        if !auto {
+            v.extend(check.unknown.iter().cloned());
+        }
+        v
     } else {
-        check
+        Vec::new()
+    };
+    let mut pull_files: Vec<String> = if pull {
+        let mut v: Vec<String> = check
             .remote_newer
             .iter()
             .chain(check.remote_only.iter())
-            .chain(check.unknown.iter())
             .cloned()
-            .collect()
+            .collect();
+        if !auto {
+            v.extend(check.unknown.iter().cloned());
+        }
+        v
+    } else {
+        Vec::new()
     };
-    if push {
+    if !push_files.is_empty() || !pull_files.is_empty() {
         ensure_remote_path(&dav, &check.remote_dir)?;
     }
+
+    // 写前复核：检查之后本地或远端又有变化时，跳过该文件而不是覆盖/上传旧内容。
+    let local_now = collect_local(&root_path)?;
+    let remote_now = collect_remote_allow_missing(&dav, &check.remote_dir, true)?;
+    let mut ok_push = Vec::new();
+    let mut ok_pull = Vec::new();
+    push_files.retain(|rel| {
+        if checked.local.get(rel) != local_now.get(rel) || checked.remote.get(rel) != remote_now.get(rel) {
+            report.skipped_changed.push(rel.clone());
+            false
+        } else {
+            true
+        }
+    });
+    pull_files.retain(|rel| {
+        if hold_paths.iter().any(|p| p.trim_start_matches('/') == rel.as_str()) {
+            report.skipped_dirty.push(rel.clone());
+            return false;
+        }
+        if checked.local.get(rel) != local_now.get(rel) || checked.remote.get(rel) != remote_now.get(rel) {
+            report.skipped_changed.push(rel.clone());
+            false
+        } else {
+            true
+        }
+    });
+
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
     let trash_base = format!(".researchfusion/trash/{stamp}-{}", std::process::id());
     let tmp_dir = root_path.join(".researchfusion/tmp");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
-    for rel in files {
-        if push {
-            let bytes = std::fs::read(root_path.join(&rel))
+    for rel in &push_files {
+        let result = (|| -> Result<(), String> {
+            let bytes = std::fs::read(root_path.join(rel))
                 .map_err(|e| format!("读本地文件失败 {rel}: {e}"))?;
             // 首次同步且远端已有同名内容：先备份远端，再覆盖
-            if unknown.contains(&rel) {
+            if unknown.contains(rel) {
                 if let Ok(old) = dav.get(&format!("{}/{rel}", check.remote_dir)) {
                     let dest_rel = format!("{trash_base}/remote/{rel}");
                     let dest = root_path.join(&dest_rel);
@@ -982,15 +1062,25 @@ pub(crate) fn apply_check_work(
                     report.backed_up.push(format!("远端 {rel} → {dest_rel}"));
                 }
             }
-            ensure_remote_parent(&dav, &check.remote_dir, &rel)?;
+            ensure_remote_parent(&dav, &check.remote_dir, rel)?;
             dav.put(&format!("{}/{rel}", check.remote_dir), &bytes)
                 .map_err(|e| format!("上传失败 {rel}: {e}"))?;
             dav_log(&log_path, &format!("  ↑ 检查同步上传 {rel}"));
-            report.pushed.push(rel.clone());
-        } else {
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                report.pushed.push(rel.clone());
+                ok_push.push(rel.clone());
+            }
+            Err(e) => report.errors.push(e),
+        }
+    }
+    for rel in &pull_files {
+        let result = (|| -> Result<(), String> {
             let bytes = dav.get(&format!("{}/{rel}", check.remote_dir))
                 .map_err(|e| format!("拉取失败 {rel}: {e}"))?;
-            let target = root_path.join(&rel);
+            let target = root_path.join(rel);
             // 覆盖本地前移入回收站
             if target.is_file() {
                 let dest_rel = format!("{trash_base}/{rel}");
@@ -1011,11 +1101,59 @@ pub(crate) fn apply_check_work(
             std::fs::write(&tmp, &bytes).map_err(|e| format!("写临时文件失败 {rel}: {e}"))?;
             std::fs::rename(&tmp, &target).map_err(|e| format!("写本地文件失败 {rel}: {e}"))?;
             dav_log(&log_path, &format!("  ↓ 检查同步拉取 {rel}"));
-            report.pulled.push(rel.clone());
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                report.pulled.push(rel.clone());
+                ok_pull.push(rel.clone());
+            }
+            Err(e) => report.errors.push(e),
         }
     }
-    // 以同步后的两端真实快照刷新基线
-    save_direction_state(&root_path, &dav, &check.remote_dir)?;
+
+    // 逐文件推进基线：只有本轮确认一致/成功搬运的文件才写入新快照；
+    // 冲突、删除未决、跳过与失败的文件保留旧基线，下一轮仍会被报告。
+    let mut state = load_state(&root_path);
+    let post = match (
+        collect_local(&root_path),
+        collect_remote_allow_missing(&dav, &check.remote_dir, true),
+    ) {
+        (Ok(l), Ok(r)) => Some((l, r)),
+        (e, r) => {
+            report.errors.push(format!("刷新同步基线失败：{}", e.err().or(r.err()).unwrap_or_default()));
+            None
+        }
+    };
+    if let Some((local_post, remote_post)) = &post {
+        let apply_baseline = |rel: &String, state: &mut SyncState| {
+            if let (Some(&(lm, ls)), Some(&(rm, rs))) = (local_post.get(rel), remote_post.get(rel)) {
+                state.files.insert(rel.clone(), FileState {
+                    local_mtime_ms: lm,
+                    local_size: ls,
+                    remote_mtime_ms: rm,
+                    remote_size: rs,
+                });
+            }
+        };
+        for rel in &ok_push {
+            apply_baseline(rel, &mut state);
+        }
+        for rel in &ok_pull {
+            apply_baseline(rel, &mut state);
+        }
+        for rel in &checked.in_sync {
+            // 若在写前复核之后又变了，不推进该文件基线（下一轮重新分类）。
+            if checked.local.get(rel) == local_post.get(rel) && checked.remote.get(rel) == remote_post.get(rel) {
+                apply_baseline(rel, &mut state);
+            } else {
+                report.skipped_changed.push(rel.clone());
+            }
+        }
+    }
+    report.skipped_changed.sort();
+    report.skipped_changed.dedup();
+    save_state(&root_path, &state)?;
     Ok(report)
 }
 const SETTINGS_REMOTE_DIR: &str = "ResearchFusion/.settings";
@@ -1404,9 +1542,11 @@ pub async fn dav_sync_apply(
     webdav_url: String,
     webdav_user: String,
     webdav_pass: String,
+    hold_paths: Option<Vec<String>>,
 ) -> Result<SyncApplyReport, String> {
     let cfg = DavConfig { url: webdav_url, user: webdav_user, pass: webdav_pass };
-    tauri::async_runtime::spawn_blocking(move || apply_check_work(&cfg, &root, &mode))
+    let holds = hold_paths.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || apply_check_work_holds(&cfg, &root, &mode, &holds))
         .await
         .map_err(|e| format!("同步执行任务异常：{e}"))?
 }

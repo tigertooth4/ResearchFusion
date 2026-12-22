@@ -1028,12 +1028,11 @@ export default function Sidebar(props: Props) {
               <circle cx="3" cy="12" r="1.1" /><circle cx="7" cy="12" r="1.1" />
             </svg>
           </span>
-          {/* v0.12.38：后台同步——双向合并期间界面照常可用，仅此图标旋转 */}
+          {/* v0.12.39：无感同步——检查/执行/快照期间图标旋转；不阻塞编辑，点击立即排队一轮安全同步 */}
           <button
             className={`notion-tool-button${syncBusy ? " is-spinning" : ""}`}
-            title={syncBusy ? "正在后台同步（双向合并）…" : "后台双向合并同步（不阻塞其他操作）"}
+            title={syncBusy ? "正在后台同步…（点击可排队再检查一轮）" : "立即检查并同步（只自动无歧义方向，不阻塞其他操作）"}
             aria-busy={syncBusy}
-            disabled={syncBusy}
             onClick={onBackgroundSync}
           >
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>

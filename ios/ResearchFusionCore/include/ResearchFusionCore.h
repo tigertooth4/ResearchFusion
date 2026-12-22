@@ -20,6 +20,15 @@ char *rf_webdav_mirror_execute_json(const char *root, const char *config_json, c
 char *rf_settings_upload_json(const char *config_json, const char *settings_json);
 char *rf_settings_download_json(const char *config_json);
 
+/// v0.12.39 无感同步：只读检查（不写文件），失败返回 {"error":"…"}。
+char *rf_webdav_sync_check_json(const char *root, const char *config_json);
+/// v0.12.39 无感同步：mode 为 push / pull / auto；hold_paths_json 是未保存编辑的相对路径 JSON 数组（可传空串）。
+char *rf_webdav_sync_apply_json(const char *root, const char *config_json, const char *mode, const char *hold_paths_json);
+/// v0.12.39：iOS 本地 git 初始化 / 快照 / 状态（内嵌 libgit2，不依赖系统 git）。
+char *rf_git_init_json(const char *root);
+char *rf_git_snapshot_json(const char *root, const char *message);
+char *rf_git_status_json(const char *root);
+
 /// config_json: {"apiKey":"…","userId":"…","webdavUrl":"…","webdavUser":"…","webdavPass":"…"}
 char *rf_zotero_list_json(const char *config_json);
 char *rf_zotero_import_json(const char *root, const char *config_json, const char *key);

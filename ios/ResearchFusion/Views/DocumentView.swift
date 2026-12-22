@@ -206,6 +206,17 @@ struct DocumentView: View {
         }
         .task { await load() }
         .task(id: file.relativePath) { buildDirectoryIndex() }
+        // v0.12.39：把未保存改动报给 store，自动拉取会跳过这个文件，不覆盖正在编辑的内容。
+        .onChange(of: hasChanges) { _, dirty in
+            store.setUnsavedFile(
+                projectID: project.id, relativePath: file.relativePath, unsaved: dirty
+            )
+        }
+        .onDisappear {
+            store.setUnsavedFile(
+                projectID: project.id, relativePath: file.relativePath, unsaved: false
+            )
+        }
         .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: {

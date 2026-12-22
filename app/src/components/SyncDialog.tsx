@@ -9,6 +9,7 @@ import {
   davSyncCheck,
   davSyncDirection,
   davSyncDirectionPreview,
+  gitSnapshot,
   loadDavConfig,
   pickFolder,
   projRead,
@@ -17,6 +18,7 @@ import {
   type DavSyncCheckReport,
 } from "../lib/bridge";
 import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/settingsSync";
+import { enqueueProjectSync, markManualSyncIntent } from "../lib/syncCoordinator";
 import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
 
 interface Props {
@@ -27,6 +29,8 @@ interface Props {
   onProjectApplied: (root: string, pulled: string[]) => void;
   onProjectImported: (meta: ProjectMeta) => void;
   onSettingsPulled: (next: Preferences) => void;
+  /** v0.12.39：某项目编辑器里尚未保存的相对路径——pull 不覆盖这些本地缓冲区 */
+  getHoldPaths?: (root: string) => string[];
 }
 
 type Busy =
@@ -149,7 +153,7 @@ async function projectTypeOf(root: string): Promise<ProjectType> {
   return "科研课题";
 }
 
-export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onProjectImported, onSettingsPulled }: Props) {
+export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onProjectImported, onSettingsPulled, getHoldPaths }: Props) {
   const cfg = useMemo(loadDavConfig, [prefs]);
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -167,6 +171,33 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
   const [parentChoice, setParentChoice] = useState<string | null>(null);
   /** v0.12.31：同步前检查结果（只读；检查后再选择方向执行） */
   const [check, setCheck] = useState<DavSyncCheckReport | null>(null);
+
+  /** v0.12.39：手动操作与自动轮共用同一项目队列；先声明用户意图，正在跑的自动轮就不自动写入。 */
+  const queueManual = async <T,>(root: string, fn: () => Promise<T>): Promise<T> => {
+    markManualSyncIntent(root);
+    return enqueueProjectSync(root, fn);
+  };
+
+  /** 任何真正写盘的同步前后各 git 快照一次（syncSnapshot 回到普通提示里）。 */
+  const withSnapshot = async <T extends { pushed: string[]; pulled: string[] }>(
+    root: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      await gitSnapshot(root);
+    } catch (e) {
+      throw new Error(`同步前 git 快照失败，本次未改动文件：${e instanceof Error ? e.message : String(e)}`);
+    }
+    const report = await fn();
+    if (report.pushed.length || report.pulled.length) {
+      try {
+        await gitSnapshot(root, `同步快照：推送 ${report.pushed.length} / 拉取 ${report.pulled.length}`);
+      } catch {
+        // 同步已成功；快照失败不应把结果说成同步失败（下一次快照会补上工作区改动）。
+      }
+    }
+    return report;
+  };
 
   const targetProject = targetRoot ? (projects.find((item) => item.root === targetRoot) ?? null) : null;
   const localNames = useMemo(() => new Set(projects.map((item) => basename(item.root))), [projects]);
@@ -196,7 +227,8 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     setNotice(null);
     try {
       if (targetProject) {
-        const report = await davSync(cfg, targetProject.root);
+        const root = targetProject.root;
+        const report = await queueManual(root, () => withSnapshot(root, () => davSync(cfg, root)));
         setNotice(mergeSummary(report));
         onProjectApplied(targetProject.root, report.pulled);
       } else {
@@ -217,7 +249,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     const errors: string[] = [];
     for (const item of projects) {
       try {
-        const report = await davSync(cfg!, item.root);
+        const report = await queueManual(item.root, () => withSnapshot(item.root, () => davSync(cfg!, item.root)));
         pushed += report.pushed.length;
         pulled += report.pulled.length;
         conflicts += report.conflicts.length;
@@ -239,7 +271,8 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     setNotice(null);
     setCheck(null);
     try {
-      setCheck(await davSyncCheck(cfg, targetProject.root));
+      const root = targetProject.root;
+      setCheck(await queueManual(root, () => davSyncCheck(cfg, root)));
     } catch (e) {
       setError(`检查更新失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -254,7 +287,9 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     setError(null);
     setNotice(null);
     try {
-      const r = await davSyncApply(cfg, targetProject.root, m);
+      const root = targetProject.root;
+      const holds = getHoldPaths?.(root) ?? [];
+      const r = await queueManual(root, () => withSnapshot(root, () => davSyncApply(cfg, root, m, holds)));
       const parts = [
         r.pushed.length ? `上传 ${r.pushed.length}` : "",
         r.pulled.length ? `拉取 ${r.pulled.length}` : "",
@@ -285,13 +320,13 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     try {
       if (targetProject) {
         setPreviewRoot(targetProject.root);
-        setPreview(await davSyncDirectionPreview(cfg, targetProject.root, m));
+        setPreview(await queueManual(targetProject.root, () => davSyncDirectionPreview(cfg, targetProject.root, m)));
       } else {
         const items: AllPreviewItem[] = [];
         const errors: string[] = [];
         for (const item of projects) {
           try {
-            items.push({ project: item, preview: await davSyncDirectionPreview(cfg, item.root, m) });
+            items.push({ project: item, preview: await queueManual(item.root, () => davSyncDirectionPreview(cfg, item.root, m)) });
           } catch (e) {
             errors.push(`${item.name}：${e instanceof Error ? e.message : String(e)}`);
           }
@@ -313,7 +348,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
       const m = preview.mode;
       const root = previewRoot ?? project?.root;
       if (!root) throw new Error("未选择项目");
-      const report = await davSyncDirection(cfg, root, m);
+      const report = await queueManual(root, () => withSnapshot(root, () => davSyncDirection(cfg, root, m)));
       setNotice(directionSummary(report));
       setPreview(null);
       setPreviewRoot(null);
@@ -353,7 +388,8 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
       const changes = p.uploads.length + p.downloads.length + p.deleteRemote.length + p.moveToTrash.length;
       if (changes === 0) continue;
       try {
-        const report = await davSyncDirection(cfg, item.project.root, allPreview.mode);
+        const root = item.project.root;
+        const report = await queueManual(root, () => withSnapshot(root, () => davSyncDirection(cfg, root, allPreview.mode)));
         pushed += report.pushed.length;
         pulled += report.pulled.length;
         deleted += report.deletedRemote.length;
