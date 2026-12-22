@@ -423,6 +423,18 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
   const [railNarrow, setRailNarrow] = useState(false);
   const railRef = useRef<HTMLDivElement>(null);
 
+  // —— v0.12.29 并排联动视图：左论文 / 右笔记气泡，滚动联动 + 锚点连线 ——
+  const [splitOn, setSplitOn] = useState(false);
+  const [activeGroup, setActiveGroup] = useState(0);
+  const [hoverGroup, setHoverGroup] = useState<number | null>(null);
+  const [splitLink, setSplitLink] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const splitWrapRef = useRef<HTMLDivElement>(null);
+  const splitListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setActiveGroup(0);
+    setHoverGroup(null);
+  }, [rel]);
+
   // 拉取哪些手写笔记引用了本文档（refs 行扫描，轻量）
   useEffect(() => {
     let dead = false;
@@ -504,6 +516,118 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     });
     return () => cancelAnimationFrame(raf);
   }, [railGroups, railNarrow, pageZoom]);
+
+  // —— v0.12.29 并排联动 ——
+  /** 锚点元素定位（页锚 → 页容器；其余锚点 → data-ref-anchor / 围栏标签） */
+  const anchorElOf = useCallback((anchorKey: string): HTMLElement | null => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return null;
+    if (anchorKey.startsWith("page:")) {
+      return scroller.querySelector<HTMLElement>(`.paper-page[data-page-no="${anchorKey.slice(5)}"]`);
+    }
+    return (
+      scroller.querySelector<HTMLElement>(`[data-ref-anchor="${anchorKey}"]`) ??
+      scroller.querySelector<HTMLElement>(`[data-block-label="${anchorKey}"]`)
+    );
+  }, []);
+
+  const jumpToAnchor = useCallback(
+    (key: string) => {
+      anchorElOf(key)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [anchorElOf],
+  );
+
+  // 左栏滚动 → 判定当前所在锚点组（视口上方 140px 内最靠下的锚点）
+  useEffect(() => {
+    if (!splitOn) return;
+    const scroller = scrollerRef.current;
+    if (!scroller || railGroups.length === 0) return;
+    let raf = 0;
+    const pick = () => {
+      const top = scroller.getBoundingClientRect().top + 140;
+      let idx = 0;
+      for (let i = 0; i < railGroups.length; i++) {
+        const el = anchorElOf(railGroups[i].anchorKey);
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= top) idx = i;
+        else break;
+      }
+      setActiveGroup((cur) => (cur === idx ? cur : idx));
+    };
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(pick);
+    };
+    pick();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+    };
+  }, [splitOn, railGroups, anchorElOf]);
+
+  // 当前组变化 → 右栏把该组滚到可视范围（只动右栏内部滚动，不牵动论文）
+  useEffect(() => {
+    if (!splitOn) return;
+    const list = splitListRef.current;
+    const group = list?.querySelector<HTMLElement>(`[data-gidx="${hoverGroup ?? activeGroup}"]`);
+    if (!list || !group) return;
+    const lr = list.getBoundingClientRect();
+    const gr = group.getBoundingClientRect();
+    if (gr.top < lr.top + 8) {
+      list.scrollTo({ top: list.scrollTop + (gr.top - lr.top) - 8, behavior: "smooth" });
+    } else if (gr.bottom > lr.bottom - 8) {
+      list.scrollTo({ top: list.scrollTop + (gr.bottom - lr.bottom) + 8, behavior: "smooth" });
+    }
+  }, [splitOn, activeGroup, hoverGroup]);
+
+  // 连线几何：锚点右缘 → 气泡左缘（滚左栏/滚右栏/窗口变化时重算）
+  useEffect(() => {
+    if (!splitOn) {
+      setSplitLink(null);
+      return;
+    }
+    const wrap = splitWrapRef.current;
+    const scroller = scrollerRef.current;
+    const list = splitListRef.current;
+    const g = railGroups[hoverGroup ?? activeGroup];
+    if (!wrap || !scroller || !list || !g) {
+      setSplitLink(null);
+      return;
+    }
+    let raf = 0;
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const ael = anchorElOf(g.anchorKey);
+        const gel = list.querySelector<HTMLElement>(`[data-gidx="${hoverGroup ?? activeGroup}"]`);
+        if (!ael || !gel) {
+          setSplitLink(null);
+          return;
+        }
+        const wr = wrap.getBoundingClientRect();
+        const ar = ael.getBoundingClientRect();
+        const gr = gel.getBoundingClientRect();
+        setSplitLink({
+          x1: ar.right - wr.left - 2,
+          y1: Math.min(Math.max(ar.top + 18 - wr.top, 0), wr.height),
+          x2: gr.left - wr.left + 1,
+          y2: gr.top - wr.top + 18,
+        });
+      });
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    list.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      list.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      cancelAnimationFrame(raf);
+    };
+  }, [splitOn, activeGroup, hoverGroup, railGroups, anchorElOf]);
 
   useEffect(() => {
     const els = pageRefs.current.filter(Boolean) as HTMLElement[];
@@ -797,6 +921,13 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           <button className="pt-btn" onClick={() => setOutlineOpen((v) => !v)} title="大纲导航">
             ☰ 大纲
           </button>
+          <button
+            className={`pt-btn${splitOn ? " is-on" : ""}`}
+            onClick={() => setSplitOn((v) => !v)}
+            title="并排联动：左侧论文、右侧我的笔记气泡，滚动同步 + 锚点连线"
+          >
+            并排
+          </button>
           {/* v0.11.34：全折/全展合并为一个切换按钮——展开态显示「向中收拢」图标（点击全折），
               折叠态显示「向外展开」图标（点击全展），悬停提示随状态切换 */}
           <button
@@ -884,7 +1015,7 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="paper-split-wrap flex min-h-0 flex-1" ref={splitWrapRef}>
         {/* —— 大纲抽屉 —— */}
         {outlineOpen && (
           <div className="paper-outline">
@@ -916,8 +1047,8 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
             <FrontMatterEditor markdown={md} citeKey={citeKeyOfRel(rel)} onChange={(next) => onChange?.(next)} />
           </div>
 
-          {/* —— v0.10.55 被引卡片：文件级引用（无坐标）在文首横排 —— */}
-          {(noteCardList.some((c) => !c.anchor) || (railNarrow && noteCardList.length > 0)) && (
+          {/* —— v0.10.55 被引卡片：文件级引用（无坐标）在文首横排（并排模式下由右栏承担） —— */}
+          {!splitOn && (noteCardList.some((c) => !c.anchor) || (railNarrow && noteCardList.length > 0)) && (
             <div className="note-card-strip">
               {noteCardList
                 .filter((c) => !c.anchor || railNarrow)
@@ -998,8 +1129,8 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           })}
           <div className="paper-end">· 全文完 ·</div>
 
-          {/* —— v0.10.55 被引卡片栏：轨道窄时（is-narrow）改文首横排由样式层折叠 —— */}
-          {railGroups.length > 0 && !railNarrow && (
+          {/* —— v0.10.55 被引卡片栏：轨道窄时（is-narrow）改文首横排由样式层折叠；并排模式下由右栏承担 —— */}
+          {!splitOn && railGroups.length > 0 && !railNarrow && (
             <div className="note-card-rail" ref={railRef}>
               {railGroups.map((g) => (
                 <div key={g.anchorKey} className="note-card-group" style={{ top: g.top }}>
@@ -1024,6 +1155,75 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
             </div>
           )}
         </div>
+
+        {/* —— v0.12.29 并排联动：右侧笔记气泡栏（随论文滚动高亮当前锚点组） —— */}
+        {splitOn && (
+          <aside className="note-split">
+            <div className="note-split-head">
+              我的笔记
+              <span className="note-split-count">{noteCardList.length} 处引用</span>
+            </div>
+            {noteCardList.length === 0 && (
+              <div className="note-split-empty">
+                还没有笔记引用本文。在 notes/ 的笔记里写 <code>@slug</code>，或运行菜单「自动链接笔记」。
+              </div>
+            )}
+            <div className="note-split-list" ref={splitListRef}>
+              {noteCardList.filter((c) => !c.anchor).length > 0 && (
+                <div className="note-split-group">
+                  <div className="note-split-anchor">篇级相关（未指定位置）</div>
+                  {noteCardList
+                    .filter((c) => !c.anchor)
+                    .map((c, i) => (
+                      <button
+                        key={`loose-${c.note_rel}-${i}`}
+                        className="note-split-card"
+                        onClick={() => onOpenNote?.(c.note_rel)}
+                        title={c.note_rel}
+                      >
+                        <span className="note-split-src">笔记 · {c.note_rel.split("/").slice(0, -1).pop()}</span>
+                        <span className="note-split-body" dangerouslySetInnerHTML={{ __html: renderMdHtml(c.excerpt) }} />
+                      </button>
+                    ))}
+                </div>
+              )}
+              {railGroups.map((g, idx) => (
+                <div
+                  key={g.anchorKey}
+                  data-gidx={idx}
+                  className={`note-split-group${idx === (hoverGroup ?? activeGroup) ? " is-active" : ""}`}
+                  onMouseEnter={() => setHoverGroup(idx)}
+                  onMouseLeave={() => setHoverGroup(null)}
+                >
+                  <button className="note-split-anchor" onClick={() => jumpToAnchor(g.anchorKey)} title="跳到原文此位置">
+                    {g.cards[0]?.anchor_label || g.anchorKey}
+                  </button>
+                  {g.cards.map((c, i) => (
+                    <button
+                      key={`${c.note_rel}-${i}`}
+                      className="note-split-card"
+                      onClick={() => onOpenNote?.(c.note_rel)}
+                      title={c.note_rel}
+                    >
+                      <span className="note-split-src">
+                        笔记 · {c.note_rel.split("/").slice(0, -1).pop()}
+                        {c.drifted && <em className="note-card-drift">位置已变动</em>}
+                      </span>
+                      <span className="note-split-body" dangerouslySetInnerHTML={{ __html: renderMdHtml(c.excerpt) }} />
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
+        {splitOn && splitLink && (
+          <svg className="note-split-links" aria-hidden="true">
+            <path
+              d={`M ${splitLink.x1} ${splitLink.y1} C ${splitLink.x1 + 48} ${splitLink.y1}, ${splitLink.x2 - 48} ${splitLink.y2}, ${splitLink.x2} ${splitLink.y2}`}
+            />
+          </svg>
+        )}
       </div>
 
       {/* —— 悬浮预览卡 —— */}

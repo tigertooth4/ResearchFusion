@@ -282,15 +282,16 @@ function TreeRows({
               style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink)" }}
               onClick={() => ctx.toggle(it)}
               onDoubleClick={() => {
-                if (it.kind === "dir") ctx.onOpenGallery(it.rel);
+                // 条目是原子单位：双击不进入内部文件（内部内容只走右键「显示包内容」）
+                if (it.kind === "dir" && !isBundle) ctx.onOpenGallery(it.rel);
               }}
               onContextMenu={(e) => ctx.onContext(e, it)}
-              title={isBundle ? `${it.rel}（条目：右键可导出/查看日志/显示包内容）` : it.rel}
+              title={isBundle ? `${it.rel}（原子条目：单击打开主文稿，内部文件请右键「显示包内容」）` : it.rel}
             >
               {it.kind === "dir" ? (
                 // v0.12.3：图标槽——平时显示目录/条目图标；悬浮时换成 > 箭头（已展开则朝下），
                 // 点击箭头展开/收起，移走恢复图标（与用户定的项目行交互同构，每一级目录一致）
-                <span className={`rf-tree-icon-slot shrink-0${(it.children?.length ?? 0) === 0 ? " is-empty" : ""}`} style={{ color: "var(--accent)" }}>
+                <span className={`rf-tree-icon-slot shrink-0${(it.children?.length ?? 0) === 0 ? " is-empty" : ""}${isBundle ? " is-bundle" : ""}`} style={{ color: "var(--accent)" }}>
                   <span className="rf-tree-icon opacity-70">
                     {isBundle && bInfo
                       ? <BundleIcon kind={bInfo.kind} />
@@ -298,16 +299,18 @@ function TreeRows({
                         ? <TopDirIcon name={it.name} />
                         : <FolderIcon open={!!ctx.open[it.id]} />}
                   </span>
-                  <button
-                    type="button"
-                    className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
-                    aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
-                    aria-expanded={!!ctx.open[it.id]}
-                    title={ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
-                    onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
-                  >
-                    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
-                  </button>
+                  {!isBundle && (
+                    <button
+                      type="button"
+                      className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
+                      aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
+                      aria-expanded={!!ctx.open[it.id]}
+                      title={ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
+                      onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
+                    >
+                      <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                    </button>
+                  )}
                 </span>
               ) : (
                 <span className="shrink-0 opacity-70"><FileTypeIcon fileName={it.name} /></span>
@@ -512,13 +515,14 @@ export default function Sidebar(props: Props) {
   // v0.12.3：目录行 > 箭头专用——纯展开/收起，不打开展开条目（那仍是行单击/双击的语义）
   const chevronToggle = (it: FsItem) => {
     if (it.kind !== "dir") return;
+    // 条目（Bundle）是原子单位：不在树上就地展开，内部文件只通过右键「显示包内容」访问
+    const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
+    if (isBundleDir(it, parentRel)) {
+      onInfo("条目是原子单位：内部文件请右键「显示包内容」查看");
+      return;
+    }
     const willOpen = !open[it.id];
     setOpen((o) => ({ ...o, [it.id]: willOpen }));
-    if (willOpen) {
-      // 条目（Bundle）的子孙显示还需 bundleOpen 许可（showChildren 双重条件），展开时一并置位
-      const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
-      if (isBundleDir(it, parentRel)) setBundleOpen((cur) => new Set(cur).add(it.rel));
-    }
   };
 
   const toggle = (it: FsItem) => {
@@ -532,6 +536,9 @@ export default function Sidebar(props: Props) {
           onOpenFile(b.md);
           return;
         }
+        // 无主文稿的条目也不在树上展开：内部文件只通过右键菜单访问
+        onInfo("这个条目里没有文稿；内部文件请右键「显示包内容」查看");
+        return;
       }
       setOpen((o) => ({ ...o, [it.id]: !o[it.id] }));
     } else {

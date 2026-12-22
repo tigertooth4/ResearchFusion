@@ -26,6 +26,7 @@ import {
   llmProofread,
   literatureWrapLoose,
   noteScanFinish,
+  notesAutolink,
   notesNormalize,
   noteStructure,
   renameNoteByHeading,
@@ -463,9 +464,11 @@ export default function App() {
         convertFinish(noteRel, true, summary, root);
         // v0.10.63：结构化出了真标题 → 笔记文件按标题改名（单张拍摄/占位标题场景全覆盖）
         let msg = `笔记已结构化：${noteRel}（${summary}）`;
+        let finalRel = noteRel;
         try {
           const ren = await renameNoteByHeading(root, noteRel);
           if (ren) {
+            finalRel = ren.mdPath;
             msg = `笔记已结构化并按标题改名：${ren.mdPath}（${summary}）`;
             bumpTree();
             if (activeFileRef.current === noteRel) setOpenFileReq({ rel: ren.mdPath, n: Date.now() });
@@ -474,6 +477,7 @@ export default function App() {
           try {
             const dated = await noteDatedRename(root, ren?.mdPath ?? noteRel, cfg);
             if (dated) {
+              finalRel = dated;
               msg = `笔记已结构化并按日期-短标题改名：${dated}（${summary}）`;
               bumpTree();
               if (activeFileRef.current === (ren?.mdPath ?? noteRel)) setOpenFileReq({ rel: dated, n: Date.now() });
@@ -483,6 +487,19 @@ export default function App() {
           }
         } catch {
           /* 改名失败不阻断结构化结果 */
+        }
+        // v0.12.29：结构化落盘后自动链接（规则推断所属文献 + 编号锚点写回笔记）
+        try {
+          const al = await notesAutolink(root, finalRel);
+          const hit = al.notes[0];
+          if (hit?.paper && hit.bubbles > 0) {
+            msg += `；已写入融合稿 ${hit.paper}（${hit.bubbles} 处笔记气泡）`;
+            if (activeFileRef.current?.includes("-fusion.md")) {
+              setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+            }
+          }
+        } catch {
+          /* 自动链接是增强步骤：失败不阻断结构化结果 */
         }
         setInfo(msg);
         bumpTree();
@@ -628,6 +645,20 @@ export default function App() {
         else if (e.payload === "open") void openProject();
         else if (e.payload === "new") setNewProjectOpen(true);
         else if (e.payload === "snapshot" && activeRoot) void gitSnapshot(activeRoot, "手动打点");
+        // v0.12.29：菜单「自动链接笔记」——全项目 notes/ 规则推断归属文献并写回锚点
+        else if (e.payload === "autolink" && activeRoot)
+          void (async () => {
+            try {
+              const r = await notesAutolink(activeRoot);
+              bumpTree();
+              if (activeFileRef.current?.includes("-fusion.md")) {
+                setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+              }
+              setInfo(`自动链接完成：${r.linked} 篇笔记命中文献，写入 ${r.bubbles} 处气泡`);
+            } catch (err) {
+              setError(`自动链接失败：${errText(err)}`);
+            }
+          })();
         // ⌘W 关闭当前标签页（菜单 accelerator 先于 WebView 收到按键，必须在菜单层接管）
         else if (e.payload === "close-tab") setCloseTabReq((x) => ({ n: x.n + 1 }));
         else if (e.payload === "close-window") void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().close());

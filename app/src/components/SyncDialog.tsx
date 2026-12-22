@@ -5,6 +5,8 @@ import {
   davSettingsDownload,
   davSettingsUpload,
   davSync,
+  davSyncApply,
+  davSyncCheck,
   davSyncDirection,
   davSyncDirectionPreview,
   loadDavConfig,
@@ -12,6 +14,7 @@ import {
   projRead,
   type DavDirectionMode,
   type DavDirectionPreview,
+  type DavSyncCheckReport,
 } from "../lib/bridge";
 import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/settingsSync";
 import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
@@ -27,6 +30,9 @@ interface Props {
 }
 
 type Busy =
+  | "check"
+  | "apply-push"
+  | "apply-pull"
   | "merge"
   | "preview"
   | "execute"
@@ -159,6 +165,8 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
   const [mode, setMode] = useState<"merge" | DavDirectionMode>("merge");
   /** 云端项目下载位置；null = 跟随项目库设置（或已有项目所在目录） */
   const [parentChoice, setParentChoice] = useState<string | null>(null);
+  /** v0.12.31：同步前检查结果（只读；检查后再选择方向执行） */
+  const [check, setCheck] = useState<DavSyncCheckReport | null>(null);
 
   const targetProject = targetRoot ? (projects.find((item) => item.root === targetRoot) ?? null) : null;
   const localNames = useMemo(() => new Set(projects.map((item) => basename(item.root))), [projects]);
@@ -222,6 +230,52 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     setNotice(`全部项目双向合并完成：上传 ${pushed} · 拉取 ${pulled} · 冲突 ${conflicts} · 未变 ${unchanged}${errors.length ? ` · ${errors.length} 个失败` : ""}`);
     if (errors.length) setError(errors.join("\n"));
   };
+
+  /** v0.12.31：只读检查——判定本地/远端谁更新（不修改任何文件） */
+  const runCheck = async () => {
+    if (!cfg || busy || !targetProject) return;
+    setBusy("check");
+    setError(null);
+    setNotice(null);
+    setCheck(null);
+    try {
+      setCheck(await davSyncCheck(cfg, targetProject.root));
+    } catch (e) {
+      setError(`检查更新失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 按检查结果单向搬运：push 只上传本地较新/新增，pull 只下载远端较新/新增；不删除、冲突不自动覆盖 */
+  const applyCheck = async (m: "push" | "pull") => {
+    if (!cfg || busy || !targetProject) return;
+    setBusy(m === "push" ? "apply-push" : "apply-pull");
+    setError(null);
+    setNotice(null);
+    try {
+      const r = await davSyncApply(cfg, targetProject.root, m);
+      const parts = [
+        r.pushed.length ? `上传 ${r.pushed.length}` : "",
+        r.pulled.length ? `拉取 ${r.pulled.length}` : "",
+        r.backedUp.length ? `备份 ${r.backedUp.length}` : "",
+        r.skippedConflicts.length ? `冲突未处理 ${r.skippedConflicts.length}` : "",
+        r.skippedMissing.length ? `删除未决 ${r.skippedMissing.length}` : "",
+        r.unchanged ? `未变 ${r.unchanged}` : "",
+      ].filter(Boolean);
+      setNotice(`同步完成：${parts.join(" · ") || "两端无变化"}`);
+      setCheck(null);
+      onProjectApplied(targetProject.root, r.pulled);
+    } catch (e) {
+      setError(`同步失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pushable = check ? check.localNewer.length + check.localOnly.length + check.unknown.length : 0;
+  const pullable = check ? check.remoteNewer.length + check.remoteOnly.length + check.unknown.length : 0;
+  const deletePending = check ? check.localMissing.length + check.remoteMissing.length : 0;
 
   const previewDirection = async (m: DavDirectionMode) => {
     if (!cfg || busy) return;
@@ -429,6 +483,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                       setTargetRoot(event.target.value);
                       setPreview(null);
                       setAllPreview(null);
+                      setCheck(null);
                     }}
                   >
                     <option value="">全部项目（{projects.length}）</option>
@@ -437,37 +492,113 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                     ))}
                   </select>
                 </div>
-                <div className="sync-mode-row" role="radiogroup" aria-label="同步方式">
-                  {MODE_INFO.map((item) => (
-                    <label key={item.mode} className={`sync-mode-option ${mode === item.mode ? "is-active" : ""}`}>
-                      <input
-                        type="radio"
-                        name="sync-mode"
-                        checked={mode === item.mode}
-                        disabled={!!busy || !!preview || !!allPreview}
-                        onChange={() => setMode(item.mode)}
-                      />
-                      <span className="sync-mode-title">{item.title}</span>
-                      <span className="sync-mode-desc">{item.desc}</span>
-                      {item.danger && <em>{item.danger}</em>}
-                    </label>
-                  ))}
-                </div>
                 <div className="sync-settings-actions">
                   <button
-                    className={mode === "merge" ? "btn-primary px-4 py-1.5 text-[13px]" : "btn-ghost border px-4 py-1.5 text-[13px]"}
-                    disabled={!cfg || !!busy || !!preview || !!allPreview}
-                    onClick={() => void startSync()}
+                    className="btn-primary px-4 py-1.5 text-[13px]"
+                    disabled={!cfg || !!busy || !targetProject || !!preview || !!allPreview}
+                    onClick={() => void runCheck()}
+                    title={targetProject ? "只读检查：读取远端清单并对比基线，不改动任何文件" : "请先在上方选择一个项目"}
                   >
-                    {busy === "merge" || busy === "all-merge"
-                      ? "同步中…"
-                      : busy === "preview" || busy === "all-preview"
-                        ? "读取预览…"
-                        : mode === "merge"
-                          ? (targetProject ? `同步「${targetProject.name}」` : "同步全部项目")
-                          : "预览变更"}
+                    {busy === "check" ? "检查中…" : "检查更新（只读）"}
                   </button>
+                  <span className="sync-muted">{targetProject ? "先检查，再决定上传或下载" : "选择单个项目后可检查"}</span>
                 </div>
+
+                {check && targetProject && (
+                  <div className="sync-check">
+                    <div className="sync-section-heading">
+                      <h3>检查结果：{targetProject.name}</h3>
+                      <span>
+                        本地 {check.localFiles} · 远端 {check.remoteFiles} · 基线 {check.baselineFiles}
+                        {check.hashed ? ` · 哈希比对 ${check.hashed}` : ""}
+                      </span>
+                    </div>
+                    {check.firstSync && (
+                      <div className="sync-warning">
+                        首次同步：没有历史基线，无法自动判断先后。请选择初始化方向；覆盖对端前会自动备份。
+                      </div>
+                    )}
+                    <div className="sync-preview-stats">
+                      <span>本地较新 <b>{check.localNewer.length}</b></span>
+                      <span>远端较新 <b>{check.remoteNewer.length}</b></span>
+                      <span className={check.conflicts.length ? "is-warning" : ""}>双方都有修改 <b>{check.conflicts.length}</b></span>
+                      <span>本地新增 <b>{check.localOnly.length}</b></span>
+                      <span>远端新增 <b>{check.remoteOnly.length}</b></span>
+                      {deletePending > 0 && <span className="is-danger">删除未决 <b>{deletePending}</b></span>}
+                      <span>已一致 <b>{check.inSync}</b></span>
+                      {check.unknown.length > 0 && <span className="is-warning">首次无法判断 <b>{check.unknown.length}</b></span>}
+                    </div>
+                    <p className="sync-muted">
+                      「上传到远端」只处理本地较新/新增与首次无法判断的文件；「下载到本机」对称。双方都改过的冲突不会自动覆盖，请用「双向合并」或镜像同步处理；删除不自动传播。
+                    </p>
+                    <div className="sync-file-columns">
+                      <FileList title="本地较新" files={check.localNewer} />
+                      <FileList title="远端较新" files={check.remoteNewer} />
+                      <FileList title="双方都有修改（冲突）" files={check.conflicts} tone="#b87317" />
+                      <FileList title="本地新增" files={check.localOnly} />
+                      <FileList title="远端新增" files={check.remoteOnly} />
+                      <FileList title="删除未决（不自动传播）" files={[...check.localMissing, ...check.remoteMissing]} tone="#c43d3d" />
+                      <FileList title="首次无法判断" files={check.unknown} tone="#b87317" />
+                    </div>
+                    <div className="sync-preview-actions">
+                      <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setCheck(null)} disabled={!!busy}>取消</button>
+                      <button
+                        className="btn-ghost border px-3 py-1.5 text-[13px]"
+                        disabled={!!busy || pushable === 0}
+                        onClick={() => void applyCheck("push")}
+                        title="只上传本地较新/新增，不删除远端文件"
+                      >
+                        {busy === "apply-push" ? "上传中…" : `上传到远端（${pushable}）`}
+                      </button>
+                      <button
+                        className="btn-ghost border px-3 py-1.5 text-[13px]"
+                        disabled={!!busy || pullable === 0}
+                        onClick={() => void applyCheck("pull")}
+                        title="只下载远端较新/新增，不删除本地文件；覆盖前备份到回收站"
+                      >
+                        {busy === "apply-pull" ? "下载中…" : `下载到本机（${pullable}）`}
+                      </button>
+                      <button className="btn-primary px-4 py-1.5 text-[13px]" disabled={!!busy} onClick={() => { setCheck(null); void runMerge(); }}>
+                        双向合并（保留两侧）
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <details className="sync-advanced">
+                  <summary>高级：镜像同步（可能删除对端多余文件）</summary>
+                  <div className="sync-mode-row" role="radiogroup" aria-label="同步方式">
+                    {MODE_INFO.map((item) => (
+                      <label key={item.mode} className={`sync-mode-option ${mode === item.mode ? "is-active" : ""}`}>
+                        <input
+                          type="radio"
+                          name="sync-mode"
+                          checked={mode === item.mode}
+                          disabled={!!busy || !!preview || !!allPreview}
+                          onChange={() => setMode(item.mode)}
+                        />
+                        <span className="sync-mode-title">{item.title}</span>
+                        <span className="sync-mode-desc">{item.desc}</span>
+                        {item.danger && <em>{item.danger}</em>}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="sync-settings-actions">
+                    <button
+                      className={mode === "merge" ? "btn-primary px-4 py-1.5 text-[13px]" : "btn-ghost border px-4 py-1.5 text-[13px]"}
+                      disabled={!cfg || !!busy || !!preview || !!allPreview}
+                      onClick={() => void startSync()}
+                    >
+                      {busy === "merge" || busy === "all-merge"
+                        ? "同步中…"
+                        : busy === "preview" || busy === "all-preview"
+                          ? "读取预览…"
+                          : mode === "merge"
+                            ? (targetProject ? `同步「${targetProject.name}」` : "同步全部项目")
+                            : "预览变更"}
+                    </button>
+                  </div>
+                </details>
               </>
             )}
           </section>

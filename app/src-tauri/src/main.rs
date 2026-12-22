@@ -2673,6 +2673,26 @@ fn blocks_label_backfill(root: String, rel: Option<String>) -> Result<engine::La
     Ok(stats)
 }
 
+/// 坐标 → 目标文档锚点（命中 / 同号跨类降级 / 未命中）；供被引卡片与融合气泡共用。
+fn resolve_anchor(
+    coord: &str,
+    anchors: &[(String, usize)],
+) -> (Option<String>, String, bool) {
+    if anchors.iter().any(|(k, _)| k == coord) {
+        return (Some(coord.to_string()), coord_label(coord), false);
+    }
+    let kind = coord.split(':').next().unwrap_or("");
+    let num = coord.get(kind.len() + 1..).unwrap_or("");
+    let cand = ["thm", "eq", "sec", "page"]
+        .iter()
+        .map(|k| format!("{k}:{num}"))
+        .find(|key| anchors.iter().any(|(k, _)| k == key));
+    match cand {
+        Some(key) => (Some(key.clone()), format!("{}（位置已变动）", coord_label(&key)), true),
+        None => (None, String::new(), true),
+    }
+}
+
 /// 哪些手写笔记引用了本文档、引用位置解析为何（卡片栏数据源）。
 /// 只扫各笔记的 front matter refs 行（正文不读全量逐行，refs 是归一化镜像）。
 #[tauri::command]
@@ -2711,35 +2731,7 @@ fn note_cards(root: String, rel: String) -> Result<Vec<NoteCard>, String> {
             }
             let (anchor, anchor_label, drifted) = match coord {
                 None => (None, String::new(), false),
-                Some(c) => {
-                    let kind = c.split(':').next().unwrap_or("");
-                    let num = c.get(kind.len() + 1..).unwrap_or("");
-                    let label_of = |full: &str| -> String {
-                        let v = full.split(':').nth(1).unwrap_or("");
-                        match full.split(':').next().unwrap_or("") {
-                            "thm" => format!("定理 {v}"),
-                            "sec" => format!("§{v}"),
-                            "eq" => format!("({v})"),
-                            "page" => format!("第 {v} 页"),
-                            _ => full.to_string(),
-                        }
-                    };
-                    if let Some((_, _line)) = anchors.iter().find(|(k, _)| k == c) {
-                        (Some(c.to_string()), label_of(c), false)
-                    } else {
-                        // 降级：同编号跨类（thm:2.1 ↔ eq:2.1 ↔ sec:2.1），取行号最近者
-                        let cand = ["thm", "eq", "sec", "page"]
-                            .iter()
-                            .map(|k| format!("{k}:{num}"))
-                            .find(|key| anchors.iter().any(|(k, _)| k == key));
-                        match cand {
-                            Some(key) => {
-                                (Some(key.clone()), format!("{}（位置已变动）", label_of(&key)), true)
-                            }
-                            None => (None, String::new(), true),
-                        }
-                    }
-                }
+                Some(c) => resolve_anchor(c, &anchors),
             };
             let excerpt = excerpt_for_ref(&text, slug);
             out.push(NoteCard {
@@ -2751,6 +2743,24 @@ fn note_cards(root: String, rel: String) -> Result<Vec<NoteCard>, String> {
                 excerpt,
             });
         }
+    }
+    // v0.12.29：融合稿「读书笔记」自动块里的笔记气泡（notes_autolink 写入；笔记原文不动）
+    for (note_rel, coord, excerpt) in parse_fusion_bubbles(&target_text) {
+        let (anchor, anchor_label, drifted) = match coord {
+            Some(c) => resolve_anchor(&c, &anchors),
+            None => (None, String::new(), false),
+        };
+        if out.iter().any(|x| x.note_rel == note_rel && x.anchor == anchor) {
+            continue; // 与笔记 front matter refs 重复时只保留一份
+        }
+        out.push(NoteCard {
+            note_rel,
+            entry: "fusion".into(),
+            anchor,
+            anchor_label,
+            drifted,
+            excerpt,
+        });
     }
     // 排序：有锚点的按锚点、文件级置后；同锚点按笔记路径
     out.sort_by(|a, b| {
@@ -2881,6 +2891,643 @@ fn ref_fusion(root: String, slug: String) -> Result<Vec<FusionNote>, String> {
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(out)
+}
+
+// ---------- v0.12.29 笔记自动链接（规则启发式：归属文献 + 编号锚点写回正文） ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutolinkNote {
+    note_rel: String,
+    paper: Option<String>,
+    /// 写入融合稿的笔记气泡数
+    bubbles: usize,
+    /// 本次是否改动了融合稿
+    changed: bool,
+    reason: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutolinkReport {
+    notes: Vec<AutolinkNote>,
+    linked: usize,
+    bubbles: usize,
+}
+
+struct LitMeta {
+    slug: String,
+    title: String,
+    year: String,
+    /// 融合稿（<slug>-fusion.md）相对路径；不存在则 None
+    fusion_rel: Option<String>,
+    /// 读取标题/锚点表用的主文稿（融合稿优先）
+    main_rel: String,
+}
+
+#[derive(Clone)]
+struct Bubble {
+    note_rel: String,
+    coord: Option<String>,
+    excerpt: String,
+}
+
+fn front_matter_field(text: &str, key: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let needle = format!("{key}:");
+    for l in lines.take(40) {
+        let t = l.trim();
+        if t == "---" {
+            break;
+        }
+        if let Some(v) = t.strip_prefix(&needle) {
+            let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_year4(s: &str) -> bool {
+    s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// slug 的作者前缀与首个 4 位年份：`liuwang2026-an-ai` → ("liuwang", "2026")。
+fn slug_author_year(slug: &str) -> (String, Option<String>) {
+    let lower = slug.to_ascii_lowercase();
+    let prefix: String = lower.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let bytes = lower.as_bytes();
+    let year = (0..bytes.len().saturating_sub(3))
+        .find(|&i| bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()))
+        .map(|i| lower[i..i + 4].to_string());
+    (prefix, year)
+}
+
+/// 项目文献元数据（标题/年份 + 主文稿路径），按 slug 排序。
+fn literature_metas(root: &str) -> Result<Vec<LitMeta>, String> {
+    let base = proj_abs(root, "")?;
+    let lit = base.join("literature");
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(&lit) else { return Ok(out) };
+    for e in rd.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let slug = e.file_name().to_string_lossy().to_string();
+        if slug.starts_with('.') {
+            continue;
+        }
+        let fusion = dir.join(format!("{slug}-fusion.md"));
+        let main = if fusion.is_file() {
+            fusion.clone()
+        } else {
+            let Some(m) = [format!("{slug}.md"), "paper.md".to_string()]
+                .iter()
+                .map(|n| dir.join(n))
+                .find(|f| f.is_file())
+            else {
+                continue;
+            };
+            m
+        };
+        let text = fs::read_to_string(&main).unwrap_or_default();
+        let title = front_matter_field(&text, "title")
+            .or_else(|| title_of_text(&text))
+            .unwrap_or_else(|| slug.clone());
+        let year = front_matter_field(&text, "year")
+            .filter(|y| is_year4(y))
+            .or_else(|| slug_author_year(&slug).1)
+            .unwrap_or_default();
+        let main_rel = main
+            .strip_prefix(&base)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let fusion_rel = fusion.is_file().then(|| {
+            fusion
+                .strip_prefix(&base)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        });
+        out.push(LitMeta { slug, title, year, fusion_rel, main_rel });
+    }
+    out.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok(out)
+}
+
+/// 去掉非字母数字并转小写（吸收分隔符/大小写差异）。
+fn squeeze_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 规则推断笔记归属的文献 slug：标题整串命中 > 标题实词命中率 > 作者前缀+年份。
+/// 只在唯一高置信候选时返回，模棱两可一律不猜。
+fn infer_paper_slug(note_text: &str, metas: &[LitMeta]) -> Option<String> {
+    let hay = note_text.to_ascii_lowercase();
+    let sq = squeeze_alnum(&hay);
+    let mut scored: Vec<(f64, usize)> = Vec::new();
+    for (i, m) in metas.iter().enumerate() {
+        let mut score = 0.0f64;
+        let title_sq = squeeze_alnum(&m.title.to_ascii_lowercase());
+        if title_sq.chars().count() >= 12 && sq.contains(&title_sq) {
+            score += 100.0;
+        } else {
+            let lower = m.title.to_ascii_lowercase();
+            let mut words: Vec<&str> = Vec::new();
+            for w in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+                if w.len() >= 5 && !words.contains(&w) {
+                    words.push(w);
+                }
+            }
+            if words.len() >= 2 {
+                let hit = words.iter().filter(|w| hay.contains(**w)).count();
+                let ratio = hit as f64 / words.len() as f64;
+                if ratio >= 0.6 {
+                    score += 60.0 * ratio;
+                }
+            }
+        }
+        let (prefix, slug_year) = slug_author_year(&m.slug);
+        let year = if is_year4(&m.year) { m.year.clone() } else { slug_year.unwrap_or_default() };
+        if is_year4(&year) && prefix.len() >= 5 && sq.contains(&prefix) && hay.contains(&year) {
+            score += 50.0;
+        }
+        if score > 0.0 {
+            scored.push((score, i));
+        }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let (best, idx) = *scored.first()?;
+    if best < 50.0 {
+        return None;
+    }
+    if let Some(second) = scored.get(1) {
+        if second.0 + 20.0 > best {
+            return None; // 两个候选太接近：保守不自动连
+        }
+    }
+    Some(metas[idx].slug.clone())
+}
+
+/// 锚点坐标的显示标签（定理 2.1 / §3.2 / (3.5) / 第 7 页）。
+fn coord_label(full: &str) -> String {
+    let kind = full.split(':').next().unwrap_or("");
+    let v = full.split(':').nth(1).unwrap_or("");
+    match kind {
+        "thm" => format!("定理 {v}"),
+        "lem" => format!("引理 {v}"),
+        "cor" => format!("推论 {v}"),
+        "prop" => format!("命题 {v}"),
+        "def" => format!("定义 {v}"),
+        "ass" => format!("假设 {v}"),
+        "rem" => format!("注记 {v}"),
+        "eg" => format!("例 {v}"),
+        "exa" => format!("例题 {v}"),
+        "sec" => format!("§{v}"),
+        "eq" => format!("({v})"),
+        "page" => format!("第 {v} 页"),
+        _ => full.to_string(),
+    }
+}
+
+/// 篇级气泡的摘要：front matter 后第一个非空正文块（跳过标题/注释），≤6 行。
+fn lead_excerpt(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = if lines.first().map(|l| l.trim()) == Some("---") {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, l)| l.trim() == "---")
+            .map(|(i, _)| i + 1)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for l in lines[start..].iter() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("<!--") {
+            if !out.is_empty() {
+                break;
+            }
+            continue;
+        }
+        out.push(l.trim_end());
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out.join("\n")
+}
+
+/// 笔记正文里可定位的行级坐标（跳过注释/代码/公式/围栏/标题/表格），坐标须在文献锚点表内。
+fn collect_line_coords(
+    text: &str,
+    anchors: &std::collections::HashSet<String>,
+) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let fm_close = if lines.first().map(|l| l.trim()) == Some("---") {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, l)| l.trim() == "---")
+            .map(|(i, _)| i)
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    let mut in_comment = false;
+    let mut in_code = false;
+    let mut in_colon = false;
+    let mut in_math = false;
+    for (i, raw) in lines.iter().enumerate() {
+        if fm_close.map(|c| i <= c).unwrap_or(false) {
+            continue;
+        }
+        let t = raw.trim_start();
+        if in_comment {
+            if t.contains("-->") {
+                in_comment = false;
+            }
+            continue;
+        }
+        if t.starts_with("<!--") {
+            if !t.contains("-->") {
+                in_comment = true;
+            }
+            continue;
+        }
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        if t.starts_with(":::") {
+            if t == ":::" {
+                in_colon = false;
+            } else if t.matches(":::").count() < 2 {
+                in_colon = true;
+            }
+            continue;
+        }
+        if in_colon {
+            continue;
+        }
+        let dollars = raw.matches("$$").count();
+        if in_math || dollars > 0 {
+            if dollars % 2 == 1 {
+                in_math = !in_math;
+            }
+            continue;
+        }
+        if t.starts_with('#') || t.starts_with('|') {
+            continue;
+        }
+        if let Some(coord) = engine::coord_after_slug(raw, 0) {
+            if anchors.contains(&coord) {
+                out.push((i, coord));
+            }
+        }
+    }
+    out
+}
+
+/// 一篇笔记对一篇文献的气泡：显式 @slug#coord 优先，其次正文编号引用，都无则篇级一条。
+fn bubbles_for(
+    note_rel: &str,
+    text: &str,
+    slug: &str,
+    anchors: &std::collections::HashSet<String>,
+) -> Vec<Bubble> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<Bubble> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in engine::parse_note_refs(text) {
+        let body = entry.trim_start_matches('@');
+        let (s, coord) = match body.find('#') {
+            Some(k) => (&body[..k], Some(body[k + 1..].to_string())),
+            None => (body, None),
+        };
+        if !s.eq_ignore_ascii_case(slug) {
+            continue;
+        }
+        let Some(c) = coord else { continue };
+        if seen.insert(c.clone()) {
+            out.push(Bubble {
+                note_rel: note_rel.to_string(),
+                coord: Some(c),
+                excerpt: excerpt_for_ref(text, slug),
+            });
+        }
+    }
+    for (i, coord) in collect_line_coords(text, anchors) {
+        if seen.insert(coord.clone()) {
+            out.push(Bubble {
+                note_rel: note_rel.to_string(),
+                coord: Some(coord),
+                excerpt: block_excerpt(&lines, i),
+            });
+        }
+    }
+    if out.is_empty() {
+        out.push(Bubble {
+            note_rel: note_rel.to_string(),
+            coord: None,
+            excerpt: lead_excerpt(text),
+        });
+    }
+    out
+}
+
+/// 融合稿「读书笔记」段的自动气泡块标记（重跑只替换标记之间，用户手写内容保留）。
+const RF_BEGIN: &str = "<!-- rf-notes:auto:begin -->";
+const RF_END: &str = "<!-- rf-notes:auto:end -->";
+
+fn render_bubbles(bubbles: &[Bubble]) -> String {
+    let mut s = String::new();
+    for b in bubbles {
+        s.push_str(&format!(
+            "<!-- rf-note {} -->\n",
+            serde_json::json!({ "note": b.note_rel, "coord": b.coord })
+        ));
+        for l in b.excerpt.lines() {
+            if l.trim().is_empty() {
+                s.push_str(">\n");
+            } else {
+                s.push_str(&format!("> {}\n", l.trim_end()));
+            }
+        }
+        s.push('\n');
+    }
+    s.trim_end().to_string()
+}
+
+/// 替换融合稿里的自动气泡块（RF_BEGIN…RF_END）；无自动块时插到「## 读书笔记」段首，
+/// 缺该段则文末新建。返回 (新文本, 是否有变化)。
+fn update_reading_block(md: &str, block: &str) -> (String, bool) {
+    let lines: Vec<&str> = md.lines().collect();
+    let begin = lines.iter().position(|l| l.trim() == RF_BEGIN);
+    let end = lines.iter().position(|l| l.trim() == RF_END);
+    if block.is_empty() && begin.is_none() && end.is_none() {
+        return (md.to_string(), false);
+    }
+    let keep_nl = md.ends_with('\n');
+    let mut out: Vec<String> = Vec::new();
+    match (begin, end) {
+        (Some(b), Some(e)) if b <= e => {
+            out.extend(lines[..b].iter().map(|s| s.to_string()));
+            if !block.is_empty() {
+                if !out.last().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    out.push(String::new());
+                }
+                out.push(RF_BEGIN.to_string());
+                out.extend(block.lines().map(|s| s.to_string()));
+                out.push(RF_END.to_string());
+            }
+            out.extend(lines[e + 1..].iter().map(|s| s.to_string()));
+        }
+        _ => {
+            let heading = lines.iter().position(|l| l.trim() == "## 读书笔记");
+            let at = match heading {
+                Some(h) => {
+                    let mut at = h + 1;
+                    while at < lines.len() && lines[at].trim().is_empty() {
+                        at += 1;
+                    }
+                    at
+                }
+                None => lines.len(),
+            };
+            out.extend(lines[..at].iter().map(|s| s.to_string()));
+            if heading.is_none() {
+                if !out.last().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    out.push(String::new());
+                }
+                out.push("## 读书笔记".to_string());
+                out.push(String::new());
+            }
+            if !block.is_empty() {
+                if !out.last().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    out.push(String::new());
+                }
+                out.push(RF_BEGIN.to_string());
+                out.extend(block.lines().map(|s| s.to_string()));
+                out.push(RF_END.to_string());
+                out.push(String::new());
+            }
+            out.extend(lines[at..].iter().map(|s| s.to_string()));
+        }
+    }
+    let mut joined = out.join("\n");
+    while joined.contains("\n\n\n") {
+        joined = joined.replace("\n\n\n", "\n\n");
+    }
+    if keep_nl && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    let changed = joined != md;
+    (joined, changed)
+}
+
+/// 解析融合稿「读书笔记」段里的自动气泡（rf-note 注释 + 紧随的 > 引文块）。
+fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut in_sec = false;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t == "## 读书笔记" {
+            in_sec = true;
+            i += 1;
+            continue;
+        }
+        if in_sec && t.starts_with("## ") {
+            in_sec = false;
+        }
+        if in_sec {
+            if let Some(args) = t.strip_prefix("<!-- rf-note ").and_then(|r| r.strip_suffix("-->")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(args.trim()) {
+                    let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let coord = v.get("coord").and_then(|x| x.as_str()).map(str::to_string);
+                    let mut ex: Vec<String> = Vec::new();
+                    let mut j = i + 1;
+                    while j < lines.len() {
+                        let lt = lines[j].trim_end();
+                        if let Some(q) = lt.strip_prefix("> ") {
+                            ex.push(q.to_string());
+                        } else if lt == ">" {
+                            ex.push(String::new());
+                        } else {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if !note.is_empty() {
+                        out.push((note, coord, ex.join("\n")));
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport, String> {
+    let metas = literature_metas(root)?;
+    let base = proj_abs(root, "")?;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(rel) = only {
+        if !is_note_md(rel) {
+            return Err("自动链接只支持 notes/ 下的手写笔记".into());
+        }
+        let p = proj_abs(root, rel)?;
+        if !p.is_file() {
+            return Err(format!("笔记不存在：{rel}"));
+        }
+        files.push((rel.to_string(), p));
+    } else {
+        let notes = base.join("notes");
+        let mut md = Vec::new();
+        if notes.is_dir() {
+            collect_md_files(&notes, &mut md);
+        }
+        for p in md {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if name.starts_with('.') {
+                continue; // OCR 原始 sidecar（.*.ocr.md）不参与
+            }
+            let rel = p
+                .strip_prefix(&base)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if !rel.is_empty() {
+                files.push((rel, p));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    // 汇总：每篇文献的气泡（全部笔记处理完再统一写融合稿，同一篇的多个笔记合并到一段）
+    let mut agg: std::collections::BTreeMap<String, Vec<Bubble>> = std::collections::BTreeMap::new();
+    let mut notes = Vec::new();
+    let mut linked = 0usize;
+    let mut bubbles_total = 0usize;
+    let mut note_targets: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (rel, path) in files {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        // 归属文献：显式 @引用 优先（可能多篇），否则规则推断（唯一高置信）
+        let mut explicit: Vec<String> = Vec::new();
+        for entry in engine::parse_note_refs(&text) {
+            let body = entry.trim_start_matches('@');
+            let slug = body.split('#').next().unwrap_or(body);
+            if let Some(m) = metas.iter().find(|m| m.slug.eq_ignore_ascii_case(slug)) {
+                if !explicit.contains(&m.slug) {
+                    explicit.push(m.slug.clone());
+                }
+            }
+        }
+        let targets: Vec<String> = if explicit.is_empty() {
+            infer_paper_slug(&text, &metas).into_iter().collect()
+        } else {
+            explicit
+        };
+        if targets.is_empty() {
+            notes.push(AutolinkNote {
+                note_rel: rel,
+                paper: None,
+                bubbles: 0,
+                changed: false,
+                reason: "未识别所属文献".into(),
+            });
+            continue;
+        }
+        linked += 1;
+        let mut note_bubbles = 0usize;
+        let mut no_fusion = false;
+        for slug in &targets {
+            let Some(meta) = metas.iter().find(|m| &m.slug == slug) else { continue };
+            if meta.fusion_rel.is_none() {
+                no_fusion = true;
+                continue;
+            }
+            let paper_text = fs::read_to_string(base.join(&meta.main_rel)).unwrap_or_default();
+            let anchor_set: std::collections::HashSet<String> =
+                target_anchor_lines(&paper_text).into_iter().map(|(k, _)| k).collect();
+            let bs = bubbles_for(&rel, &text, slug, &anchor_set);
+            note_bubbles += bs.len();
+            agg.entry(slug.clone()).or_default().extend(bs);
+        }
+        bubbles_total += note_bubbles;
+        note_targets.insert(rel.clone(), targets.clone());
+        let reason = if no_fusion {
+            "文献缺少融合稿（先打开项目生成 <slug>-fusion.md）".to_string()
+        } else {
+            format!("已写入融合稿（{note_bubbles} 处气泡；笔记原文未改动）")
+        };
+        notes.push(AutolinkNote {
+            note_rel: rel,
+            paper: targets.first().cloned(),
+            bubbles: note_bubbles,
+            changed: false,
+            reason,
+        });
+    }
+    // 写各篇融合稿的「读书笔记」自动块（只替换标记之间，用户手写内容保留）
+    let mut changed_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (slug, mut bs) in agg {
+        let Some(meta) = metas.iter().find(|m| m.slug == slug) else { continue };
+        let Some(frel) = meta.fusion_rel.as_ref() else { continue };
+        let paper_text = fs::read_to_string(base.join(&meta.main_rel)).unwrap_or_default();
+        let pos: std::collections::HashMap<String, usize> =
+            target_anchor_lines(&paper_text).into_iter().collect();
+        bs.sort_by(|x, y| {
+            let px = x.coord.as_ref().and_then(|c| pos.get(c)).copied().unwrap_or(usize::MAX);
+            let py = y.coord.as_ref().and_then(|c| pos.get(c)).copied().unwrap_or(usize::MAX);
+            px.cmp(&py).then_with(|| x.note_rel.cmp(&y.note_rel))
+        });
+        let p = base.join(frel);
+        let cur = fs::read_to_string(&p).map_err(|e| format!("读取融合稿失败 {frel}: {e}"))?;
+        let (next, changed) = update_reading_block(&cur, &render_bubbles(&bs));
+        if changed {
+            fs::write(&p, &next).map_err(|e| format!("写回融合稿失败 {frel}: {e}"))?;
+            changed_slugs.insert(slug);
+        }
+    }
+    for n in notes.iter_mut() {
+        let changed = note_targets
+            .get(&n.note_rel)
+            .map(|ts| ts.iter().any(|s| changed_slugs.contains(s)))
+            .unwrap_or(false);
+        n.changed = changed;
+        if n.paper.is_some() && !changed && n.reason.starts_with("已写入") {
+            n.reason = format!("融合稿已是最新（{} 处气泡）", n.bubbles);
+        }
+    }
+    Ok(AutolinkReport { notes, linked, bubbles: bubbles_total })
+}
+
+/// 规则自动链接：手写笔记 → 项目文献的融合稿。推断归属文献与坐标后，把气泡写进
+/// `literature/<slug>/<slug>-fusion.md` 的「读书笔记」自动块（标记包裹、只替换块内，
+/// 用户手写内容保留）；**笔记原文（OCR/结构化稿）不改动**。
+#[tauri::command]
+fn notes_autolink(root: String, rel: Option<String>) -> Result<AutolinkReport, String> {
+    notes_autolink_work(&root, rel.as_deref())
 }
 
 // ---------- 转换质量核查 ----------
@@ -4002,6 +4649,11 @@ fn build_menu(app: &tauri::AppHandle) -> Result<tauri::menu::Menu<tauri::Wry>, S
                 .build(app)
                 .map_err(|e| e.to_string())?,
         )
+        .item(
+            &MenuItemBuilder::with_id("autolink", "自动链接笔记")
+                .build(app)
+                .map_err(|e| e.to_string())?,
+        )
         .separator()
         .item(&PredefinedMenuItem::about(app, Some("ResearchFusion"), None).map_err(|e| e.to_string())?)
         .separator()
@@ -4133,6 +4785,8 @@ fn main() {
             zotweb::zotero_web_lookup,
             zotweb::zotero_web_import,
             davsync::dav_sync,
+            davsync::dav_sync_check,
+            davsync::dav_sync_apply,
             davsync::dav_sync_direction_preview,
             davsync::dav_sync_direction,
             davsync::dav_remote_projects,
@@ -4161,6 +4815,7 @@ fn main() {
             convert_audit,
             ref_backlinks,
             ref_fusion,
+            notes_autolink,
             handwriting_pick_files,
             handwriting_import_files,
             handwriting_import_pdf,
@@ -4670,6 +5325,85 @@ mod tests {
         assert!(ex.contains("第三步"));
         assert!(!ex.contains("前文"));
         assert!(!ex.contains("后文"));
+    }
+
+    #[test]
+    fn notes_autolink_writes_fusion_bubbles_keeps_note_untouched() {
+        use super::{note_cards, notes_autolink_work};
+        let root = std::env::temp_dir().join(format!("fn-autolink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("literature/lin2020")).unwrap();
+        std::fs::create_dir_all(root.join("notes/26-12-22-test")).unwrap();
+        let paper = "---\ntitle: Nonlinear Composite Waves\nauthors: Alice Lin\nyear: \"2020\"\n---\n\n\
+                     <!-- page 3 of 10 -->\n\n### 2.1. Background\n\n\
+                     ::: {.theorem #thm:main}\nTheorem 2.1. Statement.\n:::\n\n$$ x = y $$ (3.5)\n\n\
+                     ## 读书笔记\n\n用户手写内容保留。\n";
+        let fusion_abs = root.join("literature/lin2020/lin2020-fusion.md");
+        std::fs::write(&fusion_abs, paper).unwrap();
+        let note = "---\ntitle: 复合函数\ncreated: 2026-12-22\n---\n\n# 复合函数\n\n\
+                    Lin 2020 discussed nonlinear composite waves in depth.\n\n\
+                    由定理 2.1 可知结论成立。\n\n见 p.3 的讨论。\n";
+        let note_abs = root.join("notes/26-12-22-test/26-12-22-test.md");
+        std::fs::write(&note_abs, note).unwrap();
+
+        let r = notes_autolink_work(root.to_str().unwrap(), None).unwrap();
+        assert_eq!(r.linked, 1, "{:?}", r.notes.iter().map(|n| &n.reason).collect::<Vec<_>>());
+        let n = &r.notes[0];
+        assert_eq!(n.paper.as_deref(), Some("lin2020"));
+        assert_eq!(n.bubbles, 2, "{}", n.reason);
+        assert!(n.changed);
+        // 笔记原文（OCR/结构化稿）不动
+        assert_eq!(std::fs::read_to_string(&note_abs).unwrap(), note);
+
+        // 气泡写进融合稿「读书笔记」段的自动块
+        let fused = std::fs::read_to_string(&fusion_abs).unwrap();
+        assert!(fused.contains("<!-- rf-notes:auto:begin -->"), "{fused}");
+        assert!(fused.contains("<!-- rf-notes:auto:end -->"), "{fused}");
+        assert!(fused.contains("\"coord\":\"thm:2.1\""), "{fused}");
+        assert!(fused.contains("> 由定理 2.1 可知结论成立。"), "{fused}");
+        assert!(fused.contains("> 见 p.3 的讨论。"), "{fused}");
+        assert!(fused.contains("用户手写内容保留。"), "自动块不得覆盖段内用户内容：{fused}");
+
+        // 右侧气泡数据源（note_cards）能从融合稿读到
+        let cards = note_cards(root.to_str().unwrap().to_string(), "literature/lin2020/lin2020-fusion.md".into())
+            .unwrap();
+        let got: Vec<(String, Option<String>)> =
+            cards.iter().map(|c| (c.note_rel.clone(), c.anchor.clone())).collect();
+        assert_eq!(cards.len(), 2, "{got:?}");
+        assert!(cards.iter().any(|c| c.anchor.as_deref() == Some("thm:2.1")), "{got:?}");
+        assert!(cards.iter().any(|c| c.anchor.as_deref() == Some("page:3")), "{got:?}");
+
+        // 幂等：第二次不再改盘
+        let r2 = notes_autolink_work(root.to_str().unwrap(), None).unwrap();
+        assert_eq!(r2.linked, 1);
+        assert_eq!(r2.bubbles, 2);
+        assert!(!r2.notes[0].changed, "{}", r2.notes[0].reason);
+        assert_eq!(std::fs::read_to_string(&fusion_abs).unwrap(), fused);
+        assert_eq!(std::fs::read_to_string(&note_abs).unwrap(), note);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notes_autolink_leaves_ambiguous_notes_alone() {
+        use super::notes_autolink_work;
+        let root = std::env::temp_dir().join(format!("fn-autolink-neg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("literature/lin2020")).unwrap();
+        std::fs::create_dir_all(root.join("notes/memo")).unwrap();
+        std::fs::write(
+            root.join("literature/lin2020/lin2020-fusion.md"),
+            "---\ntitle: Nonlinear Composite Waves\nyear: \"2020\"\n---\n\n<!-- page 2 of 5 -->\n",
+        )
+        .unwrap();
+        let note = "---\ntitle: 杂记\n---\n\n# 杂记\n\n随手写的想法，没有任何文献线索。\n";
+        let note_abs = root.join("notes/memo/memo.md");
+        std::fs::write(&note_abs, note).unwrap();
+
+        let r = notes_autolink_work(root.to_str().unwrap(), None).unwrap();
+        assert_eq!(r.linked, 0);
+        assert!(r.notes[0].paper.is_none());
+        assert_eq!(std::fs::read_to_string(&note_abs).unwrap(), note);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

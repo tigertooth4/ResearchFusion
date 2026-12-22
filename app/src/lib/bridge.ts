@@ -1003,6 +1003,50 @@ export async function davSync(cfg: DavConfig, root: string): Promise<DavSyncRepo
   return invoke<DavSyncReport>("dav_sync", { root, ...davArgs(cfg) });
 }
 
+/** v0.12.31：同步前检查（只读）——基线 + 内容哈希判定本地/远端谁更新 */
+export interface DavSyncCheckReport {
+  remoteDir: string;
+  firstSync: boolean;
+  baselineFiles: number;
+  localFiles: number;
+  remoteFiles: number;
+  inSync: number;
+  localNewer: string[];
+  remoteNewer: string[];
+  conflicts: string[];
+  localOnly: string[];
+  remoteOnly: string[];
+  localMissing: string[];
+  remoteMissing: string[];
+  unknown: string[];
+  hashed: number;
+}
+
+export async function davSyncCheck(cfg: DavConfig, root: string): Promise<DavSyncCheckReport> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持同步");
+  return invoke<DavSyncCheckReport>("dav_sync_check", { root, ...davArgs(cfg) });
+}
+
+export interface DavSyncApplyReport {
+  mode: string;
+  pushed: string[];
+  pulled: string[];
+  backedUp: string[];
+  skippedConflicts: string[];
+  skippedMissing: string[];
+  unchanged: number;
+}
+
+/** 按检查结果单向搬运（push=本地较新/新增，pull=远端较新/新增；不删除，冲突不自动覆盖） */
+export async function davSyncApply(
+  cfg: DavConfig,
+  root: string,
+  mode: "push" | "pull",
+): Promise<DavSyncApplyReport> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持同步");
+  return invoke<DavSyncApplyReport>("dav_sync_apply", { root, mode, ...davArgs(cfg) });
+}
+
 export type DavDirectionMode = "local" | "remote";
 
 export interface DavDirectionPreview {
@@ -1364,6 +1408,27 @@ export async function refBacklinks(root: string, slug: string): Promise<Backlink
 export async function refFusion(root: string, slug: string): Promise<FusionNote[]> {
   if (isTauri) return invoke<FusionNote[]>("ref_fusion", { root, slug });
   return [];
+}
+
+/** v0.12.29：笔记自动链接结果（规则启发式，气泡写入融合稿「读书笔记」段，笔记原文不动） */
+export interface AutolinkNoteResult {
+  noteRel: string;
+  paper: string | null;
+  bubbles: number;
+  changed: boolean;
+  reason: string;
+}
+
+export interface AutolinkReport {
+  notes: AutolinkNoteResult[];
+  linked: number;
+  bubbles: number;
+}
+
+/** 自动链接：不传 rel = 全项目 notes/；传 rel = 单篇（其内容须为 notes/ 下笔记） */
+export async function notesAutolink(root: string, rel?: string): Promise<AutolinkReport> {
+  if (isTauri) return invoke<AutolinkReport>("notes_autolink", { root, rel: rel ?? null });
+  return { notes: [], linked: 0, bubbles: 0 };
 }
 
 /**

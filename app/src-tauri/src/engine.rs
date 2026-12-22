@@ -8089,7 +8089,7 @@ fn coord_dijiu_pos(s: &str, unit: char) -> Option<(usize, String)> {
 
 /// 在 slug 之后同行找宽松坐标，归一化为 kind:value。
 /// 候选取「离 slug 最近」的一个（手写行里常出现多个编号，就近才算这条引用的坐标）。
-fn coord_after_slug(line: &str, after_slug: usize) -> Option<String> {
+pub(crate) fn coord_after_slug(line: &str, after_slug: usize) -> Option<String> {
     let s = &line[after_slug..];
     let mut best: Option<(usize, u8, String)> = None;
     // v0.11.72：字面坐标 `@slug#thm:main`（块标签引用，Pandoc 风格）——`#kind:value`
