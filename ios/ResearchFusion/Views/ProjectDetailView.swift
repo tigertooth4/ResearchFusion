@@ -580,7 +580,7 @@ struct ProjectDetailView: View {
         return GeometryReader { geo in
             VStack(alignment: .leading, spacing: 0) {
                 BundleCover(project: project, node: original)
-                    .frame(width: geo.size.width, height: geo.size.height * 0.75)
+                    .frame(width: geo.size.width, height: geo.size.height * 0.62)
                     .clipped()
                 VStack(alignment: .leading, spacing: 1) {
                     Text(node.bundleDisplayName)
@@ -592,7 +592,7 @@ struct ProjectDetailView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .frame(width: geo.size.width, height: geo.size.height * 0.25, alignment: .topLeading)
+                .frame(width: geo.size.width, height: geo.size.height * 0.38, alignment: .topLeading)
                 .clipped()
             }
         }
@@ -2464,7 +2464,7 @@ private struct SubdirBundleCard: View {
                             .allowsHitTesting(flipped)
                     }
                 }
-                .frame(width: geo.size.width, height: geo.size.height * 0.75)
+                .frame(width: geo.size.width, height: geo.size.height * 0.62)
                 .clipped()
                 .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0))
                 if let displayFacet {
@@ -2560,7 +2560,7 @@ private struct SubdirBundleCard: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .frame(width: geo.size.width, height: geo.size.height * 0.25, alignment: .topLeading)
+            .frame(width: geo.size.width, height: geo.size.height * 0.38, alignment: .topLeading)
             .clipped()
         }
         }

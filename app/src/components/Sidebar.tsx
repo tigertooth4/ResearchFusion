@@ -255,6 +255,7 @@ function TreeRows({
     onContext: (e: React.MouseEvent, it: FsItem) => void;
     /** v0.11.94：目录双击打开画廊 */
     onOpenGallery: (rel: string) => void;
+    onInfo: (msg: string) => void;
     /** v0.11.94：已展开内部结构的 Bundle 集合 */
     bundleOpen: Set<string>;
     /** 已收藏文件集合（树中显示 ★） */
@@ -282,16 +283,23 @@ function TreeRows({
               style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink)" }}
               onClick={() => ctx.toggle(it)}
               onDoubleClick={() => {
-                // 条目是原子单位：双击不进入内部文件（内部内容只走右键「显示包内容」）
-                if (it.kind === "dir" && !isBundle) ctx.onOpenGallery(it.rel);
+                if (it.kind !== "dir") return;
+                // 双击条目 = 打开默认 Markdown；内部文件需先展开包内容再点开
+                if (isBundle) {
+                  const b = bundleInfo(it);
+                  if (b.md) ctx.onOpenFile(b.md);
+                  else ctx.onInfo("这个条目里没有默认 Markdown；点箭头展开后可查看内部文件");
+                  return;
+                }
+                ctx.onOpenGallery(it.rel);
               }}
               onContextMenu={(e) => ctx.onContext(e, it)}
-              title={isBundle ? `${it.rel}（原子条目：单击打开主文稿，内部文件请右键「显示包内容」）` : it.rel}
+              title={isBundle ? `${it.rel}（单击展开/收起包内容，双击打开默认 Markdown；右键可导出/查看日志）` : it.rel}
             >
               {it.kind === "dir" ? (
                 // v0.12.3：图标槽——平时显示目录/条目图标；悬浮时换成 > 箭头（已展开则朝下），
                 // 点击箭头展开/收起，移走恢复图标（与用户定的项目行交互同构，每一级目录一致）
-                <span className={`rf-tree-icon-slot shrink-0${(it.children?.length ?? 0) === 0 ? " is-empty" : ""}${isBundle ? " is-bundle" : ""}`} style={{ color: "var(--accent)" }}>
+                <span className={`rf-tree-icon-slot shrink-0${(it.children?.length ?? 0) === 0 ? " is-empty" : ""}`} style={{ color: "var(--accent)" }}>
                   <span className="rf-tree-icon opacity-70">
                     {isBundle && bInfo
                       ? <BundleIcon kind={bInfo.kind} />
@@ -299,18 +307,16 @@ function TreeRows({
                         ? <TopDirIcon name={it.name} />
                         : <FolderIcon open={!!ctx.open[it.id]} />}
                   </span>
-                  {!isBundle && (
-                    <button
-                      type="button"
-                      className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
-                      aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
-                      aria-expanded={!!ctx.open[it.id]}
-                      title={ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
-                      onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
-                    >
-                      <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
+                    aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
+                    aria-expanded={!!ctx.open[it.id]}
+                    title={isBundle ? (ctx.open[it.id] ? "收起包内容" : "展开包内容") : ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
+                    onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
+                  >
+                    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                  </button>
                 </span>
               ) : (
                 <span className="shrink-0 opacity-70"><FileTypeIcon fileName={it.name} /></span>
@@ -515,29 +521,34 @@ export default function Sidebar(props: Props) {
   // v0.12.3：目录行 > 箭头专用——纯展开/收起，不打开展开条目（那仍是行单击/双击的语义）
   const chevronToggle = (it: FsItem) => {
     if (it.kind !== "dir") return;
-    // 条目（Bundle）是原子单位：不在树上就地展开，内部文件只通过右键「显示包内容」访问
+    // 显式展开/收起：悬停只显示箭头，不会自动展开；条目展开后才显示内部文件
     const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
-    if (isBundleDir(it, parentRel)) {
-      onInfo("条目是原子单位：内部文件请右键「显示包内容」查看");
-      return;
-    }
+    const isBundle = isBundleDir(it, parentRel);
     const willOpen = !open[it.id];
     setOpen((o) => ({ ...o, [it.id]: willOpen }));
+    if (isBundle) {
+      setBundleOpen((cur) => {
+        const next = new Set(cur);
+        if (willOpen) next.add(it.rel);
+        else next.delete(it.rel);
+        return next;
+      });
+    }
   };
 
   const toggle = (it: FsItem) => {
     if (it.kind === "dir") {
-      // v0.11.94：条目（Bundle）单击 = 打开主文稿（像 Mac 里的 App 一样点开）；
-      // 没有文稿时才退化为展开/收起；看内部结构用右键「显示包内容」
       const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
       if (isBundleDir(it, parentRel)) {
-        const b = bundleInfo(it);
-        if (b.md) {
-          onOpenFile(b.md);
-          return;
-        }
-        // 无主文稿的条目也不在树上展开：内部文件只通过右键菜单访问
-        onInfo("这个条目里没有文稿；内部文件请右键「显示包内容」查看");
+        // 条目：单击展开/收起包内容；双击行打开默认 Markdown（onDoubleClick）
+        const willOpen = !open[it.id];
+        setOpen((o) => ({ ...o, [it.id]: willOpen }));
+        setBundleOpen((cur) => {
+          const next = new Set(cur);
+          if (willOpen) next.add(it.rel);
+          else next.delete(it.rel);
+          return next;
+        });
         return;
       }
       setOpen((o) => ({ ...o, [it.id]: !o[it.id] }));
@@ -645,14 +656,15 @@ export default function Sidebar(props: Props) {
 
   const toggleBundleOpen = (rel: string) => {
     setMenu(null);
+    const show = !bundleOpen.has(rel);
     setBundleOpen((cur) => {
       const next = new Set(cur);
-      if (next.has(rel)) next.delete(rel);
-      else next.add(rel);
+      if (show) next.add(rel);
+      else next.delete(rel);
       return next;
     });
-    // 展开包内容时同步把树展开
-    setOpen((o) => ({ ...o, [rel]: true }));
+    // 展开/收起包内容时同步树的展开态，保持箭头与内容一致
+    setOpen((o) => ({ ...o, [rel]: show }));
   };
 
   // 收藏清理：磁盘上已删除的条目自动移出收藏（树刷新时校验；v0.12.7 起收藏可以是目录）
@@ -810,7 +822,7 @@ export default function Sidebar(props: Props) {
         </div>
       )}
       <TreeRows items={tree} depth={0} ctx={{
-        open, toggle, chevronToggle, onOpenFile, onContext, onOpenGallery, bundleOpen, favSet: new Set(favorites), editing, editValue,
+        open, toggle, chevronToggle, onOpenFile, onContext, onOpenGallery, onInfo, bundleOpen, favSet: new Set(favorites), editing, editValue,
         setEditValue, submitEdit: () => void submitEdit(), cancelEdit,
       }} />
     </div>

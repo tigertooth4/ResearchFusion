@@ -1119,7 +1119,7 @@ export default function DirGallery(props: Props) {
                 <div key={node.rel} className={`rf-flip ${backUp ? "is-flipped" : ""}`}>
                   <div className="rf-flip-inner" style={{ transform: `rotateY(${spin * 180}deg)` }}>
                     {/* 正面（spin 偶数时朝向用户）；整卡 A4 高：上 3/4 缩略图，下 1/4 文献信息 */}
-                    <div className="rf-flip-face rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "3fr 1fr", aspectRatio: "210 / 297" }}>
+                    <div className="rf-flip-face rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "62fr 38fr", aspectRatio: "210 / 297" }}>
                       <div className="relative min-h-0 w-full overflow-hidden">
                         <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, frontIndex)} title={front ? front.rel : node.rel}>
                           <FacetThumb root={root} facet={front} node={node} />
@@ -1156,7 +1156,7 @@ export default function DirGallery(props: Props) {
                     </div>
 
                     {/* 背面（spin 奇数时朝向用户；与正面同构，整卡 A4 高） */}
-                    <div className="rf-flip-face rf-flip-back rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "3fr 1fr", aspectRatio: "210 / 297" }}>
+                    <div className="rf-flip-face rf-flip-back rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "62fr 38fr", aspectRatio: "210 / 297" }}>
                       <div className="relative min-h-0 w-full overflow-hidden">
                         <button className="absolute inset-0 block text-left" onClick={() => openFacetAt(node, backIndex)} title={back ? back.rel : node.rel}>
                           <FacetThumb root={root} facet={back} node={node} />

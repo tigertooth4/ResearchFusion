@@ -1361,5 +1361,218 @@ export function postProcessPaper(doc: PaperDoc, rootEls: HTMLElement[]): PaperSy
     }
   }
 
+  // v0.12.34：目录（Contents）条目 → 页内链接（点击跳转 + 悬浮页预览）
+  enhanceTocLinks(rootEls);
+
   return doc.symbols;
+}
+
+// —— v0.12.34：目录条目识别与链接 ——
+// 导入的转存稿里目录通常是纯文本（“2.1 标题 … 13”）。这里在渲染后（不改源文件）
+// 识别 Contents/目录 区块，把条目变成可点击链接；点击找正文同名小节，悬浮显示目标页摘要。
+
+const TOC_HEAD_RE = /^(?:contents|table\s*of\s*contents|目\s*录)[.。:：]?$/i;
+
+interface TocTarget {
+  sec: string | null;
+  title: string;
+  page: number | null;
+}
+
+/** 标题归一化：去掉前导编号与空白/标点，仅用于同名匹配 */
+function tocNormTitle(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/^\s*\d+(?:\.\d+)*[.、]?\s*/, "")
+    .replace(/[\s.,:;·…\-—_()（）[\]【】]+/g, "");
+}
+
+/** 解析目录条目：`2.1 标题 5` / `4.1 标题 ..... 13` / `References 30` / 无页码的 `5 标题` */
+function parseTocEntry(text: string): TocTarget | null {
+  const t = text.replace(/\u00a0/g, " ").trim();
+  if (!t || t.length > 160) return null;
+  const withPage = t.match(/^(?:(\d+(?:\.\d+)*)[.、]?\s+)?(.+?)\s+(?:[.·…\u2026]{1,}\s*)?(\d{1,3})$/);
+  if (withPage) {
+    const sec = withPage[1] ?? null;
+    const title = withPage[2].replace(/[.·…\u2026]{2,}\s*$/, "").trim();
+    const page = Number(withPage[3]);
+    if (title.length >= 2 && Number.isFinite(page) && page > 0) {
+      return { sec, title, page };
+    }
+  }
+  // 有些目录条目的页码在转换中丢失：仅接受带章节编号的行，避免误伤正文
+  const noPage = t.match(/^(\d+(?:\.\d+)*)[.、]?\s+(\S.*)$/);
+  if (noPage) {
+    const title = noPage[2].trim();
+    if (title.length >= 2) return { sec: noPage[1], title, page: null };
+  }
+  return null;
+}
+
+/** 在正文标题里找目录对应的目标：编号优先，标题同名兜底 */
+function findTocHeading(pages: HTMLElement[], target: TocTarget): HTMLElement | null {
+  const heads = pages.flatMap((pg) => Array.from(pg.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")));
+  if (target.sec) {
+    for (const h of heads) {
+      const m = (h.textContent ?? "").trim().match(/^(\d+(?:\.\d+)*)[.、]?\s+\S/);
+      if (m && m[1] === target.sec) return h;
+    }
+  }
+  const want = tocNormTitle(target.title);
+  if (!want) return null;
+  for (const h of heads) {
+    const got = tocNormTitle(h.textContent ?? "");
+    if (got && (got === want || got.startsWith(want) || want.startsWith(got))) return h;
+  }
+  return null;
+}
+
+function tocPageOf(pages: HTMLElement[], target: TocTarget): HTMLElement | null {
+  const heading = findTocHeading(pages, target);
+  const page = heading?.closest<HTMLElement>(".paper-page");
+  if (page) return page;
+  if (target.page == null) return null;
+  return (
+    pages
+      .map((pg) => pg.closest<HTMLElement>(".paper-page"))
+      .find((p) => Number(p?.getAttribute("data-page-no")) === target.page) ?? null
+  );
+}
+
+function jumpToTocTarget(pages: HTMLElement[], target: TocTarget): void {
+  const heading = findTocHeading(pages, target);
+  const pageEl = tocPageOf(pages, target);
+  const el = heading ?? pageEl?.querySelector<HTMLElement>(".paper-page-body") ?? null;
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+  el.classList.add("pb-toc-flash");
+  window.setTimeout(() => el.classList.remove("pb-toc-flash"), 1200);
+}
+
+// 悬浮预览卡（全文档单例；主题色从目标页读取，避免 body 上取不到 paper 变量）
+let tocTipEl: HTMLElement | null = null;
+function hideTocTip(): void {
+  if (tocTipEl) tocTipEl.style.display = "none";
+}
+function positionTocTip(ev: MouseEvent): void {
+  if (!tocTipEl || tocTipEl.style.display === "none") return;
+  const pad = 14;
+  const w = tocTipEl.offsetWidth;
+  const h = tocTipEl.offsetHeight;
+  let x = ev.clientX + pad;
+  let y = ev.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = ev.clientX - w - pad;
+  if (y + h > window.innerHeight - 8) y = ev.clientY - h - pad;
+  tocTipEl.style.left = `${Math.max(8, x)}px`;
+  tocTipEl.style.top = `${Math.max(8, y)}px`;
+}
+function showTocTip(pages: HTMLElement[], entry: HTMLElement, target: TocTarget): void {
+  if (!tocTipEl || !tocTipEl.isConnected) {
+    tocTipEl = document.createElement("div");
+    tocTipEl.className = "pb-toc-tip";
+    document.body.appendChild(tocTipEl);
+  }
+  const tip = tocTipEl;
+  const heading = findTocHeading(pages, target);
+  const pageEl = tocPageOf(pages, target);
+  const pageNo = pageEl?.getAttribute("data-page-no") ?? (target.page != null ? String(target.page) : "");
+  const bodyEl = pageEl?.querySelector<HTMLElement>(".paper-page-body");
+  let excerpt = (bodyEl?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const htext = (heading?.textContent ?? "").replace(/\s+/g, " ").trim();
+  if (htext) {
+    const at = excerpt.indexOf(htext);
+    if (at > 0) excerpt = excerpt.slice(at);
+  }
+  excerpt = excerpt.slice(0, 160);
+  const label = [target.sec ? `§${target.sec}` : "", pageNo ? `第 ${pageNo} 页` : ""].filter(Boolean).join(" · ") || "目录";
+  tip.innerHTML =
+    `<div class="pb-toc-tip-head">${escapeHtml(label)}</div>` +
+    `<div class="pb-toc-tip-title">${escapeHtml(target.title)}</div>` +
+    (excerpt ? `<div class="pb-toc-tip-body">${escapeHtml(excerpt)}…</div>` : "") +
+    `<div class="pb-toc-tip-foot">${heading ? "点击跳到该小节" : "点击跳到该页"}</div>`;
+  const cs = getComputedStyle(pageEl ?? entry);
+  tip.style.background = cs.getPropertyValue("--paper-card").trim() || "#fffdf8";
+  tip.style.color = cs.getPropertyValue("--paper-ink").trim() || "#1c1a17";
+  tip.style.borderColor = cs.getPropertyValue("--paper-hairline").trim() || "rgba(60,50,30,.14)";
+  tip.style.display = "block";
+}
+
+/** HTML 转义（目标文本来自转存稿，防注入破坏浮窗） */
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 把块元素按 <br> 拆成目录行（MinerU 目录常是一段多行，靠软换行分隔） */
+function tocLinesOf(el: HTMLElement): { nodes: Node[]; text: string }[] {
+  const lines: { nodes: Node[]; text: string }[] = [];
+  let cur: Node[] = [];
+  const flush = () => {
+    const text = cur.map((n) => n.textContent ?? "").join("").trim();
+    if (text) lines.push({ nodes: cur, text });
+    cur = [];
+  };
+  for (const n of Array.from(el.childNodes)) {
+    if (n.nodeType === 1 && (n as HTMLElement).tagName === "BR") {
+      flush();
+      continue;
+    }
+    cur.push(n);
+  }
+  flush();
+  return lines;
+}
+
+function enhanceTocLinks(rootEls: HTMLElement[]): void {
+  if (!rootEls.length) return;
+  hideTocTip();
+  // 按文档顺序拍平叶子块（跳过包着块级子元素的容器，避免目录条目重复计数）
+  const flat: HTMLElement[] = [];
+  for (const pg of rootEls) {
+    for (const el of Array.from(pg.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,p,li"))) {
+      if (el.querySelector(":scope > p, :scope > ul, :scope > ol, :scope > li, :scope > div, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > table, :scope > section, :scope > blockquote")) continue;
+      flat.push(el);
+    }
+  }
+  const start = flat.findIndex(
+    (el) => /^H[1-6]$/.test(el.tagName) && TOC_HEAD_RE.test((el.textContent ?? "").trim()),
+  );
+  if (start < 0) return;
+  const hits: { host: HTMLElement; nodes: Node[]; target: TocTarget }[] = [];
+  for (let i = start + 1; i < flat.length; i++) {
+    const el = flat[i];
+    if (/^H[1-6]$/.test(el.tagName)) break; // 正文标题：目录区结束
+    for (const line of tocLinesOf(el)) {
+      const target = parseTocEntry(line.text);
+      if (target) hits.push({ host: el, nodes: line.nodes, target });
+    }
+  }
+  if (hits.length < 3) return; // 条目太少不当目录，避免误伤正文
+  for (const { host, nodes, target } of hits) {
+    const first = nodes[0];
+    if (!first || !first.parentNode) continue;
+    if ((first.parentElement as HTMLElement | null)?.closest("a")) continue;
+    // 目录块取消段落首行缩进（否则每段第一行会比其余行多缩进）
+    host.style.textIndent = "0";
+    const span = document.createElement("span");
+    span.className = "pb-toc-link";
+    span.setAttribute("role", "link");
+    span.tabIndex = 0;
+    // 按章节层级缩进：1 → 齐左，1.1 → 一级缩进，1.1.1 → 二级缩进
+    const depth = target.sec ? target.sec.split(".").length - 1 : 0;
+    if (depth > 0) span.style.paddingLeft = `${(depth * 1.5).toFixed(1)}em`;
+    span.dataset.tocSec = target.sec ?? "";
+    span.dataset.tocPage = target.page != null ? String(target.page) : "";
+    span.title = `跳转：${target.title}${target.page != null ? `（第 ${target.page} 页）` : ""}`;
+    first.parentNode.insertBefore(span, first);
+    for (const n of nodes) span.appendChild(n);
+    span.addEventListener("mouseenter", () => showTocTip(rootEls, span, target));
+    span.addEventListener("mousemove", positionTocTip);
+    span.addEventListener("mouseleave", hideTocTip);
+    span.addEventListener("click", () => jumpToTocTarget(rootEls, target));
+    span.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      ev.preventDefault();
+      jumpToTocTarget(rootEls, target);
+    });
+  }
 }

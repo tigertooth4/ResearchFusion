@@ -1,8 +1,14 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.8**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.19**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.14（2026-12-21）
+## 当前版本：v0.8.19（2026-12-22）
+
+### 条目卡片文字区加高
+
+- 子目录画廊与项目内条目卡片：缩略图区占 62%、文字信息区占 38%（原 3/4 与 1/4），底部「文献 · 作者 · 日期」信息行不再被裁切；桌面端画廊同步调整。
+
+## 早前版本：v0.8.14（2026-12-21）
 
 ### 条目重命名与窄屏列表
 
