@@ -298,9 +298,7 @@ struct LibrarySyncSheet: View {
                     configuration: AppSettings.webdavConfiguration,
                     mode: mode
                 )
-                if preview.blocked {
-                    results[project.id] = preview.blockReason ?? "已被安全保护阻止"
-                } else if preview.changeCount == 0 {
+                if preview.changeCount == 0 {
                     results[project.id] = "本地与远端已一致"
                 } else {
                     pendingPreview = PendingPreview(project: project, preview: preview)

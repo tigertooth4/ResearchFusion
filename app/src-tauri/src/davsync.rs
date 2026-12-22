@@ -643,9 +643,8 @@ pub(crate) fn direction_execute_work(
     mode: &str,
 ) -> Result<DirectionReport, String> {
     let preview = direction_preview_work(cfg, root, mode)?;
-    if preview.blocked {
-        return Err(preview.block_reason.unwrap_or_else(|| "镜像同步已被安全规则阻止。".into()));
-    }
+    // 删除比例超过 50% 只作为警告（blocked/blockReason 供 UI 提示），不再禁止：
+    // 用户在预览面板确认后仍可执行。
     let mode = DirectionMode::parse(mode)?;
     let root_path = crate::proj_abs(root, ".")?;
     let log_path = root_path.join(".webdav.log");

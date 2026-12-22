@@ -333,6 +333,13 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
 
   const executeAllDirections = async () => {
     if (!cfg || busy || !allPreview) return;
+    const warned = allPreview.items.filter((item) => item.preview.blocked).length;
+    if (
+      warned > 0 &&
+      !window.confirm(`有 ${warned} 个项目将删除超过 50% 的文件。删除保护已改为警告，仍要继续执行吗？`)
+    ) {
+      return;
+    }
     setBusy("all-execute");
     setError(null);
     setNotice(null);
@@ -344,7 +351,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     for (const item of allPreview.items) {
       const p = item.preview;
       const changes = p.uploads.length + p.downloads.length + p.deleteRemote.length + p.moveToTrash.length;
-      if (p.blocked || changes === 0) continue;
+      if (changes === 0) continue;
       try {
         const report = await davSyncDirection(cfg, item.project.root, allPreview.mode);
         pushed += report.pushed.length;
@@ -357,7 +364,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
       }
     }
     const blocked = allPreview.items.filter((item) => item.preview.blocked).length;
-    setNotice(`全部项目${allPreview.mode === "local" ? "本地优先" : "远端优先"}同步完成：上传 ${pushed} · 拉取 ${pulled} · 删除远端 ${deleted} · 移入回收站 ${trashed}${blocked ? ` · 阻止 ${blocked}` : ""}`);
+    setNotice(`全部项目${allPreview.mode === "local" ? "本地优先" : "远端优先"}同步完成：上传 ${pushed} · 拉取 ${pulled} · 删除远端 ${deleted} · 移入回收站 ${trashed}${blocked ? ` · 删除警告 ${blocked}` : ""}`);
     if (errors.length) setError(errors.join("\n"));
     setAllPreview(null);
     setBusy(null);
@@ -665,7 +672,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                   ? <span className="is-danger">删除远端 <b>{preview.deleteRemote.length}</b></span>
                   : <span className="is-warning">移入回收站 <b>{preview.moveToTrash.length}</b></span>}
               </div>
-              {preview.blockReason && <div className="sync-danger">{preview.blockReason}</div>}
+              {preview.blockReason && <div className="sync-warning">删除警告：{preview.blockReason} 已改为警告，确认预览后仍可执行。</div>}
               {changeCount === 0 && !preview.blocked && <p className="sync-muted">两端已经一致，无需执行。</p>}
               <div className="sync-file-columns">
                 <FileList title="上传 / 覆盖" files={preview.uploads} />
@@ -677,7 +684,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                 <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setPreview(null)} disabled={!!busy}>取消</button>
                 <button
                   className="sync-danger-button px-4 py-1.5 text-[13px]"
-                  disabled={!!busy || preview.blocked || changeCount === 0}
+                  disabled={!!busy || changeCount === 0}
                   onClick={() => void executeDirection()}
                 >
                   {busy === "execute" ? "同步中…" : preview.mode === "local" ? "以本地为准执行" : "以远端为准执行"}
@@ -698,7 +705,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
                   const changes = p.uploads.length + p.downloads.length + p.deleteRemote.length + p.moveToTrash.length;
                   return (
                     <span key={item.project.root}>
-                      {item.project.name}：上传/覆盖 {p.uploads.length} · 拉取/覆盖 {p.downloads.length} · {allPreview.mode === "local" ? `删除远端 ${p.deleteRemote.length}` : `回收站 ${p.moveToTrash.length}`}{p.blocked ? " · 已阻止" : changes === 0 ? " · 已一致" : ""}
+                      {item.project.name}：上传/覆盖 {p.uploads.length} · 拉取/覆盖 {p.downloads.length} · {allPreview.mode === "local" ? `删除远端 ${p.deleteRemote.length}` : `回收站 ${p.moveToTrash.length}`}{p.blocked ? " · 删除警告" : changes === 0 ? " · 已一致" : ""}
                     </span>
                   );
                 })}
@@ -706,7 +713,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
               {allPreview.errors.length > 0 && <div className="sync-danger">{allPreview.errors.join("\n")}</div>}
               <div className="sync-preview-actions">
                 <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setAllPreview(null)} disabled={!!busy}>取消</button>
-                <button className="sync-danger-button px-4 py-1.5 text-[13px]" disabled={!!busy || allPreview.items.every((item) => item.preview.blocked || (item.preview.uploads.length + item.preview.downloads.length + item.preview.deleteRemote.length + item.preview.moveToTrash.length) === 0)} onClick={() => void executeAllDirections()}>
+                <button className="sync-danger-button px-4 py-1.5 text-[13px]" disabled={!!busy || allPreview.items.every((item) => item.preview.uploads.length + item.preview.downloads.length + item.preview.deleteRemote.length + item.preview.moveToTrash.length === 0)} onClick={() => void executeAllDirections()}>
                   {busy === "all-execute" ? "同步中…" : allPreview.mode === "local" ? "全部以本地为准执行" : "全部以远端为准执行"}
                 </button>
               </div>

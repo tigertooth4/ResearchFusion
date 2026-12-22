@@ -772,7 +772,7 @@ struct ProjectDetailView: View {
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-        .disabled(store.syncInProgress)
+        
     }
 
     private func reload() {
@@ -919,9 +919,9 @@ struct SyncPreviewSheet: View {
                 }
 
                 if let reason = preview.blockReason {
-                    Section("安全保护") {
-                        Label(reason, systemImage: "hand.raised.fill")
-                            .foregroundStyle(.red)
+                    Section("删除警告") {
+                        Label(reason, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
                     }
                 }
                 fileSection("上传", files: preview.uploads)
@@ -937,7 +937,6 @@ struct SyncPreviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(preview.mode.actionTitle, role: .destructive, action: onConfirm)
-                        .disabled(preview.blocked)
                 }
             }
         }

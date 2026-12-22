@@ -516,9 +516,7 @@ final class LibraryStore: ObservableObject {
                         configuration: AppSettings.webdavConfiguration,
                         mode: mirror
                     )
-                    if preview.blocked {
-                        text = preview.blockReason ?? "已被安全保护阻止"
-                    } else if preview.changeCount == 0 {
+                    if preview.changeCount == 0 {
                         text = "已一致"
                     } else {
                         let report = try await CoreService.executeMirror(

@@ -63,6 +63,9 @@ interface Props {
   onOpenProject: () => void;
   /** v0.12.8：全库 WebDAV 同步入口（项目分区标题旁） */
   onOpenSync: () => void;
+  /** v0.12.38：后台双向合并同步（不阻塞其他操作；停靠坞图标旋转提示） */
+  onBackgroundSync: () => void;
+  syncBusy: boolean;
   onNewProject: () => void;
   onOpenPalette: () => void;
   refreshTree: number;
@@ -387,6 +390,8 @@ export default function Sidebar(props: Props) {
     onEditAppearance,
     onOpenProject,
     onOpenSync,
+    onBackgroundSync,
+    syncBusy,
     // v0.11.78：新建项目按钮已撤除（用户定案）——prop 保留兼容 App 传参，组件内不再消费
     onOpenPalette,
     refreshTree,
@@ -1023,6 +1028,19 @@ export default function Sidebar(props: Props) {
               <circle cx="3" cy="12" r="1.1" /><circle cx="7" cy="12" r="1.1" />
             </svg>
           </span>
+          {/* v0.12.38：后台同步——双向合并期间界面照常可用，仅此图标旋转 */}
+          <button
+            className={`notion-tool-button${syncBusy ? " is-spinning" : ""}`}
+            title={syncBusy ? "正在后台同步（双向合并）…" : "后台双向合并同步（不阻塞其他操作）"}
+            aria-busy={syncBusy}
+            disabled={syncBusy}
+            onClick={onBackgroundSync}
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4" />
+              <path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
+            </svg>
+          </button>
           {/* v0.11.94：AI 按钮独立入口；v0.12.8 改为开关式——面板展开时灰底反白，再点收起 */}
           <button
             className={`notion-tool-button${aiOpen ? " is-active" : ""}`}

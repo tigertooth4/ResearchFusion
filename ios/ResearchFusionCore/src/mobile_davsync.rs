@@ -269,11 +269,8 @@ pub(crate) fn mobile_mirror_execute_work(
     root: &str,
     mode: &str,
 ) -> Result<MobileSyncReport, String> {
-    // 执行时重新读取两端并应用 50% 删除保护，不能信任旧预览或客户端伪造参数。
+    // 执行时重新读取两端；删除比例超过 50% 仅作警告，客户端预览确认后仍可执行。
     let preview = mobile_mirror_preview_work(cfg, root, mode)?;
-    if preview.blocked {
-        return Err(preview.block_reason.unwrap_or_else(|| "镜像同步已被安全规则阻止。".into()));
-    }
     let mode = MobileMirrorMode::parse(mode)?;
     let root_path = crate::proj_abs(root, ".")?;
     let log_path = root_path.join(".webdav.log");

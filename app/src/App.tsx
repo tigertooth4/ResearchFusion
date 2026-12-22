@@ -17,11 +17,13 @@ import GitDialog from "./components/GitDialog";
 import Welcome from "./components/Welcome";
 import {
   buildOcrNoteText,
+  davSync,
   debugLogAppend,
   envRefine,
   gitInit,
   gitSnapshot,
   isTauri,
+  loadDavConfig,
   loadLlmConfig,
   llmProofread,
   literatureWrapLoose,
@@ -102,6 +104,8 @@ export default function App() {
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  /** v0.12.38：后台双向合并同步中——只让停靠坞图标旋转，不阻塞其他操作 */
+  const [bgSyncing, setBgSyncing] = useState(false);
   const [appearanceRequest, setAppearanceRequest] = useState<{ root: string; tab: "icon" | "cover" } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
@@ -290,6 +294,34 @@ export default function App() {
     setRefreshTree((n) => n + 1);
     bumpBlockIndex(); // v0.11.72：块引用标签索引随树变化失效
   }, []);
+
+  // v0.12.38：停靠坞「同步」——后台双向合并，界面照常可用，仅图标旋转提示
+  const runBackgroundSync = useCallback(async () => {
+    if (!activeRoot || bgSyncing) return;
+    const cfg = loadDavConfig();
+    if (!cfg) {
+      setError("未配置 WebDAV：请在 设置 → Zotero / WebDAV 填写地址、账号与第三方应用密码");
+      return;
+    }
+    setBgSyncing(true);
+    try {
+      const report = await davSync(cfg, activeRoot);
+      bumpTree();
+      if (activeFileRef.current && report.pulled.includes(activeFileRef.current)) {
+        setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+      }
+      const parts = [
+        report.pushed.length ? `上传 ${report.pushed.length}` : "",
+        report.pulled.length ? `拉取 ${report.pulled.length}` : "",
+        report.conflicts.length ? `冲突 ${report.conflicts.length}` : "",
+      ].filter(Boolean);
+      setInfo(`后台同步完成：${parts.join(" · ") || "两端无变化"}`);
+    } catch (e) {
+      setError(`后台同步失败：${errText(e)}`);
+    } finally {
+      setBgSyncing(false);
+    }
+  }, [activeRoot, bgSyncing, bumpTree]);
 
   // v0.12.9：项目激活时迁移 literature 条目为 <slug>-fusion.md（幂等：改名 + 元信息进 frontmatter + 粘贴转换稿）
   const migratedRoots = useRef<Set<string>>(new Set());
@@ -1048,6 +1080,8 @@ export default function App() {
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
           onOpenSync={() => setSyncOpen(true)}
+          onBackgroundSync={() => void runBackgroundSync()}
+          syncBusy={bgSyncing}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           refreshTree={refreshTree}

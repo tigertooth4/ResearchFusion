@@ -633,19 +633,6 @@ struct HomeView: View {
                     .overlay { Capsule().stroke(Color.primary.opacity(0.07), lineWidth: 0.5) }
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                if store.syncInProgress {
-                    HStack(spacing: 9) {
-                        ProgressView().controlSize(.small)
-                        Text(store.syncProgress ?? "WebDAV 同步中…")
-                            .font(.footnote.weight(.medium))
-                            .lineLimit(2)
-                    }
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay { Capsule().stroke(Color.primary.opacity(0.07), lineWidth: 0.5) }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
                 if let notice = store.notice {
                     NoticeBubble(text: notice) { store.notice = nil }
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -892,7 +879,7 @@ struct HomeView: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .menuOrder(.fixed)
-                .disabled(store.syncInProgress)
+                
                 .accessibilityLabel("更多功能")
             }
             .padding(.leading, 14)
@@ -998,7 +985,7 @@ struct HomeView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.syncInProgress)
+                        
                         .accessibilityLabel("同步全部项目")
                         Button { showNewProject = true } label: {
                             Image(systemName: "plus")
@@ -1220,9 +1207,7 @@ struct HomeView: View {
                     configuration: AppSettings.webdavConfiguration,
                     mode: mode
                 )
-                if preview.blocked {
-                    store.errorMessage = preview.blockReason ?? "已被安全保护阻止"
-                } else if preview.changeCount == 0 {
+                if preview.changeCount == 0 {
                     store.notice = "本地与远端已一致"
                 } else {
                     pendingMirrorProject = project
@@ -1367,7 +1352,7 @@ struct HomeView: View {
             }
             .menuOrder(.fixed)
             .accessibilityLabel("更多功能")
-            .disabled(store.syncInProgress)
+            
         }
         .padding(.horizontal, 0)
         .padding(.top, 6)
@@ -1599,10 +1584,10 @@ struct HomeView: View {
                     Label(contextProject == nil ? "以远端为准（同步全部）" : "以远端为准（本项目）", systemImage: "arrow.down.to.line")
                 }
             } label: {
-                quickToolLabel(symbol: "arrow.triangle.2.circlepath", title: "同步")
+                quickSyncToolLabel()
             }
             .menuOrder(.fixed)
-            .disabled(store.syncInProgress)
+            
             .accessibilityLabel(contextProject.map { "同步项目 \($0.name)" } ?? "同步全部项目")
             // v0.6.6：倒数第一「更多」；v0.6.10：三种同步方向归入「同步」按钮，这里保留库级工具
             Menu {
@@ -1616,9 +1601,33 @@ struct HomeView: View {
                 quickToolLabel(symbol: "ellipsis", title: "更多")
             }
             .menuOrder(.fixed)
-            .disabled(store.syncInProgress)
+            
             .accessibilityLabel("更多功能")
         }
+    }
+
+    /// v0.12.38：同步在后台进行，仅悬浮条「同步」图标旋转，其余操作不锁定。
+    private func quickSyncToolLabel() -> some View {
+        VStack(spacing: 4) {
+            if store.syncInProgress {
+                TimelineView(.animation) { ctx in
+                    let p = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(height: 20)
+                        .rotationEffect(.degrees(p * 360))
+                }
+            } else {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(height: 20)
+            }
+            Text("同步")
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(Color.primary)
+        .frame(width: horizontalSizeClass == .compact ? 44 : 58, height: 50)
+        .contentShape(Rectangle())
     }
 
     private func quickToolLabel(symbol: String, title: String, active: Bool = false) -> some View {
