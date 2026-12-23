@@ -79,7 +79,7 @@ MyProject/                          ← git 仓库根
         └── main.pdf                # 成品（LaTeX 终稿或 Typst）
 ```
 
-设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.researchfusion/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；旧项目中的 `.research-hub/` 继续兼容；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余派生目录内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。⑦ **条目访问（已定案 2026-12-22，v0.12.33 修订）**：论文/手写笔记的 bundle 默认收起，悬停只显示箭头、不自动展开；**单击条目或点箭头**展开/收起包内容，展开后内部文件单击打开对应内容；**双击条目**打开默认 Markdown（无默认稿时提示先展开）。右键「显示/隐藏包内容」仍可直接开关；画廊把条目当卡片（内部走「查看 Bundle 内容」抽屉），最近/搜索等显式入口不受此限。
+设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.researchfusion/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；旧项目中的 `.research-hub/` 继续兼容；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余派生目录内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。⑦ **文件树交互（v0.12.44 修订，2026-12-23）**：鼠标悬停目录/条目图标时显示 `>` 按钮，**只有点击该按钮才展开/收起该层目录**（不自动展开）；**点击容器目录名（顶层 literature/notes 等）**则在右侧主界面用列表或画廊方式显示这层目录的内容；**点击原子条目（bundle）目录名**（literature/notes/writing/animations 等）直接打开其默认 Markdown（文献优先 `<slug>-fusion.md`；无默认稿时提示用图标上的 `>` 展开）；**点击普通 Markdown 文件名**打开对应文档（若当前在画廊则回到编辑/阅读视图）。右键「显示/隐藏包内容」仍可直接开关；画廊把条目当卡片（内部走「查看 Bundle 内容」抽屉），最近/搜索等显式入口不受此限。
 
 ## 3.1 文件存储细节（已定案）
 
@@ -212,6 +212,16 @@ MyProject/                          ← git 仓库根
 - [x] 跨内核对象交换格式：沿用 TinyTalk 方案（共享函数表 + SharedObject IR），代码可移植
 
 ## 10. 版本构建进度
+
+- **非并排 note 轨道滚动条贴窗口右边缘 v0.12.45（已完成 2026-12-23）**：`has-note-rail` 下 `.paper-scroll` 改为铺满阅读区（flex:1、width:auto），正文+248px note 轨道的 1046px 整体仍居中（用 `max(0px, calc((100% - 1046px) / 2))` 作左侧 margin 与 note-card-rail right），因此内容位置不变、原生滚动条/滚动手柄移到应用窗口右边缘。
+
+- **原子条目单击打开默认稿 v0.12.44（已完成 2026-12-23）**：修正 v0.12.43 把所有目录名都送去画廊的偏差——用 `isItemNode` 判断原子条目（literature/notes/writing/animations 下的条目目录）后，单击其目录名直接打开 `bundleInfo(it).md`（literature 优先 `<slug>-fusion.md`，即 slug-fusion.md；无主稿则提示展开）；容器目录（顶层 literature/notes/ai-chats 等）单击仍打开右侧列表/画廊；悬停图标点 `>` 展开内部文件的行为不变。
+
+- **文件树单击语义调整 v0.12.43（已完成 2026-12-23）**：左侧文件树中悬停目录/条目图标显示 `>` 按钮，只有点击箭头才展开或收起该层；点击容器目录名（顶层 literature/notes 等）在右侧主界面用列表/画廊显示该层目录内容；点击原子条目名（literature/notes/writing/animations 等条目目录）直接打开其默认 Markdown（无默认稿时提示用 > 展开）；点击普通文件则打开 Markdown（同时关闭画廊、回到编辑/阅读视图）。移除行双击快捷方式，行单击不再切换展开；箭头只在图标悬停（或已展开）时显示。
+
+- **文献列表「关联笔记」计数修复 v0.12.42 / iOS v0.8.25（已完成 2026-12-23）**：`citeKeyOfRel` 放宽为同时接受 `literature/<slug>`（目录 Bundle）与 `literature/<slug>/...` 文件路径，修复 `computeRelatedNotes` 因目录 rel 无尾斜杠而被过滤、关联笔记列恒为 0 的问题（lsv2024 正确显示 1，关联笔记 26-12-22-demo）；新增 `math-regression` 的 relatedNotesKey 断言。iOS `computeDerived` 改按 `literature/<slug>` 目录名取引用 slug，并在 `SubdirGalleryView.onAppear` 重新读盘计算，返回目录时不再用旧计数。
+
+- **参考文献后的读书笔记不再被编成引用条目 v0.12.41 / iOS v0.8.24（已完成 2026-12-23）**：`extractReferences` 找到最后一个参考文献标题后，遇到同级或更高级 Markdown 标题即结束文献区，后面的「## 读书笔记」及 `rf-note` 内容按正文渲染在参考文献列表之后，不再被当成文献条目生成 `[52]–[55]`。参考文献编号与顺序保持不变；`math-regression` 增加 referenceTail 回归断言，iOS 离线 Reader bundle 同步重建。
 
 - **并排阅读与同步体验修复 v0.12.40 / iOS v0.8.23（已完成 2026-12-23）**：同步按钮改逆时针（桌面 `rf-sync-spin` 与 iOS `quickSyncToolLabel`）；左侧文件树移除 `.sidebar-row` 的 120ms 背景/颜色过渡，展开多层目录后快速移动时不再残留上一行高亮；并排联动视图把正文（`.paper-scroll` 816px）与 300px 笔记气泡栏包进 `.paper-split-body.is-split` 整体居中（并加 18px 右侧补偿，按阅读区中心而非窗口外缘居中；窄窗口可收缩）。笔记气泡新增「刷新」按钮；`PaperReader` 的 `noteCards` effect 依赖 `refreshTree` 与 `noteReload`，保存笔记（`refreshTree` 递增）自动重读链接，窗口重新获得焦点也重读，正文不重排。
 

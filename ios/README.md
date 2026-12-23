@@ -1,8 +1,20 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.23**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.25**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.23（2026-12-23）
+## 当前版本：v0.8.25（2026-12-23）
+
+### 文献列表「关联笔记」计数修复
+
+- 关联笔记计数改按 `literature/<slug>` 的目录名取引用 slug（与桌面 `citeKeyOfRel` 同源），与 26-12-22-demo 笔记的 @lsv2024 关联正确显示为 1；从笔记或编辑器返回目录时重新读盘、重算派生计数。
+
+## 早前版本：v0.8.24（2026-12-23）
+
+### 参考文献后读书笔记不再被编号
+
+- 同步桌面端 `extractReferences` 修复：参考文献区遇到同级/更高级标题即结束，融合稿的「## 读书笔记」及 `rf-note` 内容按正文显示在参考文献列表之后，不再被编成引用条目。
+
+## 早前版本：v0.8.23（2026-12-23）
 
 ### 同步图标旋转方向
 

@@ -20,7 +20,9 @@ const entry = path.join(os.tmpdir(), `rf-math-regression-${process.pid}.mjs`);
 const bundle = path.join(os.tmpdir(), `rf-math-regression-${process.pid}.bundle.mjs`);
 fs.writeFileSync(entry, `
 export { renderPaper } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
+export { extractReferences } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
 export { normalizeViaMdast } from ${JSON.stringify(path.join(appRoot, "src/lib/mdastNormalize.ts"))};
+export { citeKeyOfRel } from ${JSON.stringify(path.join(appRoot, "src/lib/citeKey.ts"))};
 `);
 
 try {
@@ -36,7 +38,7 @@ try {
     },
     loader: { ".css": "empty", ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "empty" },
   });
-  const { renderPaper, normalizeViaMdast } = await import(bundle);
+  const { renderPaper, extractReferences, normalizeViaMdast, citeKeyOfRel } = await import(bundle);
   const source = fs.readFileSync(fixture, "utf8");
   const normalized = normalizeViaMdast(source);
   const twice = normalizeViaMdast(normalized);
@@ -83,7 +85,26 @@ try {
     const ok = !failures.includes(key);
     console.log(`${ok ? "PASS" : "FAIL"}  ${key}: ${JSON.stringify(actual[key])}${ok ? "" : `（基线 ${JSON.stringify(expected[key])}）`}`);
   }
-  process.exitCode = failures.length ? 1 : 0;
+  // v0.12.41：参考文献区后面的独立章节（融合稿「## 读书笔记」）不能被收成参考文献条目。
+  const refTailSource = "# Paper\n\n## References\n\n[1] First.\n\n[2] Second.\n\n## 读书笔记\n\n<!-- rf-notes:auto:begin -->\n<!-- rf-note {\"coord\":\"page:1\",\"note\":\"notes/n.md\"} -->\n> my note\n<!-- rf-notes:auto:end -->\n";
+  const refTail = extractReferences(refTailSource);
+  const refTailHtml = renderPaper(refTailSource).pages.map((p) => p.html).join("\n");
+  const refTailOk =
+    refTail.entries.length === 2 &&
+    refTail.entries.every((e) => !/读书笔记|rf-note/.test(e.text)) &&
+    (refTail.tail ?? "").includes("## 读书笔记") &&
+    (refTailHtml.match(/class="paper-ref"/g) ?? []).length === 2 &&
+    refTailHtml.indexOf("读书笔记") > refTailHtml.lastIndexOf("</section>");
+  console.log(`${refTailOk ? "PASS" : "FAIL"}  referenceTail: 参考文献后的读书笔记不是引用条目`);
+  // v0.12.42：文献目录列表的 BundleNode.rel 是 literature/<slug>（无尾斜杠），
+  // 关联笔记统计的 citeKeyOfRel 必须同时接受目录路径与目录内文件路径。
+  const relatedKeyOk =
+    citeKeyOfRel("literature/lsv2024") === "@lsv2024" &&
+    citeKeyOfRel("literature/lsv2024/lsv2024-fusion.md") === "@lsv2024" &&
+    citeKeyOfRel("literature") === null &&
+    citeKeyOfRel("notes/26-12-22-demo/26-12-22-demo.md") === null;
+  console.log(`${relatedKeyOk ? "PASS" : "FAIL"}  relatedNotesKey: literature/<slug> 目录也解析为 @slug`);
+  process.exitCode = failures.length || !refTailOk || !relatedKeyOk ? 1 : 0;
 } finally {
   fs.rmSync(entry, { force: true });
   fs.rmSync(bundle, { force: true });

@@ -126,7 +126,7 @@ function isReferencesHeading(line: string): boolean {
   return /^(参考文献|references?|bibliography|literaturecited)$/i.test(text);
 }
 
-export function extractReferences(body: string): { body: string; entries: RefEntry[] } {
+export function extractReferences(body: string): { body: string; entries: RefEntry[]; tail?: string } {
   const lines = body.split(/\r?\n/);
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -137,6 +137,19 @@ export function extractReferences(body: string): { body: string; entries: RefEnt
   }
   if (start < 0) return { body, entries: [] };
   const head = lines.slice(0, start).join("\n");
+  // v0.12.41：文献区只是在最后一个参考文献标题之后才算。融合稿会把「## 读书笔记」
+  // 等独立章节追加在参考文献后面，不能整段当成条目收走（否则 rf-note 注释、
+  // 引用行也会被编号渲染成参考文献 [53]…）。遇到同级或更高级标题就结束文献区，
+  // 并把标题及之后的内容作为正文尾部原样保留（由 renderPaper 在参考文献后渲染）。
+  const refHeadingLevel = (lines[start].trim().match(/^#{1,6}/)?.[0].length ?? 1);
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    const hm = lines[i].trim().match(/^(#{1,6})\s+\S/);
+    if (hm && hm[1].length <= refHeadingLevel) {
+      end = i;
+      break;
+    }
+  }
   const entries: RefEntry[] = [];
   let cur: string[] = [];
   const flush = () => {
@@ -156,7 +169,7 @@ export function extractReferences(body: string): { body: string; entries: RefEnt
     entries.push({ key, text: rest.trim() });
   };
   const kept: string[] = []; // 分页标记原样保留（v0.10.31：此前被吞进条目文本，还会弄丢末页）
-  for (const ln of lines.slice(start + 1)) {
+  for (const ln of lines.slice(start + 1, end)) {
     const t = ln.trim();
     // v0.10.31：参考文献区里的分页标记不能丢——否则会破坏分页且条目文本被污染
     if (/^<!--\s*page\s+\d+\s+of\s+\d+\s*-->$/.test(t)) { flush(); kept.push(ln); continue; }
@@ -165,7 +178,8 @@ export function extractReferences(body: string): { body: string; entries: RefEnt
     cur.push(t);
   }
   flush();
-  return { body: kept.length ? `${head}\n${kept.join("\n")}` : head, entries };
+  const tail = end < lines.length ? lines.slice(end).join("\n") : "";
+  return { body: kept.length ? `${head}\n${kept.join("\n")}` : head, entries, tail };
 }
 
 // ---------- 标签剥离（按出现顺序登记，DOM 阶段按同序绑定） ----------
@@ -979,7 +993,7 @@ function normalizeCrossPageFences(md: string): string {
 
 export function renderPaper(text: string): PaperDoc {
   const { body: rawBody } = splitFrontMatter(text);
-  const { body: body0, entries } = extractReferences(stripStrayMetaBlocks(stripFusionWrapper(rawBody)));
+  const { body: body0, entries, tail } = extractReferences(stripStrayMetaBlocks(stripFusionWrapper(rawBody)));
   // v0.10.80：渲染期不再做公式自动识别（孤儿编号行 / $$ 块首 (N) / 行内编号提升 / 正文 (N)→@eq）。
   // 用户定案精简：没加 {#eq:…} 标签的公式一律原样渲染；编号与引用一律以转换期写进 md 的
   // {#eq:auto-N} / (@eq:auto-N) 为准（标签剥离见 stripLabels，编号显示与引用回填见 postProcessPaper）。
@@ -1024,12 +1038,42 @@ export function renderPaper(text: string): PaperDoc {
     }
   }
 
+  // v0.12.41：参考文献区后面的独立章节（融合稿的「## 读书笔记」）走同一套正文管线，
+  // 在参考文献列表之后渲染，不参与文献条目编号。
+  let tailHtml = "";
+  if (tail?.trim()) {
+    const tail1 = useMdast ? normalizeViaMdast(tail) : tail;
+    const tailBody = autoEquationRefs(
+      sanitizeLegacyArtifacts(
+        unwrapMathCitations(repairKeyCitations(useMdast ? tail1 : convertLatexDelims(tail1), keys)),
+        { skipMathRepair: useMdast }
+      )
+    );
+    const tailStripped = stripLabels(tailBody);
+    labels.eqs.push(...tailStripped.labels.eqs);
+    labels.figs.push(...tailStripped.labels.figs);
+    labels.tbls.push(...tailStripped.labels.tbls);
+    labels.secs.push(...tailStripped.labels.secs);
+    const lastPage = pages[pages.length - 1];
+    if (lastPage) {
+      ctx.currentPage = lastPage.no;
+      tailHtml = renderSegment(normalizeCrossPageFences(tailStripped.md), ctx);
+    }
+  }
+
   symbols.outline = ctx.outline;
   // v0.10.68：常用参考文献等声明行的 @slug（标注）→ 气泡高亮（与 EditorPane/FusionView 同款 md-mention），
   // 悬停详情由 PaperReader 的浮卡分支负责。放在最终 html 层做字符串替换，不影响分段/分页逻辑。
   const MENTION_RE = /(^|[^A-Za-z0-9@])@([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
   for (const p of pages) {
     p.html = p.html.replace(
+      MENTION_RE,
+      (_all, pre: string, slug: string, label: string) =>
+        `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
+    );
+  }
+  if (tailHtml) {
+    tailHtml = tailHtml.replace(
       MENTION_RE,
       (_all, pre: string, slug: string, label: string) =>
         `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
@@ -1055,6 +1099,7 @@ export function renderPaper(text: string): PaperDoc {
     const lastPage = pages[pages.length - 1];
     if (lastPage) lastPage.html += refsHtml;
   }
+  if (tailHtml && pages.length) pages[pages.length - 1].html += tailHtml;
   const doc: PaperDoc = { pages, symbols, hasPages: parts.length > 1 };
   // 标签与 DOM 后处理需要的信息挂在内部字段（postProcessPaper 用）
   (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__labels = labels;

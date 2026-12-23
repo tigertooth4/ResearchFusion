@@ -1636,6 +1636,20 @@ a.xref { text-decoration: none; }
 .paper-split-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .paper-split-body.is-split { justify-content: center; padding-right: 18px; }
 .paper-split-body.is-split .paper-scroll { flex: 0 1 816px; width: 816px; min-width: 0; }
+/* v0.12.41：非并排阅读里右侧 note 轨道（248px）与正文（含 18px 边距共 816px）
+   作为一个整体居中：18px 边距 + 780px 页面 + 18px 间距 + 248px 轨道 = 1082px。
+   正文不再单独在整块阅读区里居中，而是和 right rail 一起左移；宽度不足时
+   layoutCards 已经把轨道切成文首横排（railNarrow），不会进入这套布局。
+   v0.12.45：滚动容器本身铺满阅读区（原生滚动条贴到窗口右边缘），
+   只用内边距把正文+轨道这 1046px 的整体居中，视觉位置不变。 */
+.paper-split-body.has-note-rail { justify-content: center; }
+.paper-split-body.has-note-rail .paper-scroll { flex: 1 1 auto; width: auto; min-width: 0; }
+.paper-split-body.has-note-rail .paper-scroll > .paper-fm,
+.paper-split-body.has-note-rail .paper-scroll > .paper-page,
+.paper-split-body.has-note-rail .paper-scroll > .note-card-strip,
+.paper-split-body.has-note-rail .paper-scroll > .paper-end { margin-left: max(0px, calc((100% - 1046px) / 2)); margin-right: 0; }
+.paper-split-body.has-note-rail .paper-scroll > .paper-end { max-width: 780px; }
+.paper-split-body.has-note-rail .paper-scroll > .note-card-rail { right: max(0px, calc((100% - 1046px) / 2)); }
 .note-split {
   flex: 0 0 300px;
   width: 300px;
@@ -1890,8 +1904,8 @@ a.xref { text-decoration: none; }
 .rf-tree-chevron svg { transition: transform 140ms ease; }
 .rf-tree-chevron.is-open { display: flex; }
 .rf-tree-chevron.is-open svg { transform: rotate(90deg); }
-.sidebar-row:hover .rf-tree-icon-slot:not(.is-empty) .rf-tree-chevron { display: flex; }
-.sidebar-row:hover .rf-tree-icon-slot:not(.is-empty) .rf-tree-icon,
+.rf-tree-icon-slot:not(.is-empty):hover .rf-tree-chevron { display: flex; }
+.rf-tree-icon-slot:not(.is-empty):hover .rf-tree-icon,
 .rf-tree-icon-slot:has(> .rf-tree-chevron.is-open) .rf-tree-icon { visibility: hidden; }
 .notion-project-row:hover .notion-project-chevron { display: flex; }
 .notion-project-row:hover .notion-project-glyph, .notion-project-icon-slot:has(> .notion-project-chevron.is-expanded) > .notion-project-glyph { visibility: hidden; }

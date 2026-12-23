@@ -466,7 +466,12 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     const scroller = scrollerRef.current;
     if (!scroller) return;
     annotateRefAnchors(scroller);
-    setRailNarrow(scroller.clientWidth < 1100);
+    // v0.12.41：判断可用宽度要看阅读区，而不是 paper-scroll 自己——非并排且带轨道时
+    // paper-scroll 会被收窄到 1082px 参与「正文+轨道整体居中」，不能再拿它来决定是否收轨道。
+    // 同时扣掉展开的大纲抽屉（220px），避免窄可用宽度下轨道和正文重叠。
+    const wrap = splitWrapRef.current;
+    const outlineW = wrap?.querySelector<HTMLElement>(".paper-outline")?.offsetWidth ?? 0;
+    setRailNarrow((wrap?.clientWidth ?? scroller.clientWidth) - outlineW < 1100);
     const groups = new Map<string, NoteCard[]>();
     for (const c of noteCardList) {
       if (!c.anchor) continue; // 文件级引用走文首横排
@@ -489,7 +494,7 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     }
     layout.sort((a, b) => a.top - b.top);
     setRailGroups(layout);
-  }, [noteCardList]);
+  }, [noteCardList, outlineOpen]);
 
   useEffect(() => {
     if (!noteCardList.length) {
@@ -1050,8 +1055,9 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           </div>
         )}
 
-        {/* v0.12.40：正文与并排气泡栏作为一个整体居中，不再让正文单方面靠左 */}
-        <div className={`paper-split-body${splitOn ? " is-split" : ""}`}>
+        {/* v0.12.40：正文与并排气泡栏作为一个整体居中，不再让正文单方面靠左；
+            v0.12.41：非并排的右侧 note 轨道也参与整体居中（has-note-rail）。 */}
+        <div className={`paper-split-body${splitOn ? " is-split" : ""}${!splitOn && railGroups.length > 0 && !railNarrow ? " has-note-rail" : ""}`}>
         {/* —— 分页正文（连续滚动） —— */}
         {/* zoom 作用在滚动容器上：内容整体等比重排（WebKit/Chromium 原生支持），
             滚动条行程随缩放自动正确；悬浮卡在本容器外不受缩放影响 */}

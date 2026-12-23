@@ -3,13 +3,50 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.8.23，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.8.25，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.40（2026-12-23）
+## 当前版本：v0.12.45（2026-12-23）
+
+### 非并排阅读的滚动条贴到窗口右边缘
+
+- 有右侧 note 轨道时，把阅读滚动容器重新铺满整个阅读区：正文页 + 248px note 轨道仍作为 1046px 整体在阅读区居中，视觉位置不变；原生滚动条/滚动手柄现在位于应用窗口最右边缘，不再贴在 note 卡片旁边。
+- 窄窗口的 railNarrow 兜底（note 改文首横排）、并排分栏布局与页面缩放适配保持不变。
+
+## 早前版本：v0.12.44（2026-12-23）
+
+### 原子条目单击打开默认 Markdown
+
+- 修正文件树中原子条目（bundle）的单击行为：点击 `literature/<slug>`、`notes/<...>` 等条目目录名，直接打开该条目的默认 Markdown（文献优先 `<slug>-fusion.md`），不再误开该条目的目录列表/画廊。
+- 顶层容器目录（literature/notes/ai-chats 等）的单击仍打开列表/画廊；仅点击目录/条目图标上的 `>` 才展开或收起内部文件。
+- 判定原子条目使用现有 `isItemNode` 模型，与画廊的容器/条目分类一致；无默认稿时提示用 `>` 展开。
+
+## 早前版本：v0.12.43（2026-12-23）
+
+### 文件树单击语义调整
+
+- 悬停目录/条目图标才显示 `>` 按钮；**只有点箭头**才展开或收起该层目录（不再整行切换展开，也不自动展开）。
+- 点击容器目录名（顶层 literature/notes 等）在右侧主界面用列表/画廊显示这层目录的内容；点击原子条目名（literature/notes/writing/animations 等条目目录）直接打开其默认 Markdown（无默认稿时提示用 `>` 展开）。
+- 点击普通文件名则打开对应 Markdown，并自动关闭画廊回到编辑/阅读视图。
+- 移除行双击快捷方式；`title` 提示与 Layout 规则同步更新。
+
+## 早前版本：v0.12.42（2026-12-23）
+
+### 文献列表「关联笔记」计数修复（iOS v0.8.25）
+
+- 修复 `citeKeyOfRel` 只认 `literature/<slug>/`（带尾斜杠）的路径、而列表里的 `BundleNode.rel` 是 `literature/<slug>`，导致 `computeRelatedNotes` 把文献条目全部过滤、关联笔记列恒为 0 的问题；现在目录路径与目录内文件路径都解析为 `@slug`，lsv2024 与 26-12-22-demo 笔记的关联显示为 1。
+- iOS 同步改按 `literature/<slug>` 目录名取引用 slug（与桌面 `citeKeyOfRel` 同源），并在返回目录时重新读盘、重算关联笔记计数；新增 `relatedNotesKey` 回归断言与真实项目数据核对。
+
+## 早前版本：v0.12.41（2026-12-23）
+
+### 参考文献后的读书笔记不再被编成引用条目（iOS v0.8.24）
+
+- 修复 `extractReferences` 把参考文献后整段「## 读书笔记」（含 `rf-note` 注释与引文）继续收入文献条目、渲染成 `[52]–[55]` 的问题：遇到同级或更高级标题时结束文献区，后续内容仍按正文渲染，继续显示在参考文献列表之后；原有参考文献的编号与顺序不变。iOS 离线 Reader 同步重建。
+
+## 早前版本：v0.12.40（2026-12-23）
 
 ### 并排阅读与同步体验修复（iOS v0.8.23）
 

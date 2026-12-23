@@ -19,6 +19,7 @@ import {
 import { emitOcrDone } from "../lib/proofreadBus";
 import { convertPdfItem, importFilesIntoDir, ocrImageItem } from "../lib/importFlow";
 import { bundleInfo, isBundleDir, type BundleInfo } from "../lib/bundle";
+import { isItemNode } from "../lib/bundleModel";
 import type { RecentFile } from "../lib/recentFiles";
 import { convertFinish, convertProgress, convertStart } from "../lib/convertBus";
 import { runProjectFusion } from "../lib/fusion";
@@ -251,12 +252,13 @@ function TreeRows({
   depth: number;
   ctx: {
     open: Record<string, boolean>;
+    /** v0.12.43：行单击——容器目录打开右侧画廊/列表，原子条目与普通文件打开 Markdown */
     toggle: (it: FsItem) => void;
-    /** v0.12.3：图标上 > 箭头的纯展开/收起（与行单击解耦——条目行单击是打开文稿） */
+    /** v0.12.43：只有图标上的 > 按钮负责展开/收起（与行单击完全解耦） */
     chevronToggle: (it: FsItem) => void;
     onOpenFile: (rel: string) => void;
     onContext: (e: React.MouseEvent, it: FsItem) => void;
-    /** v0.11.94：目录双击打开画廊 */
+    /** v0.12.43：容器目录名单击 / 画廊里进入子目录 */
     onOpenGallery: (rel: string) => void;
     onInfo: (msg: string) => void;
     /** v0.11.94：已展开内部结构的 Bundle 集合 */
@@ -285,19 +287,14 @@ function TreeRows({
               className="sidebar-row flex w-full items-center gap-1.5 px-2 py-1 text-left text-[13px]"
               style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink)" }}
               onClick={() => ctx.toggle(it)}
-              onDoubleClick={() => {
-                if (it.kind !== "dir") return;
-                // 双击条目 = 打开默认 Markdown；内部文件需先展开包内容再点开
-                if (isBundle) {
-                  const b = bundleInfo(it);
-                  if (b.md) ctx.onOpenFile(b.md);
-                  else ctx.onInfo("这个条目里没有默认 Markdown；点箭头展开后可查看内部文件");
-                  return;
-                }
-                ctx.onOpenGallery(it.rel);
-              }}
               onContextMenu={(e) => ctx.onContext(e, it)}
-              title={isBundle ? `${it.rel}（单击展开/收起包内容，双击打开默认 Markdown；右键可导出/查看日志）` : it.rel}
+              title={
+                it.kind === "dir"
+                  ? isItemNode(it, parentRel)
+                    ? `${it.rel}（单击打开默认 Markdown；悬停图标点 > 展开/收起）`
+                    : `${it.rel}（单击在右侧打开这层文件夹的列表/画廊；悬停图标点 > 展开/收起）`
+                  : it.rel
+              }
             >
               {it.kind === "dir" ? (
                 // v0.12.3：图标槽——平时显示目录/条目图标；悬浮时换成 > 箭头（已展开则朝下），
@@ -523,7 +520,7 @@ export default function Sidebar(props: Props) {
   const fail = (e: unknown, prefix: string) =>
     onError(`${prefix}：${e instanceof Error ? e.message : String(e)}`);
 
-  // v0.12.3：目录行 > 箭头专用——纯展开/收起，不打开展开条目（那仍是行单击/双击的语义）
+  // v0.12.43：只有图标上的 > 箭头负责展开/收起；行单击改为打开画廊/条目默认稿/文件
   const chevronToggle = (it: FsItem) => {
     if (it.kind !== "dir") return;
     // 显式展开/收起：悬停只显示箭头，不会自动展开；条目展开后才显示内部文件
@@ -541,25 +538,17 @@ export default function Sidebar(props: Props) {
     }
   };
 
+  // v0.12.43：行单击不再切换展开——容器目录打开右侧画廊/列表，原子条目打开默认 Markdown，
+  // 普通文件打开 Markdown；展开/收起只走图标上的 > 按钮（chevronToggle）。
   const toggle = (it: FsItem) => {
-    if (it.kind === "dir") {
-      const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
-      if (isBundleDir(it, parentRel)) {
-        // 条目：单击展开/收起包内容；双击行打开默认 Markdown（onDoubleClick）
-        const willOpen = !open[it.id];
-        setOpen((o) => ({ ...o, [it.id]: willOpen }));
-        setBundleOpen((cur) => {
-          const next = new Set(cur);
-          if (willOpen) next.add(it.rel);
-          else next.delete(it.rel);
-          return next;
-        });
-        return;
-      }
-      setOpen((o) => ({ ...o, [it.id]: !o[it.id] }));
-    } else {
-      onOpenFile(it.rel);
-    }
+    if (it.kind !== "dir") { onOpenFile(it.rel); return; }
+    const parentRel = it.rel.includes("/") ? it.rel.slice(0, it.rel.lastIndexOf("/")) : "";
+    // 容器目录（顶层 literature/notes 等）：单击目录名 → 该层的内容列表/画廊
+    if (!isItemNode(it, parentRel)) { onOpenGallery(it.rel); return; }
+    // 原子条目（文献/笔记/写作/动画…）：单击名字 → 默认 Markdown，与 v0.12.33 的双击语义一致
+    const b = bundleInfo(it);
+    if (b.md) onOpenFile(b.md);
+    else onInfo("这个条目里没有默认 Markdown；点图标上的 > 展开后可查看内部文件");
   };
 
   const onContext = (e: React.MouseEvent, item: FsItem) => {

@@ -252,7 +252,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.23;
+				MARKETING_VERSION = 0.8.25;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",
@@ -294,7 +294,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.23;
+				MARKETING_VERSION = 0.8.25;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",

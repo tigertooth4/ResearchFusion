@@ -1268,7 +1268,11 @@ export default function App() {
           onNewProject={() => setNewProjectOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           refreshTree={refreshTree}
-          onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
+          onOpenFile={(rel) => {
+            // v0.12.43：在画廊/列表里点击侧栏文件名必须回到编辑/阅读视图打开该 Markdown。
+            setGalleryDir(null);
+            setOpenFileReq({ rel, n: Date.now() });
+          }}
           onMutate={bumpTree}
           onImportLiterature={() => setZoteroOpen(true)}
           onOpenHistory={() => setHistoryOpen(true)}

@@ -1661,7 +1661,12 @@ struct SubdirGalleryView: View {
             }
             // v0.7.8：同时记下笔记显示名（去 .md 后缀），供卡片 @slug 气泡列出
             let noteDisplay = note.name.hasSuffix(".md") ? String(note.name.dropLast(3)) : note.name
-            for item in literature where found.contains(item.name.lowercased()) {
+            // v0.12.42：引用 slug 取 literature/<slug> 的目录名（与桌面 citeKeyOfRel 同源），
+            // 不再用可能被展示名/自定义名影响的 item.name 硬匹配。
+            for item in literature {
+                let parts = item.relativePath.split(separator: "/", omittingEmptySubsequences: true)
+                guard parts.count >= 2, parts[0] == "literature",
+                      found.contains(String(parts[1]).lowercased()) else { continue }
                 counts[item.relativePath, default: 0] += 1
                 refs[item.relativePath, default: []].append(noteDisplay)
             }
@@ -1877,7 +1882,14 @@ struct SubdirGalleryView: View {
             if let project { persistActiveView(project: project) }
         }
         // v0.8.0：面包屑链式返回（目标在栈中逐层 dismiss；onChange 兜底目标设置时已可见的情形）
-        .onAppear { handlePopTarget() }
+        .onAppear {
+            handlePopTarget()
+            // v0.12.42：从笔记/编辑器返回时重新读盘计算，避免「关联笔记」计数停留在进入目录时的旧值。
+            if let project {
+                reload(project: project)
+                computeDerived(project: project)
+            }
+        }
         .onChange(of: store.galleryPopTarget) { _, _ in handlePopTarget() }
         .alert("存为视图", isPresented: $showSaveViewSheet) {
             TextField("视图名称", text: $newViewName)
