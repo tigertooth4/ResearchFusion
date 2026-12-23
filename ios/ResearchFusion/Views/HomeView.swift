@@ -446,6 +446,9 @@ struct HomeView: View {
     @State private var globalNoteName = ""
     /// v0.8.7：iPhone 当前项目上下文，供全局悬浮条新建笔记、速记和问 AI 默认选中。
     @State private var phoneContextProjectID: UUID?
+    /// v0.8.26：iPad 侧栏文件树的展开状态（跨页面/启动持久化）+ 扫描刷新键。
+    @StateObject private var treeExpansion = FileTreeExpansionStore()
+    @State private var padTreeRefresh = 0
 
     // MARK: - iPad 桌面构型状态（v0.7.0）
 
@@ -535,6 +538,7 @@ struct HomeView: View {
                 phoneLayout
             }
         }
+        .environmentObject(treeExpansion)
         .sheet(isPresented: $showNewProject) {
             NewProjectSheet()
         }
@@ -757,6 +761,8 @@ struct HomeView: View {
             if case .project(let id) = selection, let project = store.project(id: id) {
                 store.recordOpen(project)
             }
+            // v0.8.26：切换项目/目录时重新扫描文件树，同时保留展开状态。
+            padTreeRefresh += 1
         }
     }
 
@@ -824,9 +830,85 @@ struct HomeView: View {
         }
     }
 
+    /// v0.8.26：有项目上下文时，iPad 左侧栏从项目库切换成该项目的文件树。
+    @ViewBuilder
+    private var padSidebar: some View {
+        if let project = padContextProject {
+            padFileTreeSidebar(project: project)
+        } else {
+            padLibrarySidebar
+        }
+    }
+
+    /// 文件树当前高亮的相对路径（根项目 ""；页面/画廊用所在 rel）。
+    private var padTreeCurrentRel: String? {
+        switch padSelection ?? .home {
+        case .project: return ""
+        case .page(_, let rel), .gallery(_, let rel): return rel
+        case .home: return nil
+        }
+    }
+
+    /// v0.8.26：iPad 项目文件树侧栏（点行打开文件/目录；点箭头只展开收起）。
+    private func padFileTreeSidebar(project: ResearchProject) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { padSelection = .home }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                        Text("全部项目")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回全部项目")
+                Spacer(minLength: 0)
+                Button { padTreeRefresh += 1 } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新文件树")
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+
+            Text(project.name)
+                .font(.system(size: 16, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+
+            Divider()
+
+            FileTreeView(
+                projectID: project.id,
+                expandedPaths: treeExpansion.binding(for: project.id),
+                currentRel: padTreeCurrentRel,
+                refreshKey: "\(padTreeRefresh)",
+                onOpenDirectory: { rel in
+                    padSelection = .gallery(projectID: project.id, rel: rel)
+                },
+                onOpenFile: { file in
+                    store.recordPageOpen(project: project, file: file)
+                    activeDocument = DocumentRoute(project: project, file: file)
+                }
+            )
+        }
+        .background(Color(uiColor: .secondarySystemBackground))
+    }
+
     /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，库级操作
     /// （新建 / 导入 / 设置 / 对话 / 同步）集中在侧栏顶部自定义顶栏的两个按钮。
-    private var padSidebar: some View {
+    private var padLibrarySidebar: some View {
         VStack(spacing: 0) {
             // v0.7.2 自定义顶栏：RF 菜单＋标题＋更多菜单。不再放系统工具条——
             // iPadOS 17 会给侧栏（取消/主要动作）工具条按钮强制套胶囊外框，

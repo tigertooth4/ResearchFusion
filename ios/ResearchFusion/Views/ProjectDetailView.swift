@@ -44,6 +44,10 @@ struct ProjectDetailView: View {
     @State private var showImporter = false
     @State private var importTargetDir = ""
     @State private var isImporting = false
+    /// v0.8.26：iPhone 文件树 sheet（iPad 用 HomeView 左侧文件树）。
+    @State private var showFileTree = false
+    @State private var fileTreePick: FileTreePick?
+    @State private var fileTreeDirectory: FileTreeDirectoryRoute?
 
     private var project: ResearchProject? { store.project(id: projectID) }
 
@@ -147,6 +151,30 @@ struct ProjectDetailView: View {
                 }
                 .accessibilityLabel("更多项目操作")
             }
+            // v0.8.26：iPhone 工具条上直接给「目录」入口。iPad 用左侧栏文件树。
+            if horizontalSizeClass != .regular {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showFileTree = true } label: {
+                        Image(systemName: "list.bullet.indent")
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("目录")
+                }
+            }
+        }
+    }
+
+    /// v0.8.26：文件树 sheet 关闭后再导航（避免 sheet 尚在时压栈）。
+    private func applyFileTreePick() {
+        guard let pick = fileTreePick else { return }
+        fileTreePick = nil
+        switch pick {
+        case .directory(let rel):
+            DispatchQueue.main.async { fileTreeDirectory = FileTreeDirectoryRoute(rel: rel) }
+        case .file(let file):
+            guard let project else { return }
+            DispatchQueue.main.async { activeDocument = DocumentRoute(project: project, file: file) }
         }
     }
 
@@ -182,6 +210,17 @@ struct ProjectDetailView: View {
 
     private var presentationStage: some View {
         interactionStage
+        // v0.8.26：iPhone 文件树 sheet + 选中目录后的推页目标。
+        .sheet(isPresented: $showFileTree, onDismiss: applyFileTreePick) {
+            if let project {
+                FileTreeSheetView(projectID: project.id, currentRel: "") { pick in
+                    fileTreePick = pick
+                }
+            }
+        }
+        .navigationDestination(item: $fileTreeDirectory) { route in
+            SubdirGalleryView(projectID: projectID, dirRel: route.rel, padBar: padBar, padSidebar: padSidebar)
+        }
         .sheet(isPresented: $showIconPicker) {
             if let project { IconPickerSheet(project: project) }
         }
@@ -1482,6 +1521,10 @@ struct SubdirGalleryView: View {
     @State private var activeDocument: DocumentRoute?
     @State private var pendingDeleteNode: FileNode?
     @State private var showImporter = false
+    /// v0.8.26：iPhone 子目录页的文件树 sheet。
+    @State private var showFileTree = false
+    @State private var fileTreePick: FileTreePick?
+    @State private var fileTreeDirectory: FileTreeDirectoryRoute?
     // v0.7.7：排序（名称/导入日期/关联笔记）与派生数据（关联计数、日期缓存）
     @State private var sortKey: String = "name"
     @State private var sortAsc = true
@@ -1812,6 +1855,26 @@ struct SubdirGalleryView: View {
                         .contentShape(Rectangle())
                 }
             }
+            if horizontalSizeClass != .regular {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showFileTree = true } label: {
+                        Image(systemName: "list.bullet.indent")
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("目录")
+                }
+            }
+        }
+        .sheet(isPresented: $showFileTree, onDismiss: applyFileTreePick) {
+            if let project {
+                FileTreeSheetView(projectID: projectID, currentRel: dirRel) { pick in
+                    fileTreePick = pick
+                }
+            }
+        }
+        .navigationDestination(item: $fileTreeDirectory) { route in
+            SubdirGalleryView(projectID: projectID, dirRel: route.rel, padBar: padBar, padSidebar: padSidebar)
         }
         .navigationDestination(item: $activeDocument) { route in
             DocumentView(project: route.project, file: route.file, padBar: padBar, padSidebar: padSidebar)
@@ -1834,6 +1897,18 @@ struct SubdirGalleryView: View {
                     store.notice = "导入失败：\(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    /// v0.8.26：文件树 sheet 关闭后再导航。
+    private func applyFileTreePick() {
+        guard let pick = fileTreePick, let project else { fileTreePick = nil; return }
+        fileTreePick = nil
+        switch pick {
+        case .directory(let rel):
+            DispatchQueue.main.async { fileTreeDirectory = FileTreeDirectoryRoute(rel: rel) }
+        case .file(let file):
+            DispatchQueue.main.async { activeDocument = DocumentRoute(project: project, file: file) }
         }
     }
 

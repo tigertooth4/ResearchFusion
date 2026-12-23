@@ -53,8 +53,6 @@ interface Props {
   projects: ProjectMeta[];
   activeRoot: string | null;
   collapsed: boolean;
-  /** v0.11.89：悬浮停靠坞常驻后，「新建文件」需要先把折叠的侧栏展开（内联输入在树里） */
-  onRevealSidebar: () => void;
   onSelect: (root: string) => void;
   onRenameProject: (root: string, name: string) => void;
   onDeleteProject: (root: string) => void;
@@ -281,6 +279,10 @@ function TreeRows({
         const isBundle = it.kind === "dir" && isBundleDir(it, parentRel);
         const bInfo = isBundle ? bundleInfo(it) : null;
         const showChildren = it.kind === "dir" && ctx.open[it.id] && it.children && (!isBundle || ctx.bundleOpen.has(it.rel));
+        // v0.12.46：原子条目是 bundle——不再提供悬停展开箭头，内部文件只在右键「显示包内容」后出现；
+        // 容器目录（literature/notes 等）仍用箭头展开。
+        const atomicBundle = it.kind === "dir" && isItemNode(it, parentRel);
+        const showChevron = it.kind === "dir" && (it.children?.length ?? 0) > 0 && !atomicBundle;
         return (
           <div key={it.id}>
             <button
@@ -291,7 +293,7 @@ function TreeRows({
               title={
                 it.kind === "dir"
                   ? isItemNode(it, parentRel)
-                    ? `${it.rel}（单击打开默认 Markdown；悬停图标点 > 展开/收起）`
+                    ? `${it.rel}（单击打开默认 Markdown；右键${ctx.bundleOpen.has(it.rel) ? "隐藏" : "显示"}包内容）`
                     : `${it.rel}（单击在右侧打开这层文件夹的列表/画廊；悬停图标点 > 展开/收起）`
                   : it.rel
               }
@@ -307,16 +309,18 @@ function TreeRows({
                         ? <TopDirIcon name={it.name} />
                         : <FolderIcon open={!!ctx.open[it.id]} />}
                   </span>
-                  <button
-                    type="button"
-                    className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
-                    aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
-                    aria-expanded={!!ctx.open[it.id]}
-                    title={isBundle ? (ctx.open[it.id] ? "收起包内容" : "展开包内容") : ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
-                    onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
-                  >
-                    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
-                  </button>
+                  {showChevron && (
+                    <button
+                      type="button"
+                      className={`rf-tree-chevron${ctx.open[it.id] ? " is-open" : ""}`}
+                      aria-label={ctx.open[it.id] ? `收起 ${it.name}` : `展开 ${it.name}`}
+                      aria-expanded={!!ctx.open[it.id]}
+                      title={isBundle ? (ctx.open[it.id] ? "收起包内容" : "展开包内容") : ctx.open[it.id] ? "收起子目录与文件" : "展开子目录与文件"}
+                      onClick={(e) => { e.stopPropagation(); ctx.chevronToggle(it); }}
+                    >
+                      <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
+                    </button>
+                  )}
                 </span>
               ) : (
                 <span className="shrink-0 opacity-70"><FileTypeIcon fileName={it.name} /></span>
@@ -378,7 +382,6 @@ export default function Sidebar(props: Props) {
     projects,
     activeRoot,
     collapsed,
-    onRevealSidebar,
     onSelect,
     onRenameProject,
     onDeleteProject,
@@ -548,7 +551,7 @@ export default function Sidebar(props: Props) {
     // 原子条目（文献/笔记/写作/动画…）：单击名字 → 默认 Markdown，与 v0.12.33 的双击语义一致
     const b = bundleInfo(it);
     if (b.md) onOpenFile(b.md);
-    else onInfo("这个条目里没有默认 Markdown；点图标上的 > 展开后可查看内部文件");
+    else onInfo("这个条目里没有默认 Markdown；右键「显示包内容」可查看内部文件");
   };
 
   const onContext = (e: React.MouseEvent, item: FsItem) => {
@@ -576,7 +579,7 @@ export default function Sidebar(props: Props) {
 
   // v0.11.66：顶部「新建页面」按钮（App 层信号）→ 在活动项目根目录发起新建文件
   // v0.12.3：该按钮已撤除（用户定案，新建走停靠坞），信号线移除——停靠坞「新建文件」
-  // 按钮自管内联输入（onRevealSidebar + setExpandedProjectRoot + beginEdit）。
+  // 按钮自管内联输入；v0.12.47 起停靠坞该按钮也按用户定案撤除（文件树右键新建仍可用）。
 
   const submitEdit = async () => {
     const ed = editing;
@@ -1063,10 +1066,10 @@ export default function Sidebar(props: Props) {
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="9" cy="9" r="7" /><circle cx="15" cy="15" r="7" /></svg>
           </button>
           <button className="notion-tool-button" title="git 快照历史" onClick={onOpenHistory}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></svg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><line x1="6" x2="6" y1="3" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
           </button>
           <button className="notion-tool-button" title="从 Zotero 导入文献" onClick={onImportLiterature}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 13V7" /><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19v18H6.5a2.5 2.5 0 0 1 0-5H20" /></svg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" /></svg>
           </button>
           <button className="notion-tool-button" title="导入手写笔记" onClick={() => {
             if (!activeRoot) return;
@@ -1098,19 +1101,11 @@ export default function Sidebar(props: Props) {
               }
             })();
           }}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M15 3v5a1 1 0 0 0 1 1h5" /><path d="M18 15v6" /><path d="M21 12.356V9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7.355" /><path d="M21 18h-6" /></svg>
           </button>
           {/* v0.12.9：停靠坞撤除「导入文件到项目根目录」按钮（用户定案）——
               导入仍可从文件树右键菜单「导入文件到此处…」进入 */}
-          <button className="notion-tool-button" title="在项目根目录新建文件" onClick={() => {
-            // v0.11.89：停靠坞常驻后，项目行可能折叠、侧栏也可能已收起——
-            // 内联输入框在树里，先展开侧栏与活动项目再落输入框，否则看不到正在输入的文件名
-            onRevealSidebar();
-            if (activeRoot) setExpandedProjectRoot(activeRoot);
-            beginEdit("newFile", "");
-          }}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" /><path d="M9 15h6M12 12v6" /></svg>
-          </button>
+          {/* v0.12.47：按用户定案撤除「在项目根目录新建文件」按钮（新建仍可从文件树右键菜单或新建笔记入口进入） */}
         </div>,
         toolsDockEl,
       )

@@ -3,18 +3,42 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.8.25，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.8.27，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.45（2026-12-23）
+## 当前版本：v0.12.47（2026-12-23）
+
+### 停靠坞图标与按钮调整
+
+- `git 快照历史` 改用 Lucide `git-branch` 图标；`从 Zotero 导入文献` 改用 Lucide `at-sign`；`导入手写笔记` 改用 Lucide `sticky-note-plus`（均用 lucide-static 的 24×24 path、stroke 2、圆角线帽）。
+- 按用户定案移除停靠坞的「在项目根目录新建文件」按钮，同时清理不再使用的 `onRevealSidebar` prop 传递；文件树右键新建、其他停靠坞按钮不变。
+
+## 早前版本：v0.12.46（2026-12-23）
+
+### 原子 bundle 只通过右键显示包内容
+
+- 左侧文件树不再为 `literature/<slug>`、`notes/<日期-标题>` 等原子 bundle 显示鼠标悬浮展开箭头 `>`：它们是原子条目，单击仍打开默认 Markdown，内部文件不再从树箭头展开。顶层 `literature`/`notes` 等容器目录仍保留箭头、可展开。
+- 原子 bundle 的内部文件只在右键「显示包内容」后出现，再次右键可「隐藏包内容」；右键菜单保留「导出…」（Markdown / PDF / 图片 / BibTeX / 全部）以及查看内部文件入口。
+- 画廊的 Bundle 卡片翻面（md / PDF / 图片等 facets）、省略号菜单与「查看 Bundle 内容」抽屉保持不变。
+
+## 早前版本：v0.12.45（2026-12-23）
+
+### iPad 融合稿右侧 note 气泡（iOS v0.8.27）
+
+- iPad 阅读融合稿时，将 `## 读书笔记` 中的 `rf-note` 渲染为正文右侧 248px 气泡轨道：按锚点分组、显示「笔记 · 日期」来源与摘录；每个气泡用 SVG 曲线连回对应正文锚点（节/定理/公式/页码），连续与分页阅读都支持；窗口宽度 ≥760px 时正文与轨道整体居中。
 
 ### 非并排阅读的滚动条贴到窗口右边缘
 
 - 有右侧 note 轨道时，把阅读滚动容器重新铺满整个阅读区：正文页 + 248px note 轨道仍作为 1046px 整体在阅读区居中，视觉位置不变；原生滚动条/滚动手柄现在位于应用窗口最右边缘，不再贴在 note 卡片旁边。
 - 窄窗口的 railNarrow 兜底（note 改文首横排）、并排分栏布局与页面缩放适配保持不变。
+
+### iPhone / iPad 文件树（iOS v0.8.26）
+
+- iPad 宽屏选中项目后，左侧项目库切换为该项目的文件树（返回「全部项目」）；iPhone 在项目/子目录页工具栏新增「目录」入口，以 sheet 打开。
+- 箭头只展开/收起，目录行进入子目录画廊，文件行打开阅读/编辑，原子条目打开默认 Markdown；bundle 不展开内部，可长按「显示包内容」。展开状态持久化到 `rf.tree.expanded.v1`，当前路径自动展开。
 
 ## 早前版本：v0.12.44（2026-12-23）
 

@@ -28,9 +28,25 @@ button { color: var(--accent); background: var(--paper); border: 1px solid var(-
 #page-input { width: 48px; padding: 5px 4px; text-align: center; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 7px; }
 #reader-loading, #reader-error { padding: 60px 24px; text-align: center; color: var(--muted); }
 #reader-error { color: #d44; white-space: pre-wrap; }
-#paper-host { width: min(100%, 900px); margin: 0 auto; padding: 14px 10px calc(40px + env(safe-area-inset-bottom)); }
+#paper-host { position: relative; width: min(100%, 900px); margin: 0 auto; padding: 14px 10px calc(40px + env(safe-area-inset-bottom)); }
 .paper-page { position: relative; margin: 0 auto 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 16px rgba(0,0,0,.05); overflow: clip; scroll-margin-top: 64px; content-visibility: auto; contain-intrinsic-size: auto 900px; }
 .paper-page-body { padding: 26px clamp(18px, 5vw, 58px) 30px; font-size: calc(17px * var(--reader-scale)); line-height: 1.72; overflow-wrap: break-word; }
+/* v0.8.27：融合稿右侧 note 气泡 — 正文（含左右 10px 边距）+ 248px 轨道作为一个整体居中。
+   host 总宽 1180；左侧 10 + 正文 884 + 间距 28 + 轨道 248 + 右侧 10 = 1180。 */
+#paper-host.has-note-rail { width: min(100%, 1180px); padding-right: 286px; }
+#paper-host.has-note-rail .paper-page-body { padding-left: clamp(18px, 3.2vw, 44px); padding-right: clamp(18px, 3.2vw, 44px); }
+.mobile-page-anchor { height: 0; }
+.mobile-note-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
+.mobile-note-links path { fill: none; stroke: var(--accent); stroke-width: 1.1; stroke-opacity: .38; }
+.mobile-note-links circle { fill: var(--accent); fill-opacity: .55; }
+.mobile-note-rail { position: absolute; top: 0; right: 10px; width: 248px; pointer-events: none; z-index: 2; }
+.mobile-note-group { position: absolute; left: 0; right: 0; pointer-events: auto; }
+.mobile-note-anchor { margin-bottom: 3px; padding-bottom: 1px; border-bottom: 1px dashed var(--line); color: var(--muted); font-size: 10px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-note-card { display: block; width: 100%; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 7%, var(--paper)); color: var(--ink); font-size: 12px; line-height: 1.5; text-align: left; }
+.mobile-note-src { display: block; margin-bottom: 3px; color: var(--muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-note-body { display: block; max-height: 220px; overflow: hidden; }
+.mobile-note-body p { margin: .3em 0; text-indent: 0; }
+.mobile-note-more { padding-left: 4px; color: var(--muted); font-size: 10px; }
 .paper-page-body p { margin: .68em 0; }
 .paper-page-body h1, .paper-page-body h2, .paper-page-body h3, .paper-page-body h4 { color: var(--ink); line-height: 1.32; scroll-margin-top: 68px; }
 .paper-page-body h1 { font-size: 1.85em; margin: .3em 0 .7em; }

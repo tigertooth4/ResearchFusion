@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA2300000000000000000002 /* Views/FileTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2300000000000000000001 /* Views/FileTreeView.swift */; };
 		1005ED481B650994AFD22821 /* Views/ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34D046368B7AB6B4BA23A0AA /* Views/ProjectDetailView.swift */; };
 		1367B49A828FDB32D2E32B02 /* Views/LibrarySheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1A2D590F933EF2CA5F817B /* Views/LibrarySheets.swift */; };
 		1A9A9CD5600FD7B8CC01C649 /* Views/DocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83BB46D40B5E592DF341411 /* Views/DocumentView.swift */; };
@@ -34,6 +35,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AA2300000000000000000001 /* Views/FileTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/FileTreeView.swift; sourceTree = "<group>"; };
 		0F89B18E63F571D12B4305A6 /* ResearchFusionCore/build/ResearchFusionCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ResearchFusionCore/build/ResearchFusionCore.xcframework; sourceTree = "<group>"; };
 		107027595D4B3E4D66873428 /* Services/SearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SearchService.swift; sourceTree = "<group>"; };
 		1BA439AD18C890F697F736C5 /* Services/LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/LibraryStore.swift; sourceTree = "<group>"; };
@@ -109,6 +111,7 @@
 				107027595D4B3E4D66873428 /* Services/SearchService.swift */,
 				E83BB46D40B5E592DF341411 /* Views/DocumentView.swift */,
 				7C6D1AC2E6EE5B6B4A961364 /* Views/HomeView.swift */,
+				AA2300000000000000000001 /* Views/FileTreeView.swift */,
 				8F1A2D590F933EF2CA5F817B /* Views/LibrarySheets.swift */,
 				5C301B22AF0C71E2C6C4D2E0 /* Views/LibrarySyncSheet.swift */,
 				34D046368B7AB6B4BA23A0AA /* Views/ProjectDetailView.swift */,
@@ -207,6 +210,7 @@
 				5811B82554EAB7AD2F4D5639 /* Services/SearchService.swift in Sources */,
 				1A9A9CD5600FD7B8CC01C649 /* Views/DocumentView.swift in Sources */,
 				AF20D9ECB197068E72C3D485 /* Views/HomeView.swift in Sources */,
+				AA2300000000000000000002 /* Views/FileTreeView.swift in Sources */,
 				1367B49A828FDB32D2E32B02 /* Views/LibrarySheets.swift in Sources */,
 				6DA2244B4D11067F2C6C3D9A /* Views/LibrarySyncSheet.swift in Sources */,
 				1005ED481B650994AFD22821 /* Views/ProjectDetailView.swift in Sources */,
@@ -252,7 +256,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.25;
+				MARKETING_VERSION = 0.8.27;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",
@@ -294,7 +298,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.8.25;
+				MARKETING_VERSION = 0.8.27;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",

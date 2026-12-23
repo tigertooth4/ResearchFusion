@@ -79,7 +79,7 @@ MyProject/                          ← git 仓库根
         └── main.pdf                # 成品（LaTeX 终稿或 Typst）
 ```
 
-设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.researchfusion/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；旧项目中的 `.research-hub/` 继续兼容；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余派生目录内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。⑦ **文件树交互（v0.12.44 修订，2026-12-23）**：鼠标悬停目录/条目图标时显示 `>` 按钮，**只有点击该按钮才展开/收起该层目录**（不自动展开）；**点击容器目录名（顶层 literature/notes 等）**则在右侧主界面用列表或画廊方式显示这层目录的内容；**点击原子条目（bundle）目录名**（literature/notes/writing/animations 等）直接打开其默认 Markdown（文献优先 `<slug>-fusion.md`；无默认稿时提示用图标上的 `>` 展开）；**点击普通 Markdown 文件名**打开对应文档（若当前在画廊则回到编辑/阅读视图）。右键「显示/隐藏包内容」仍可直接开关；画廊把条目当卡片（内部走「查看 Bundle 内容」抽屉），最近/搜索等显式入口不受此限。
+设计原则：① 原子单位（文献/笔记/稿件/动画）一律子目录，整体移动、同步、删除不碎；② 目录名固定英文（管线依赖），内容文件名随意（中文友好）；`animations/` 为**可选目录**——按项目需要创建（教学备课、自学专题最常用），存概念/定理的 manim 动画：脚本源码 + 渲染 mp4 + 说明.md 同目录，可被笔记与写作稿相对链接引用、被 AI 问答检索；③ `.researchfusion/` 集中放派生数据（索引、缓存），git 与 WebDAV 均排除、随时可重建；旧项目中的 `.research-hub/` 继续兼容；④ `references.bib` 由各篇 `entry.bib` 聚合派生，不手改；⑤ `project.md` 是 AI 的"项目说明书"，问答与 Agent 先读它；⑥ **例外**：`.research-hub/skills/` 存放项目级 AI 技能（用户新建的 skill），属有价值创作——gitignore 精确例外，git 与 WebDAV 均同步，其余派生目录内容仍排除。`.git/` 仅本地，WebDAV 同步时排除。⑦ **文件树交互（v0.12.46 修订，2026-12-23）**：鼠标悬停**容器目录**（顶层 literature/notes 等）的图标时显示 `>` 按钮，**只有点击该按钮才展开/收起该层目录**（不自动展开）；**点击容器目录名**则在右侧主界面用列表或画廊方式显示这层目录的内容。**原子条目（bundle 目录，如 literature/<slug>、notes/<日期-标题>）不显示悬停展开箭头**，作为原子单位整体呈现：单击目录名直接打开其默认 Markdown（文献优先 `<slug>-fusion.md`；无默认稿时提示右键「显示包内容」）；内部 `.md` / `.pdf` / 图片等是同一 bundle 的不同呈现形式，走画廊卡片的 facets 翻面或「查看 Bundle 内容」抽屉。只有**右键「显示包内容」**后其内部文件才出现在树中（再次右键「隐藏包内容」收起，显示内容时 bundle 行仍无箭头）。右键菜单保留「导出…」（Markdown / PDF / 图片 / BibTeX / 全部）与查阅内部文件入口。**点击普通 Markdown 文件名**打开对应文档（若当前在画廊则回到编辑/阅读视图）。最近/搜索等显式入口不受此限。
 
 ## 3.1 文件存储细节（已定案）
 
@@ -212,6 +212,14 @@ MyProject/                          ← git 仓库根
 - [x] 跨内核对象交换格式：沿用 TinyTalk 方案（共享函数表 + SharedObject IR），代码可移植
 
 ## 10. 版本构建进度
+
+- **停靠坞图标调整 v0.12.47（已完成 2026-12-23）**：桌面端停靠坞「git 快照历史」按钮改内联 Lucide `git-branch` SVG 路径；「从 Zotero 导入文献」改 Lucide `at-sign`；「导入手写笔记」改 Lucide `sticky-note-plus`（lucide-static 最新版的 path 数据，24×24、stroke 2、圆角线帽）；按用户要求删除「在项目根目录新建文件」按钮，并移除不再使用的 `onRevealSidebar` prop 及 App 中对应传递。其余按钮与图标不变。
+
+- **原子 bundle 去掉文件树悬浮展开箭头 v0.12.46（已完成 2026-12-23）**：`Sidebar.tsx` 的 TreeRows 用 `isItemNode` 判断原子 bundle（如 literature/<slug>、notes/<日期-标题>）后不再渲染 `.rf-tree-chevron`（悬停也不再出现 `>`），容器目录（literature/notes 等）的箭头保留。原子 bundle 的内部文件仅在右键「显示包内容」后出现（toggleBundleOpen 同步 tree open 状态），右键「导出…」各格式与「查看 Bundle 内容」/画廊卡片 facets 翻面不变。title 提示与无默认稿提示改为引导右键「显示包内容」。验证：tsc + Vite build 通过；WKWebView demo 中 literature 容器有 chevron、lsv2024 bundle 无 chevron、无默认稿；右键菜单出现「打开文稿/导出…/显示包内容」，点击后内层 lsv2024-fusion.md 行出现且 bundle 行仍无 chevron。
+
+- **iPad 融合稿右侧 note 气泡与连线 v0.8.27（已完成 2026-12-23）**：`ios/ReaderSrc/mobile-entry.ts` 新增 `parseFusionBubbles`（与 Rust `parse_fusion_bubbles` 同规则）、`annotateRefAnchors`（与桌面同一套 `data-ref-anchor`：节号→sec、定理类块→thm、公式编号→eq）、`findNoteAnchor`（page:N 走 `.paper-page[data-page-no]` / 新增连续模式零高 `data-page-anchor`）、`setupMobileNoteRail`。按锚点分组生成 `.mobile-note-rail` + `.mobile-note-group`，同组最多 3 张卡片并显示「还有 n 处引用」，找不到精确锚点时按 thm/eq/sec/page 同编号回退并标注「位置已变动」；SVG `.mobile-note-links` 曲线从锚点右缘连到卡片左缘，ResizeObserver+resize 在滚动/缩放后重排；宽度 ≥760px 加 `#paper-host.has-note-rail`（1180 = 左右 10 + 正文 884 + 间距 28 + 轨道 248 + 右 10，整体居中），连续/分页均已验证 3 个气泡、3 条连线、30 个锚点。涉及 `mobile-entry.ts` / `mobile.css` 及生成的 `Resources/Reader/reader.bundle.js` / `mobile.css`。
+
+- **iPhone / iPad 文件树 v0.8.26（已完成 2026-12-23）**：iPad 宽屏选中项目后左侧侧栏切为文件树（「‹ 全部项目」返回项目库）；iPhone 项目/子目录页工具栏新增「目录」sheet。新建 `FileTreeView.swift`（`FileTreeView` / `FileTreeSheetView` / `FileTreeExpansionStore` / `FileTreeDirectoryRoute`），复用 `ProjectRepository.scan`。交互与桌面 v0.12.44 对齐：44pt 箭头只展开/收起（展开动画 + 触觉 + 无障碍标签），目录/文件行名点击打开——普通目录 push `SubdirGalleryView`，普通文件打开编辑/阅读，原子条目打开默认 Markdown；bundle 不展开内部（长按菜单「显示包内容」），空目录无箭头。展开状态按项目 UUID 存 `rf.tree.expanded.v1`，`currentRel` 的祖先自动展开；切换 `padSelection` 时 `padTreeRefresh` 重扫、可手动刷新。
 
 - **非并排 note 轨道滚动条贴窗口右边缘 v0.12.45（已完成 2026-12-23）**：`has-note-rail` 下 `.paper-scroll` 改为铺满阅读区（flex:1、width:auto），正文+248px note 轨道的 1046px 整体仍居中（用 `max(0px, calc((100% - 1046px) / 2))` 作左侧 margin 与 note-card-rail right），因此内容位置不变、原生滚动条/滚动手柄移到应用窗口右边缘。
 

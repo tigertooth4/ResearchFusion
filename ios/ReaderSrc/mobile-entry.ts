@@ -1,5 +1,5 @@
 import { renderPaper, postProcessPaper, type PaperPage, type PaperSymbols } from "../../app/src/lib/paper";
-import { hydrateImages } from "../../app/src/lib/markdownRender";
+import { hydrateImages, renderMdHtml } from "../../app/src/lib/markdownRender";
 import { frontMatterEditText, splitFrontMatter } from "../../app/src/lib/frontMatter";
 import { citeKeyOfRel } from "../../app/src/lib/citeKey";
 import { originalPdfPageDataUrl } from "./mobileBridge";
@@ -351,8 +351,270 @@ function createPagedArticle(page: PaperPage, payload: RenderPayload): { article:
   return { article, body };
 }
 
+// —— v0.8.27：融合稿右侧 note 气泡 + 锚点连线（对齐桌面 `note-card-rail` / 并排连线） ——
+
+interface FusionBubble {
+  note: string;
+  coord: string | null;
+  excerpt: string;
+}
+
+/** 与桌面 `parse_fusion_bubbles` 相同的数据源：只认 `## 读书笔记` 段内的 `<!-- rf-note {...} -->`。 */
+function parseFusionBubbles(source: string): FusionBubble[] {
+  const lines = source.split(/\r?\n/);
+  const out: FusionBubble[] = [];
+  let inSection = false;
+  let i = 0;
+  while (i < lines.length) {
+    const t = lines[i].trim();
+    if (t === "## 读书笔记") {
+      inSection = true;
+      i += 1;
+      continue;
+    }
+    if (inSection && t.startsWith("## ")) inSection = false;
+    if (inSection && t.startsWith("<!-- rf-note ") && t.endsWith("-->")) {
+      try {
+        const value = JSON.parse(t.slice("<!-- rf-note ".length, -3).trim()) as {
+          note?: unknown;
+          coord?: unknown;
+        };
+        const note = typeof value.note === "string" ? value.note : "";
+        const coord = typeof value.coord === "string" ? value.coord : null;
+        const excerpt: string[] = [];
+        let j = i + 1;
+        while (j < lines.length) {
+          const line = lines[j].trimEnd();
+          if (line.startsWith("> ")) excerpt.push(line.slice(2));
+          else if (line === ">") excerpt.push("");
+          else break;
+          j += 1;
+        }
+        if (note) out.push({ note, coord, excerpt: excerpt.join("\n") });
+        i = j;
+        continue;
+      } catch {
+        // 非法 JSON 的注释在桌面端同样被忽略。
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+/** 给 节/定理/公式 锚点打 data-ref-anchor（页锚用 data-page-no / data-page-anchor）。 */
+function annotateRefAnchors(scroller: HTMLElement) {
+  for (const h of Array.from(scroller.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"))) {
+    if (h.dataset.refAnchor) continue;
+    const m = h.textContent?.trim().match(/^(\d+(?:\.\d+)*)\s*[.、]?\s+\S/);
+    if (m) h.dataset.refAnchor = `sec:${m[1]}`;
+  }
+  for (const b of Array.from(scroller.querySelectorAll<HTMLElement>(".pb-block"))) {
+    if (b.dataset.refAnchor) continue;
+    const t = b.querySelector(".pb-block-title")?.textContent ?? "";
+    const m = t.match(/^(?:定理|引理|命题|推论|定义|结论|Theorem|Lemma|Proposition|Corollary|Definition|Claim|Fact)\s*(\d+(?:\.\d+)*)/i);
+    if (m) b.dataset.refAnchor = `thm:${m[1]}`;
+  }
+  for (const p of Array.from(scroller.querySelectorAll<HTMLElement>(".paper-page-body > p, .paper-page-body > div"))) {
+    if (p.dataset.refAnchor) continue;
+    const t = p.textContent?.trimEnd() ?? "";
+    const m = t.match(/\((\d{1,3}(?:\.\d{1,3})?)\)\s*$/);
+    if (m && (p.querySelector(".eqno") || p.querySelector(".katex-display"))) {
+      p.dataset.refAnchor = `eq:${m[1]}`;
+    }
+  }
+}
+
+function noteAnchorLabel(coord: string): string {
+  const kind = coord.split(":")[0] ?? "";
+  const value = coord.split(":")[1] ?? "";
+  const labels: Record<string, string> = {
+    thm: "定理", lem: "引理", cor: "推论", prop: "命题", def: "定义", ass: "假设",
+    rem: "注记", eg: "例", exa: "例题", sec: "§", eq: "", page: "第",
+  };
+  if (kind === "sec") return `§${value}`;
+  if (kind === "eq") return `(${value})`;
+  if (kind === "page") return `第 ${value} 页`;
+  if (labels[kind]) return `${labels[kind]} ${value}`;
+  return coord;
+}
+
+function findNoteAnchor(host: HTMLElement, key: string): HTMLElement | null {
+  if (key.startsWith("page:")) {
+    const no = key.slice(5);
+    return host.querySelector<HTMLElement>(`.paper-page[data-page-no="${CSS.escape(no)}"]`)
+      ?? host.querySelector<HTMLElement>(`[data-page-anchor="${CSS.escape(no)}"]`);
+  }
+  return host.querySelector<HTMLElement>(`[data-ref-anchor="${CSS.escape(key)}"]`)
+    ?? host.querySelector<HTMLElement>(`[data-block-label="${CSS.escape(key)}"]`);
+}
+
+interface PlacedNoteGroup {
+  key: string;
+  label: string;
+  drifted: boolean;
+  anchor: HTMLElement;
+  notes: FusionBubble[];
+}
+
+/**
+ * 在融合稿右侧渲染气泡轨道：按锚点分组、绝对定位避免重叠、每个气泡用 SVG 曲线连回正文锚点。
+ * 只读取 `payload.source` 里的 rf-note；不改动正文。
+ */
+function setupMobileNoteRail(host: HTMLElement, source: string): (() => void) | null {
+  const bubbles = parseFusionBubbles(source);
+  if (bubbles.length === 0) return null;
+
+  const groupsByKey = new Map<string, PlacedNoteGroup>();
+  const seen = new Set<string>();
+  for (const bubble of bubbles) {
+    if (!bubble.coord) continue;
+    const direct = findNoteAnchor(host, bubble.coord);
+    let key = bubble.coord;
+    let anchor = direct;
+    let drifted = false;
+    if (!anchor) {
+      const kind = bubble.coord.split(":")[0];
+      const value = bubble.coord.split(":")[1];
+      if (value) {
+        for (const fallbackKind of ["thm", "eq", "sec", "page"]) {
+          if (fallbackKind === kind) continue;
+          const candidate = findNoteAnchor(host, `${fallbackKind}:${value}`);
+          if (candidate) {
+            key = `${fallbackKind}:${value}`;
+            anchor = candidate;
+            drifted = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!anchor) continue;
+    const dedupe = `${key}\u0000${bubble.note}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    const existing = groupsByKey.get(key);
+    if (existing) {
+      existing.notes.push(bubble);
+    } else {
+      groupsByKey.set(key, {
+        key, label: noteAnchorLabel(key), drifted, anchor, notes: [bubble],
+      });
+    }
+  }
+  if (groupsByKey.size === 0) return null;
+
+  const rail = document.createElement("aside");
+  rail.className = "mobile-note-rail";
+  rail.setAttribute("aria-label", "我的笔记");
+  const links = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  links.setAttribute("class", "mobile-note-links");
+  links.setAttribute("aria-hidden", "true");
+  rail.appendChild(links);
+  for (const group of groupsByKey.values()) {
+    const el = document.createElement("div");
+    el.className = "mobile-note-group";
+    el.dataset.anchorKey = group.key;
+    const head = document.createElement("div");
+    head.className = "mobile-note-anchor";
+    head.textContent = group.drifted ? `${group.label}（位置已变动）` : group.label;
+    el.appendChild(head);
+    for (const bubble of group.notes.slice(0, 3)) {
+      const card = document.createElement("div");
+      card.className = "mobile-note-card";
+      card.dataset.noteRel = bubble.note;
+      const src = document.createElement("span");
+      src.className = "mobile-note-src";
+      src.textContent = `笔记 · ${bubble.note.split("/").slice(-2, -1)[0] ?? ""}`;
+      const body = document.createElement("span");
+      body.className = "mobile-note-body";
+      body.innerHTML = renderMdHtml(bubble.excerpt);
+      card.append(src, body);
+      el.appendChild(card);
+    }
+    if (group.notes.length > 3) {
+      const more = document.createElement("div");
+      more.className = "mobile-note-more";
+      more.textContent = `还有 ${group.notes.length - 3} 处引用`;
+      el.appendChild(more);
+    }
+    rail.appendChild(el);
+  }
+  host.appendChild(rail);
+
+  let layoutRaf = 0;
+  const layout = () => {
+    layoutRaf = 0;
+    if (!rail.isConnected) return;
+    const hostRect = host.getBoundingClientRect();
+    let previousBottom = -8;
+    for (const el of Array.from(rail.querySelectorAll<HTMLElement>(".mobile-note-group"))) {
+      const group = groupsByKey.get(el.dataset.anchorKey ?? "");
+      if (!group) continue;
+      const anchorRect = group.anchor.getBoundingClientRect();
+      const wanted = anchorRect.top - hostRect.top;
+      const top = Math.max(0, wanted, previousBottom + 8);
+      el.style.top = `${top}px`;
+      previousBottom = top + el.offsetHeight;
+    }
+    links.replaceChildren();
+    links.setAttribute("viewBox", `0 0 ${host.clientWidth} ${host.offsetHeight}`);
+    links.setAttribute("width", String(host.clientWidth));
+    links.setAttribute("height", String(host.offsetHeight));
+    for (const el of Array.from(rail.querySelectorAll<HTMLElement>(".mobile-note-group"))) {
+      const group = groupsByKey.get(el.dataset.anchorKey ?? "");
+      if (!group) continue;
+      const anchorRect = group.anchor.getBoundingClientRect();
+      const x1 = anchorRect.right - hostRect.left;
+      const y1 = anchorRect.top - hostRect.top + Math.min(anchorRect.height, 28) / 2;
+      for (const card of Array.from(el.querySelectorAll<HTMLElement>(".mobile-note-card"))) {
+        const rect = card.getBoundingClientRect();
+        const x2 = rect.left - hostRect.left;
+        const y2 = rect.top - hostRect.top + Math.min(rect.height, 48) / 2;
+        if (x2 <= x1 + 2) continue;
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${x1} ${y1} C ${x1 + 24} ${y1}, ${x2 - 24} ${y2}, ${x2} ${y2}`);
+        links.appendChild(path);
+        const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        dot.setAttribute("cx", String(x1));
+        dot.setAttribute("cy", String(y1));
+        dot.setAttribute("r", "2.5");
+        links.appendChild(dot);
+      }
+    }
+  };
+  const schedule = () => {
+    if (layoutRaf) return;
+    layoutRaf = requestAnimationFrame(layout);
+  };
+  const applyWidth = () => {
+    const wide = window.innerWidth >= 760;
+    host.classList.toggle("has-note-rail", wide);
+    rail.style.display = wide ? "" : "none";
+    links.style.display = wide ? "" : "none";
+    if (wide) schedule();
+  };
+  const observer = new ResizeObserver(schedule);
+  observer.observe(host);
+  window.addEventListener("resize", applyWidth);
+  applyWidth();
+  schedule();
+
+  return () => {
+    cancelAnimationFrame(layoutRaf);
+    observer.disconnect();
+    window.removeEventListener("resize", applyWidth);
+    host.classList.remove("has-note-rail");
+    rail.remove();
+  };
+}
+
+let disposeMobileNoteRail: (() => void) | null = null;
+
 window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
+  disposeMobileNoteRail?.();
+  disposeMobileNoteRail = null;
   try {
     const identity = `${payload.root}\0${payload.baseRel}`;
     if (identity !== documentIdentity) {
@@ -394,7 +656,10 @@ window.renderMobileMarkdown = async (payload) => {
       article.className = "paper-page paper-continuous";
       const body = document.createElement("div");
       body.className = "paper-page-body md-preview";
-      body.innerHTML = doc.pages.map((page) => page.html).join("\n");
+      // 连续模式也提供 page 锚点（桌面页锚用 data-page-no；这里补一个零高标记）。
+      body.innerHTML = doc.pages
+        .map((page) => `<div class="mobile-page-anchor" data-page-anchor="${page.no}" aria-hidden="true"></div>${page.html}`)
+        .join("\n");
       article.appendChild(body);
       fragment.appendChild(article);
       rootEls.push(body);
@@ -406,6 +671,9 @@ window.renderMobileMarkdown = async (payload) => {
     // v0.8.2：绑定围栏折叠点击，并按已记状态恢复（翻页/重渲染不丢失）
     bindFoldToggles(host);
     applyFoldedState(host);
+    // v0.8.27：给 节/定理/公式 打锚点后，渲染融合稿右侧的 note 气泡与连线。
+    annotateRefAnchors(host);
+    disposeMobileNoteRail = setupMobileNoteRail(host, payload.source);
     const pageInput = document.getElementById("page-input") as HTMLInputElement;
     pageInput.max = String(Math.max(1, doc.pages.length));
     document.getElementById("page-form")!.hidden = !paged;
