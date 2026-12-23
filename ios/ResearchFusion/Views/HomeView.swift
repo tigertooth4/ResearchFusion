@@ -1615,7 +1615,7 @@ struct HomeView: View {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 17, weight: .semibold))
                         .frame(height: 20)
-                        .rotationEffect(.degrees(p * 360))
+                        .rotationEffect(.degrees(-p * 360))
                 }
             } else {
                 Image(systemName: "arrow.triangle.2.circlepath")

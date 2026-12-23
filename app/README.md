@@ -3,13 +3,22 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.8.22，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.8.23，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.12.39（2026-12-22）
+## 当前版本：v0.12.40（2026-12-23）
+
+### 并排阅读与同步体验修复（iOS v0.8.23）
+
+- 同步按钮默认改为**逆时针**旋转（桌面 CSS 与 iOS 悬浮条一致）。
+- 左侧文件树移除 120ms 悬停背景过渡，展开多层目录后快速移动指针时不再出现高亮行滞留在指针上方的观感。
+- 并排联动视图把「正文 + 右侧笔记气泡栏」作为一个整体在阅读区居中：正文滚动区块由 816px 起并参加整体居中，气泡栏不再把正文单独挤偏；窄窗口仍可收缩。
+- 并排气泡栏新增「刷新」按钮，只重新读取 `note_cards`，不重排正文；在笔记标签保存（`refreshTree` 递增）或窗口重新获得焦点时自动刷新，外部修改笔记链接后返回窗口也能看到新气泡。
+
+## 早前版本：v0.12.39（2026-12-22）
 
 ### 无感 WebDAV 同步 + 三端本地 git 快照（iOS v0.8.22）
 

@@ -1,8 +1,14 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.22**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.23**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.22（2026-12-22）
+## 当前版本：v0.8.23（2026-12-23）
+
+### 同步图标旋转方向
+
+- 悬浮条同步图标改为逆时针旋转，与桌面端一致（其余并排阅读/文件树修复为桌面端界面问题）。
+
+## 早前版本：v0.8.22（2026-12-22）
 
 ### 无感 WebDAV 同步 + 本地 git 快照
 

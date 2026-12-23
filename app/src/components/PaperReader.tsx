@@ -86,6 +86,8 @@ interface Props {
   lookupCite?: (slug: string) => Promise<ZoteroItem | null>;
   /** v0.11.57：浮窗「拉取到项目」→ 按数据源导入（EditorPane 注入，负责刷目录树与提示）；返回入库文献 md 路径 */
   pullCiteItem?: (slug: string, item: ZoteroItem) => Promise<string | null>;
+  /** v0.12.40：项目文件树刷新计数——note 里的链接更新后同步刷新并排气泡 */
+  refreshTree?: number;
 }
 
 // —— v0.10.55 被引卡片栏：把笔记锚点标注到 DOM 并计算右側卡片位置 ——
@@ -174,8 +176,10 @@ function foldKeyOf(el: Element): string {
   return "";
 }
 
-export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteFm, fontSize, appDark, onChange, onOpenNote, lookupCite, pullCiteItem }: Props) {
+export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteFm, fontSize, appDark, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree }: Props) {
   const doc: PaperDoc = useMemo(() => renderPaper(md), [md]);
+  /** v0.12.40：手动的「刷新」只重新读取 note 气泡，不重排/重读论文正文。 */
+  const [noteReload, setNoteReload] = useState(0);
   const [symbols, setSymbols] = useState<PaperSymbols>(doc.symbols);
   // v0.10.68：@slug 悬停详情查找表（项目文献候选；root 变化时刷新）
   const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(mentionCacheMap ?? new Map());
@@ -448,7 +452,14 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     return () => {
       dead = true;
     };
-  }, [root, rel, doc]);
+  }, [root, rel, doc, refreshTree, noteReload]);
+
+  // v0.12.40：从别的 app / 笔记窗口回到本窗口时，再读一次 note 链接（外部编辑也可自动刷新）。
+  useEffect(() => {
+    const onFocus = () => setNoteReload((n) => n + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   // 渲染后：标注锚点 + 计算轨道位置（窗口宽度变化会重排，需重算）
   const layoutCards = useCallback(() => {
@@ -1039,6 +1050,8 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           </div>
         )}
 
+        {/* v0.12.40：正文与并排气泡栏作为一个整体居中，不再让正文单方面靠左 */}
+        <div className={`paper-split-body${splitOn ? " is-split" : ""}`}>
         {/* —— 分页正文（连续滚动） —— */}
         {/* zoom 作用在滚动容器上：内容整体等比重排（WebKit/Chromium 原生支持），
             滚动条行程随缩放自动正确；悬浮卡在本容器外不受缩放影响 */}
@@ -1161,7 +1174,18 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           <aside className="note-split">
             <div className="note-split-head">
               我的笔记
-              <span className="note-split-count">{noteCardList.length} 处引用</span>
+              <span className="note-split-actions">
+                <span className="note-split-count">{noteCardList.length} 处引用</span>
+                <button
+                  type="button"
+                  className="note-split-refresh"
+                  onClick={() => setNoteReload((n) => n + 1)}
+                  title="重新读取笔记中的链接与气泡"
+                  aria-label="刷新笔记气泡"
+                >
+                  刷新
+                </button>
+              </span>
             </div>
             {noteCardList.length === 0 && (
               <div className="note-split-empty">
@@ -1217,6 +1241,7 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
             </div>
           </aside>
         )}
+        </div>
         {splitOn && splitLink && (
           <svg className="note-split-links" aria-hidden="true">
             <path

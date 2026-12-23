@@ -3581,6 +3581,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             md={readMd}
             root={project.root}
             rel={active}
+            refreshTree={refreshTree}
             fontSize={editorFontSize}
             appDark={appDark}
             onChange={applyFrontMatterChange}
