@@ -9,6 +9,8 @@ declare global {
         rfCite?: { postMessage(slug: string): void };
         /** 原生 PDFKit 按 Markdown 同目录的原稿渲染指定页，返回 JPEG data URL。 */
         rfPDF?: { postMessage(message: { root: string; rel: string; page: number }): Promise<unknown> };
+        /** v0.9.1：iPad 选区工具条/高亮/评注等落盘动作由 Rust 核心在同一项目内完成。 */
+        rfReaderAction?: { postMessage(message: Record<string, unknown>): Promise<unknown> };
       };
     };
   }

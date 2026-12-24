@@ -6,17 +6,23 @@
 
 mod adjudicate;
 mod agent;
+mod audit;
 mod dav;
 mod davsync;
 mod engine;
 mod envseg;
 mod evidence;
 mod imaging;
+mod jobs;
 mod notepdf;
 mod ocr_quality;
+mod proposals;
+mod refanchor;
 mod search;
 mod segment;
 mod structpipe;
+mod templates;
+mod terms;
 mod zotweb;
 
 use chrono::Local;
@@ -2406,6 +2412,10 @@ struct NoteCard {
   drifted: bool,
   /** 引用所在块（≤12 行 markdown） */
   excerpt: String,
+  /** v0.13.0 Phase 0：统一证据锚点（目标文档当前 block 的 quote/prefix/suffix/hash）。
+   *  文件级引用与无法定位的引用为 None；旧 coord-only 引用在读取时按当前锚点行补齐。 */
+  #[serde(skip_serializing_if = "Option::is_none")]
+  evidence: Option<refanchor::EvidenceRef>,
 }
 
 /// 从 front matter 里解析已有 refs 行（与 inject_fm_refs 的写出格式同配）。
@@ -2733,6 +2743,12 @@ fn note_cards(root: String, rel: String) -> Result<Vec<NoteCard>, String> {
                 None => (None, String::new(), false),
                 Some(c) => resolve_anchor(c, &anchors),
             };
+            let evidence = anchor.as_deref().and_then(|a| {
+                anchors
+                    .iter()
+                    .find(|(k, _)| k == a)
+                    .and_then(|(_, ln)| refanchor::evidence_at_line(&rel, a, &target_text, *ln))
+            });
             let excerpt = excerpt_for_ref(&text, slug);
             out.push(NoteCard {
                 note_rel: note_rel.clone(),
@@ -2741,15 +2757,45 @@ fn note_cards(root: String, rel: String) -> Result<Vec<NoteCard>, String> {
                 anchor_label,
                 drifted,
                 excerpt,
+                evidence,
             });
         }
     }
     // v0.12.29：融合稿「读书笔记」自动块里的笔记气泡（notes_autolink 写入；笔记原文不动）
-    for (note_rel, coord, excerpt) in parse_fusion_bubbles(&target_text) {
-        let (anchor, anchor_label, drifted) = match coord {
+    for (note_rel, coord, excerpt, stored_evidence) in parse_fusion_bubbles(&target_text) {
+        let (mut anchor, mut anchor_label, mut drifted) = match coord.clone() {
             Some(c) => resolve_anchor(&c, &anchors),
             None => (None, String::new(), false),
         };
+        // v0.13.0 EvidenceRef：旧 coord 命中失败时，用 bubble 里保存的 quote 做重定位；
+        // 重定位成功（Relocated）即把 anchor 刷到新位置，UI 不再显示「位置已变动」。
+        let mut evidence = stored_evidence;
+        if let Some(ev) = evidence.clone() {
+            if anchor.is_none() {
+                let r = refanchor::resolve_evidence(&target_text, &ev, &anchors);
+                match r.status {
+                    refanchor::RefStatus::Relocated => {
+                        if let Some(nb) = r.refreshed.as_ref() {
+                            anchor = Some(nb.block_id.clone());
+                            anchor_label = coord_label(&nb.block_id);
+                            drifted = false;
+                        }
+                    }
+                    refanchor::RefStatus::Found => {
+                        drifted = false;
+                    }
+                    refanchor::RefStatus::Drifted => {}
+                }
+            }
+        }
+        if evidence.is_none() {
+            evidence = anchor.as_deref().and_then(|a| {
+                anchors
+                    .iter()
+                    .find(|(k, _)| k == a)
+                    .and_then(|(_, ln)| refanchor::evidence_at_line(&rel, a, &target_text, *ln))
+            });
+        }
         if out.iter().any(|x| x.note_rel == note_rel && x.anchor == anchor) {
             continue; // 与笔记 front matter refs 重复时只保留一份
         }
@@ -2760,6 +2806,7 @@ fn note_cards(root: String, rel: String) -> Result<Vec<NoteCard>, String> {
             anchor_label,
             drifted,
             excerpt,
+            evidence,
         });
     }
     // 排序：有锚点的按锚点、文件级置后；同锚点按笔记路径
@@ -2904,6 +2951,8 @@ struct AutolinkNote {
     bubbles: usize,
     /// 本次是否改动了融合稿
     changed: bool,
+    /// v0.13.0：是否已转为待审提案（未直接写盘）
+    proposed: bool,
     reason: String,
 }
 
@@ -2913,6 +2962,8 @@ struct AutolinkReport {
     notes: Vec<AutolinkNote>,
     linked: usize,
     bubbles: usize,
+    /// v0.13.0：本次生成/复用的待审提案数
+    proposals: usize,
 }
 
 struct LitMeta {
@@ -2930,6 +2981,8 @@ struct Bubble {
     note_rel: String,
     coord: Option<String>,
     excerpt: String,
+    /// v0.13.0：生成时的统一证据（写入 rf-note JSON；旧数据缺省 None，读取时按 coord 补齐）
+    evidence: Option<refanchor::EvidenceRef>,
 }
 
 fn front_matter_field(text: &str, key: &str) -> Option<String> {
@@ -3210,6 +3263,9 @@ fn bubbles_for(
     text: &str,
     slug: &str,
     anchors: &std::collections::HashSet<String>,
+    paper_rel: &str,
+    target_text: &str,
+    anchor_lines: &[(String, usize)],
 ) -> Vec<Bubble> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Bubble> = Vec::new();
@@ -3225,19 +3281,29 @@ fn bubbles_for(
         }
         let Some(c) = coord else { continue };
         if seen.insert(c.clone()) {
+            let evidence = anchor_lines
+                .iter()
+                .find(|(k, _)| *k == c)
+                .and_then(|(_, ln)| refanchor::evidence_at_line(paper_rel, &c, target_text, *ln));
             out.push(Bubble {
                 note_rel: note_rel.to_string(),
                 coord: Some(c),
                 excerpt: excerpt_for_ref(text, slug),
+                evidence,
             });
         }
     }
     for (i, coord) in collect_line_coords(text, anchors) {
         if seen.insert(coord.clone()) {
+            let evidence = anchor_lines
+                .iter()
+                .find(|(k, _)| *k == coord)
+                .and_then(|(_, ln)| refanchor::evidence_at_line(paper_rel, &coord, target_text, *ln));
             out.push(Bubble {
                 note_rel: note_rel.to_string(),
                 coord: Some(coord),
                 excerpt: block_excerpt(&lines, i),
+                evidence,
             });
         }
     }
@@ -3246,6 +3312,7 @@ fn bubbles_for(
             note_rel: note_rel.to_string(),
             coord: None,
             excerpt: lead_excerpt(text),
+            evidence: None,
         });
     }
     out
@@ -3258,10 +3325,11 @@ const RF_END: &str = "<!-- rf-notes:auto:end -->";
 fn render_bubbles(bubbles: &[Bubble]) -> String {
     let mut s = String::new();
     for b in bubbles {
-        s.push_str(&format!(
-            "<!-- rf-note {} -->\n",
-            serde_json::json!({ "note": b.note_rel, "coord": b.coord })
-        ));
+        let mut payload = serde_json::json!({ "note": b.note_rel, "coord": b.coord });
+        if let Some(ev) = &b.evidence {
+            payload["evidence"] = serde_json::to_value(ev).unwrap_or(serde_json::Value::Null);
+        }
+        s.push_str(&format!("<!-- rf-note {payload} -->\n"));
         for l in b.excerpt.lines() {
             if l.trim().is_empty() {
                 s.push_str(">\n");
@@ -3342,7 +3410,7 @@ fn update_reading_block(md: &str, block: &str) -> (String, bool) {
 }
 
 /// 解析融合稿「读书笔记」段里的自动气泡（rf-note 注释 + 紧随的 > 引文块）。
-fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String)> {
+fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String, Option<refanchor::EvidenceRef>)> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut in_sec = false;
@@ -3362,6 +3430,9 @@ fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String)> {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(args.trim()) {
                     let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let coord = v.get("coord").and_then(|x| x.as_str()).map(str::to_string);
+                    let evidence: Option<refanchor::EvidenceRef> = v
+                        .get("evidence")
+                        .and_then(|e| serde_json::from_value(e.clone()).ok());
                     let mut ex: Vec<String> = Vec::new();
                     let mut j = i + 1;
                     while j < lines.len() {
@@ -3376,7 +3447,7 @@ fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String)> {
                         j += 1;
                     }
                     if !note.is_empty() {
-                        out.push((note, coord, ex.join("\n")));
+                        out.push((note, coord, ex.join("\n"), evidence));
                     }
                     i = j;
                     continue;
@@ -3389,6 +3460,14 @@ fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String)> {
 }
 
 fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport, String> {
+    notes_autolink_work_mode(root, only, false)
+}
+
+fn notes_autolink_work_mode(
+    root: &str,
+    only: Option<&str>,
+    as_proposal: bool,
+) -> Result<AutolinkReport, String> {
     let metas = literature_metas(root)?;
     let base = proj_abs(root, "")?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -3453,6 +3532,7 @@ fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport,
                 paper: None,
                 bubbles: 0,
                 changed: false,
+                proposed: false,
                 reason: "未识别所属文献".into(),
             });
             continue;
@@ -3467,9 +3547,10 @@ fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport,
                 continue;
             }
             let paper_text = fs::read_to_string(base.join(&meta.main_rel)).unwrap_or_default();
+            let anchor_lines = target_anchor_lines(&paper_text);
             let anchor_set: std::collections::HashSet<String> =
-                target_anchor_lines(&paper_text).into_iter().map(|(k, _)| k).collect();
-            let bs = bubbles_for(&rel, &text, slug, &anchor_set);
+                anchor_lines.iter().map(|(k, _)| k.clone()).collect();
+            let bs = bubbles_for(&rel, &text, slug, &anchor_set, &meta.main_rel, &paper_text, &anchor_lines);
             note_bubbles += bs.len();
             agg.entry(slug.clone()).or_default().extend(bs);
         }
@@ -3485,11 +3566,13 @@ fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport,
             paper: targets.first().cloned(),
             bubbles: note_bubbles,
             changed: false,
+            proposed: false,
             reason,
         });
     }
     // 写各篇融合稿的「读书笔记」自动块（只替换标记之间，用户手写内容保留）
     let mut changed_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut proposed_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (slug, mut bs) in agg {
         let Some(meta) = metas.iter().find(|m| m.slug == slug) else { continue };
         let Some(frel) = meta.fusion_rel.as_ref() else { continue };
@@ -3505,8 +3588,16 @@ fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport,
         let cur = fs::read_to_string(&p).map_err(|e| format!("读取融合稿失败 {frel}: {e}"))?;
         let (next, changed) = update_reading_block(&cur, &render_bubbles(&bs));
         if changed {
-            fs::write(&p, &next).map_err(|e| format!("写回融合稿失败 {frel}: {e}"))?;
-            changed_slugs.insert(slug);
+            if as_proposal {
+                // v0.13.0：AI 永不直接改文件；融合稿更新先进 `_research/proposals/` 待审。
+                let sources: Vec<refanchor::EvidenceRef> =
+                    bs.iter().filter_map(|b| b.evidence.clone()).collect();
+                proposals::create_proposal(root, "autolink", frel, &cur, &next, sources, None, None)?;
+                proposed_slugs.insert(slug);
+            } else {
+                fs::write(&p, &next).map_err(|e| format!("写回融合稿失败 {frel}: {e}"))?;
+                changed_slugs.insert(slug);
+            }
         }
     }
     for n in notes.iter_mut() {
@@ -3515,19 +3606,437 @@ fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport,
             .map(|ts| ts.iter().any(|s| changed_slugs.contains(s)))
             .unwrap_or(false);
         n.changed = changed;
-        if n.paper.is_some() && !changed && n.reason.starts_with("已写入") {
+        let proposed = note_targets
+            .get(&n.note_rel)
+            .map(|ts| ts.iter().any(|s| proposed_slugs.contains(s)))
+            .unwrap_or(false);
+        n.proposed = proposed;
+        if proposed {
+            n.reason = format!("已生成待审提案（{} 处气泡；笔记原文未改动）", n.bubbles);
+        } else if n.paper.is_some() && !changed && n.reason.starts_with("已写入") {
             n.reason = format!("融合稿已是最新（{} 处气泡）", n.bubbles);
         }
     }
-    Ok(AutolinkReport { notes, linked, bubbles: bubbles_total })
+    Ok(AutolinkReport {
+        notes,
+        linked,
+        bubbles: bubbles_total,
+        proposals: proposed_slugs.len(),
+    })
 }
 
 /// 规则自动链接：手写笔记 → 项目文献的融合稿。推断归属文献与坐标后，把气泡写进
 /// `literature/<slug>/<slug>-fusion.md` 的「读书笔记」自动块（标记包裹、只替换块内，
 /// 用户手写内容保留）；**笔记原文（OCR/结构化稿）不改动**。
 #[tauri::command]
-fn notes_autolink(root: String, rel: Option<String>) -> Result<AutolinkReport, String> {
-    notes_autolink_work(&root, rel.as_deref())
+fn notes_autolink(
+    root: String,
+    rel: Option<String>,
+    as_proposal: Option<bool>,
+) -> Result<AutolinkReport, String> {
+    // v0.13.0：接入统一任务注册表（同 key 重入拒绝、失败 60s 冷却、快照可回溯）。
+    let scope = rel.clone().unwrap_or_else(|| "all".into());
+    let token = jobs::begin(&root, "autolink", &scope, "notes-autolink")?;
+    jobs::update(&token, "linking", 0, 0, "正在扫描笔记并生成融合稿气泡…");
+    match notes_autolink_work_mode(&root, rel.as_deref(), as_proposal.unwrap_or(true)) {
+        Ok(r) => {
+            jobs::complete(&token);
+            Ok(r)
+        }
+        Err(e) => {
+            jobs::fail(&token, &e);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn job_list(root: String) -> Vec<jobs::Job> {
+    jobs::list(&root)
+}
+
+#[tauri::command]
+fn job_cancel(root: String, id: String) -> bool {
+    let _ = jobs::list(&root); // ensure_root：加载该项目的任务快照
+    jobs::cancel(&id)
+}
+
+// ---------- v0.13.0 AI 提案箱命令 ----------
+
+#[tauri::command]
+fn proposal_list(root: String) -> Result<Vec<proposals::Proposal>, String> {
+    proposals::list_proposals(&root)
+}
+
+#[tauri::command]
+fn proposal_decide(root: String, id: String, accept: bool) -> Result<proposals::Proposal, String> {
+    proposals::decide_proposal(&root, &id, accept)
+}
+
+#[tauri::command]
+fn proposal_create(
+    root: String,
+    kind: String,
+    target_rel: String,
+    after: String,
+    sources: Option<Vec<refanchor::EvidenceRef>>,
+    model: Option<String>,
+) -> Result<proposals::Proposal, String> {
+    let abs = proj_abs(&root, &target_rel)?;
+    let before = fs::read_to_string(&abs).unwrap_or_default();
+    proposals::create_proposal(
+        &root,
+        &kind,
+        &target_rel,
+        &before,
+        &after,
+        sources.unwrap_or_default(),
+        model,
+        None,
+    )
+}
+
+// ---------- v0.13.0 研究笔记模板与 Prompt 纪律 ----------
+
+#[tauri::command]
+fn note_templates() -> Vec<templates::NoteTemplate> {
+    templates::NOTE_TEMPLATES.to_vec()
+}
+
+#[tauri::command]
+fn note_template_skeleton(kind: String, title: String) -> Result<String, String> {
+    templates::note_skeleton(&kind, &title).ok_or_else(|| format!("未知的笔记类型：{kind}"))
+}
+
+// ---------- v0.13.0 PaperRead 借鉴 Phase 1：证明体检（Proof Audit） ----------
+
+/// 证明体检：读当前论文 → LLM 六维审查 → 结果作为提案进入 AI 提案箱（不直接改文件）。
+fn proof_audit_work(
+    root: &str,
+    rel: &str,
+    focus: Option<&str>,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<proposals::Proposal, String> {
+    if rel.trim().is_empty() {
+        return Err("请先打开一篇论文再开始证明体检".into());
+    }
+    let abs = proj_abs(root, rel)?;
+    let md = fs::read_to_string(&abs).map_err(|e| format!("读取论文失败：{e}"))?;
+    if md.trim().is_empty() {
+        return Err("论文正文为空，无法做证明体检".into());
+    }
+    let token = jobs::begin(root, "proof-audit", rel, "proof-audit")?;
+    jobs::update(&token, "auditing", 0, 0, "正在逐维度审查论文（Proof Audit）…");
+    let messages = audit::build_messages(rel, &md, focus);
+    let reply = match engine::openai_chat(base_url, api_key, model, messages, 32768) {
+        Ok((content, _finish)) => content,
+        Err(e) => {
+            jobs::fail(&token, &e);
+            return Err(e);
+        }
+    };
+    let source_items = audit::collect_sources(rel, &md);
+    let sources: Vec<refanchor::EvidenceRef> = source_items.into_iter().map(|s| s.evidence).collect();
+    let report = audit::finalize_report(&reply, &sources);
+    let target_rel = audit::report_rel(rel);
+    let target_abs = proj_abs(root, &target_rel)?;
+    let before = fs::read_to_string(&target_abs).unwrap_or_default();
+    match proposals::create_proposal(
+        root,
+        "proof-audit",
+        &target_rel,
+        &before,
+        &report,
+        sources,
+        Some(model.to_string()),
+        None,
+    ) {
+        Ok(p) => {
+            jobs::complete(&token);
+            Ok(p)
+        }
+        Err(e) => {
+            jobs::fail(&token, &e);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn proof_audit(
+    root: String,
+    rel: String,
+    focus: Option<String>,
+    base_url: String,
+    api_key: String,
+    model: String,
+) -> Result<proposals::Proposal, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        proof_audit_work(&root, &rel, focus.as_deref(), &base_url, &api_key, &model)
+    })
+    .await
+    .map_err(|e| format!("证明体检任务失败：{e}"))?
+}
+
+/// v0.13.1：按六类研究笔记模板调 LLM 起草正文 → 只生成提案，用户接受后才写入 notes/。
+fn note_draft_work(
+    root: &str,
+    kind: &str,
+    title: &str,
+    instruction: Option<&str>,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<proposals::Proposal, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("请先填写研究笔记标题".into());
+    }
+    if templates::note_template(kind).is_none() {
+        return Err(format!("未知的研究笔记类型：{kind}"));
+    }
+    let token = jobs::begin(root, "note-draft", title, "note-draft")?;
+    jobs::update(&token, "drafting", 0, 0, "正在检索库内证据并起草研究笔记…");
+    let gathered = match agent::gather_context(root, title, None, None) {
+        Ok(g) => g,
+        Err(e) => {
+            jobs::fail(&token, &e);
+            return Err(e);
+        }
+    };
+    let pairs: Vec<(String, String)> = gathered
+        .sources
+        .iter()
+        .map(|s| (s.rel.clone(), s.snippet.clone()))
+        .collect();
+    let messages = templates::note_draft_messages(kind, title, instruction, &pairs)
+        .ok_or_else(|| format!("未知的研究笔记类型：{kind}"))?;
+    let reply = match engine::openai_chat(base_url, api_key, model, messages, 8192) {
+        Ok((content, _finish)) => content,
+        Err(e) => {
+            jobs::fail(&token, &e);
+            return Err(e);
+        }
+    };
+    let linked_sources: Vec<(String, String)> = gathered
+        .sources
+        .iter()
+        .map(|s| (format!("{}#L{}", s.rel, s.line), s.snippet.clone()))
+        .collect();
+    let finalized = templates::finalize_with_sources(&reply, &linked_sources);
+    let body = templates::assemble_note(kind, title, &finalized)
+        .ok_or_else(|| format!("未知的研究笔记类型：{kind}"))?;
+    let sources: Vec<refanchor::EvidenceRef> = gathered
+        .sources
+        .iter()
+        .map(|s| {
+            refanchor::make_ref(
+                &s.rel,
+                &format!("L{}", s.line),
+                if s.kind == "note" { "note" } else { "text" },
+                &s.snippet,
+                "",
+                "",
+                None,
+                None,
+            )
+        })
+        .collect();
+    let date = Local::now().format("%y-%m-%d");
+    let mut stem = engine::sanitize_name_base(title);
+    if stem.is_empty() {
+        stem = "note".into();
+    }
+    let existing = proposals::list_proposals(root).unwrap_or_default();
+    let mut target_rel = format!("notes/{date}-{stem}.md");
+    let mut n = 2usize;
+    loop {
+        let target_taken = proj_abs(root, &target_rel)
+            .map(|p| p.exists())
+            .unwrap_or(false)
+            || existing.iter().any(|p| {
+                p.target_rel == target_rel && (p.status == "pending" || p.status == "conflict")
+            });
+        if !target_taken {
+            break;
+        }
+        target_rel = format!("notes/{date}-{stem}-{n}.md");
+        n += 1;
+    }
+    let target_abs = proj_abs(root, &target_rel)?;
+    let before = fs::read_to_string(&target_abs).unwrap_or_default();
+    match proposals::create_proposal(
+        root,
+        kind,
+        &target_rel,
+        &before,
+        &body,
+        sources,
+        Some(model.to_string()),
+        None,
+    ) {
+        Ok(p) => {
+            jobs::complete(&token);
+            Ok(p)
+        }
+        Err(e) => {
+            jobs::fail(&token, &e);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn note_draft(
+    root: String,
+    kind: String,
+    title: String,
+    instruction: Option<String>,
+    base_url: String,
+    api_key: String,
+    model: String,
+) -> Result<proposals::Proposal, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        note_draft_work(
+            &root,
+            &kind,
+            &title,
+            instruction.as_deref(),
+            &base_url,
+            &api_key,
+            &model,
+        )
+    })
+    .await
+    .map_err(|e| format!("笔记起草任务失败：{e}"))?
+}
+
+// ---------- v0.13.0 RAG 上下文统一组装（当前段 ±2 块 + 检索 ≤10 + 读者笔记 ≤3） ----------
+
+#[tauri::command]
+fn rag_gather(
+    root: String,
+    query: String,
+    rel: Option<String>,
+    line: Option<usize>,
+) -> Result<agent::GatherResult, String> {
+    agent::gather_context(&root, &query, rel.as_deref(), line)
+}
+
+// ---------- v0.13.0 Phase 1：段落操作条 → 直接追加带 EvidenceRef 的读者评注 ----------
+
+#[derive(serde::Serialize)]
+struct ParagraphNoteAdded {
+    note_rel: String,
+    anchor: String,
+}
+
+/// 选区「加笔记」：不弹编辑器，直接把引用块 + 评注追加到当前论文的阅读笔记。
+/// 优先沿用 `note_rel`（如果传入）或最近修改的引用该论文的手写笔记；没有则新建
+/// `notes/<日期>-<slug>-reading.md`。同时写 `[@slug#anchor]`（供 refs 自动镜像）
+/// 和隐藏的 `<!-- rf-evidence {...} -->`（可恢复的 EvidenceRef）。
+#[tauri::command]
+fn paragraph_note_add(
+    root: String,
+    rel: String,
+    anchor: String,
+    quote: String,
+    comment: String,
+    note_rel: Option<String>,
+) -> Result<ParagraphNoteAdded, String> {
+    let quote = quote.trim();
+    let comment = comment.trim();
+    if quote.is_empty() {
+        return Err("选区为空，无法添加评注".into());
+    }
+    if comment.is_empty() {
+        return Err("读者评注不能为空".into());
+    }
+    let target_text = fs::read_to_string(proj_abs(&root, &rel)?).map_err(|e| format!("读取论文失败：{e}"))?;
+    let anchors = target_anchor_lines(&target_text);
+    let (_, line) = anchors
+        .iter()
+        .find(|(k, _)| k == &anchor)
+        .ok_or_else(|| format!("未找到锚点 {anchor}"))?;
+    let evidence = refanchor::evidence_at_line(&rel, &anchor, &target_text, *line)
+        .ok_or_else(|| "该锚点位置无法生成 EvidenceRef".to_string())?;
+    let slug = target_slugs(&rel)
+        .into_iter()
+        .next()
+        .or_else(|| {
+            Path::new(&rel)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+        })
+        .ok_or_else(|| "无法确定论文 slug".to_string())?;
+    let base = proj_abs(&root, "")?;
+
+    // 目标笔记：显式传入 → 最近修改的、front matter refs 命中本文的 notes/*.md
+    let mut note_rel = note_rel.filter(|r| is_note_md(r) && base.join(r).is_file());
+    if note_rel.is_none() {
+        let mut candidates: Vec<String> = note_cards(root.clone(), rel.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.entry != "fusion")
+            .map(|c| c.note_rel)
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        candidates.sort_by_key(|r| {
+            fs::metadata(base.join(r))
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|t| std::cmp::Reverse(t))
+        });
+        note_rel = candidates.into_iter().next();
+    }
+
+    let date = Local::now().format("%Y-%m-%d").to_string();
+    let (used_rel, mut text) = match note_rel {
+        Some(r) => {
+            let t = fs::read_to_string(base.join(&r)).map_err(|e| format!("读取笔记失败：{e}"))?;
+            (r, t)
+        }
+        None => {
+            // 新建论文阅读笔记；同一天重名则加序号
+            let mut r = format!("notes/{date}-{slug}-reading.md");
+            let mut i = 2usize;
+            while base.join(&r).exists() {
+                r = format!("notes/{date}-{slug}-reading-{i}.md");
+                i += 1;
+            }
+            let title = format!("阅读笔记 · {slug}");
+            let t = format!(
+                "---\ntitle: \"{title}\"\ntype: 灵感\nstatus: 草稿\nimportance: 3\ncreated: {date}\n---\n\n# {title}\n"
+            );
+            (r, t)
+        }
+    };
+
+    let qblock = quote
+        .lines()
+        .map(|l| format!("> {}", l.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ev_json = serde_json::to_string(&evidence).unwrap_or_else(|_| "{}".into());
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "\n{qblock}\n\n<!-- rf-evidence {ev_json} -->\n\n{comment}\n\n参见 [@{slug}#{anchor}]。\n"
+    ));
+
+    // 正文里的块引用自动镜像进 front matter refs（与普通笔记同一机制）。
+    let refs = engine::parse_note_refs(&text);
+    let final_text = engine::inject_fm_refs(&text, &refs).unwrap_or(text);
+    let abs = proj_abs(&root, &used_rel)?;
+    if let Some(p) = abs.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("创建笔记目录失败：{e}"))?;
+    }
+    fs::write(&abs, final_text).map_err(|e| format!("写入笔记失败：{e}"))?;
+    Ok(ParagraphNoteAdded { note_rel: used_rel, anchor })
 }
 
 // ---------- 转换质量核查 ----------
@@ -4816,6 +5325,17 @@ fn main() {
             ref_backlinks,
             ref_fusion,
             notes_autolink,
+            job_list,
+            job_cancel,
+            proposal_list,
+            proposal_decide,
+            proposal_create,
+            note_templates,
+            note_template_skeleton,
+            proof_audit,
+            note_draft,
+            rag_gather,
+            paragraph_note_add,
             handwriting_pick_files,
             handwriting_import_files,
             handwriting_import_pdf,
@@ -5384,6 +5904,53 @@ mod tests {
     }
 
     #[test]
+    fn notes_autolink_proposal_mode_waits_for_accept() {
+        use super::{note_cards, notes_autolink_work_mode, proposals};
+        let root = std::env::temp_dir().join(format!("fn-autolink-proposal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("literature/lin2020")).unwrap();
+        std::fs::create_dir_all(root.join("notes/26-12-22-test")).unwrap();
+        let paper = "---\ntitle: Nonlinear Composite Waves\nauthors: Alice Lin\nyear: \"2020\"\n---\n\n\
+                     <!-- page 3 of 10 -->\n\n### 2.1. Background\n\n\
+                     ::: {.theorem #thm:main}\nTheorem 2.1. Statement.\n:::\n\n\
+                     ## 读书笔记\n\n用户手写内容保留。\n";
+        let fusion_abs = root.join("literature/lin2020/lin2020-fusion.md");
+        std::fs::write(&fusion_abs, paper).unwrap();
+        let note = "---\ntitle: 复合函数\ncreated: 2026-12-22\n---\n\n# 复合函数\n\n\
+                    Lin 2020 discussed nonlinear composite waves in depth.\n\n\
+                    由定理 2.1 可知结论成立。\n\n见 p.3 的讨论。\n";
+        let note_abs = root.join("notes/26-12-22-test/26-12-22-test.md");
+        std::fs::write(&note_abs, note).unwrap();
+        let root_s = root.to_str().unwrap();
+
+        let r = notes_autolink_work_mode(root_s, None, true).unwrap();
+        assert_eq!(r.proposals, 1, "应生成 1 个待审提案：{:?}", r.notes.iter().map(|n| &n.reason).collect::<Vec<_>>());
+        assert!(r.notes[0].proposed);
+        assert!(!r.notes[0].changed);
+        // 提案模式绝不直接改融合稿
+        assert_eq!(std::fs::read_to_string(&fusion_abs).unwrap(), paper);
+        let listed = proposals::list_proposals(root_s).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "pending");
+        assert_eq!(listed[0].target_rel, "literature/lin2020/lin2020-fusion.md");
+
+        let decided = proposals::decide_proposal(root_s, &listed[0].id, true).unwrap();
+        assert_eq!(decided.status, "accepted");
+        let fused = std::fs::read_to_string(&fusion_abs).unwrap();
+        assert!(fused.contains("<!-- rf-notes:auto:begin -->"), "{fused}");
+        assert!(fused.contains("> 由定理 2.1 可知结论成立。"), "{fused}");
+        assert!(fused.contains("用户手写内容保留。"), "{fused}");
+        assert_eq!(std::fs::read_to_string(&note_abs).unwrap(), note);
+        let cards = note_cards(root_s.to_string(), "literature/lin2020/lin2020-fusion.md".into()).unwrap();
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|c| c.evidence.is_some()), "note_cards 应带 EvidenceRef");
+        // 已接受后再次自动链接不再生成提案
+        let r2 = notes_autolink_work_mode(root_s, None, true).unwrap();
+        assert_eq!(r2.proposals, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn notes_autolink_leaves_ambiguous_notes_alone() {
         use super::notes_autolink_work;
         let root = std::env::temp_dir().join(format!("fn-autolink-neg-{}", std::process::id()));
@@ -5553,5 +6120,60 @@ $$
         assert!(line_has_ref_ci("见 @BKP 的定理。", "bkp"));
         assert!(!line_has_ref_ci("路径 x/@bkp 不是引用。", "bkp"));
         assert!(!line_has_ref_ci("邮箱 a@bkp.com 不是。", "bkp"));
+    }
+
+    #[test]
+    fn paragraph_note_add_appends_quote_evidence_and_ref() {
+        use super::{note_cards, paragraph_note_add};
+        let root = std::env::temp_dir().join(format!("rf-para-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let rel = "literature/lin2020/lin2020-fusion.md";
+        std::fs::create_dir_all(root.join("literature/lin2020")).unwrap();
+        let paper = "---\ntitle: Composite Waves\n---\n\n<!-- page 3 of 10 -->\n\n\
+                     ### 2.1 Background\n\nTheorem 2.1. Statement here.\n\nNext paragraph.\n";
+        std::fs::write(root.join(rel), paper).unwrap();
+        let first = paragraph_note_add(
+            root.to_string_lossy().to_string(),
+            rel.to_string(),
+            "page:3".to_string(),
+            "Theorem 2.1. Statement here.".to_string(),
+            "这里的假设需要核对。".to_string(),
+            None,
+        )
+        .unwrap();
+        assert!(first.note_rel.starts_with("notes/") && first.anchor == "page:3", "{}", first.note_rel);
+        let note = std::fs::read_to_string(root.join(&first.note_rel)).unwrap();
+        assert!(note.contains("> Theorem 2.1. Statement here."), "{note}");
+        assert!(note.contains("<!-- rf-evidence {"), "{note}");
+        assert!(note.contains("这里的假设需要核对。"), "{note}");
+        assert!(note.contains("[@lin2020#page:3]"), "{note}");
+        let fm_refs = super::parse_fm_refs(&note);
+        assert!(fm_refs.iter().any(|r| r.contains("lin2020#page:3")), "{fm_refs:?}");
+
+        // 第二次仍回到同一篇阅读笔记，而不是新建一份
+        let second = paragraph_note_add(
+            root.to_string_lossy().to_string(),
+            rel.to_string(),
+            "page:3".to_string(),
+            "Next paragraph.".to_string(),
+            "第二条评注。".to_string(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(second.note_rel, first.note_rel);
+        let note2 = std::fs::read_to_string(root.join(&second.note_rel)).unwrap();
+        assert_eq!(note2.matches("<!-- rf-evidence {").count(), 2, "{note2}");
+        assert!(note2.contains("第二条评注。"), "{note2}");
+
+        // 右侧 note 卡片能解析出来，且带 EvidenceRef
+        let cards = note_cards(root.to_string_lossy().to_string(), rel.to_string()).unwrap();
+        assert!(
+            cards.iter().any(|c| c.note_rel == first.note_rel
+                && c.anchor.as_deref() == Some("page:3")
+                && c.evidence.as_ref().is_some_and(|e| e.block_id == "page:3")),
+            "{:?}",
+            cards.iter().map(|c| (&c.note_rel, &c.anchor)).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

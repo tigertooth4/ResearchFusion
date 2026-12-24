@@ -1,14 +1,14 @@
 {
   "name": "researchfusion",
   "private": true,
-  "version": "0.12.47",
+  "version": "0.13.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:math": "node scripts/math-regression.mjs && node scripts/stitch-check.mjs",
+    "test:math": "node scripts/math-regression.mjs && node scripts/stitch-check.mjs && node scripts/topic-matrix-check.mjs && node scripts/note-lifecycle-check.mjs",
     "icons:catalog": "node scripts/generate-tabler-catalog.mjs"
   },
   "dependencies": {

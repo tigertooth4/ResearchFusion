@@ -3,6 +3,8 @@ import SwiftUI
 extension Notification.Name {
     /// iPad 自定义悬浮层面板关闭（无 popover dismiss 环境）。
     static let padPanelClose = Notification.Name("rf.padPanelClose")
+    /// v0.9.1：iPad 阅读器选区「问 AI」→ 打开 PadAskAIPanel 并预填提示词。
+    static let padAskAIWithPrompt = Notification.Name("rf.padAskAIWithPrompt")
 }
 import AVFoundation
 import PDFKit
@@ -835,10 +837,12 @@ private struct PadPanelSheetChrome: ViewModifier {
 
 /// v0.8.10：速记/问 AI 面板的共享会话缓存——关闭 popover 后重新打开仍保留上一次问答。
 @MainActor
-private final class PadAskAICache {
+final class PadAskAICache {
     static let shared = PadAskAICache()
     var sessions: [UUID: AgentSession] = [:]
     var drafts: [UUID: String] = [:]
+    /// v0.9.1：选区工具条「问 AI」在面板出现前暂存的提示词；消费后清空。
+    var pendingPrompt: String?
 }
 
 /// v0.8.10：把宽度/高度拖拽手柄放到「远离停靠工具条」的两条邻边上。
@@ -1416,6 +1420,7 @@ struct PadAskAIPanel: View {
         .onAppear {
             if project == nil { project = store.sortedProjects.first }
             restoreCachedChat()
+            applyPendingPromptIfNeeded()
             #if DEBUG
             if ProcessInfo.processInfo.environment["RF_DEBUG_ASKAI_DEMO"] == "1", session == nil {
                 var demo = AgentSession(title: "demo")
@@ -1445,6 +1450,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
             if let oldValue { saveCachedChat(projectID: oldValue.id) }
             session = newValue.flatMap { PadAskAICache.shared.sessions[$0.id] }
             input = newValue.flatMap { PadAskAICache.shared.drafts[$0.id] } ?? ""
+            applyPendingPromptIfNeeded()
         }
         .onDisappear {
             saveCachedChat(projectID: project?.id)
@@ -1853,6 +1859,14 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
         guard let project else { return }
         if session == nil { session = PadAskAICache.shared.sessions[project.id] }
         if input.isEmpty { input = PadAskAICache.shared.drafts[project.id] ?? "" }
+    }
+
+    /// v0.9.1：把阅读器选区送来的提示词放进输入框——不自动发送，由读者确认后发送。
+    private func applyPendingPromptIfNeeded() {
+        guard project != nil, let prompt = PadAskAICache.shared.pendingPrompt else { return }
+        PadAskAICache.shared.pendingPrompt = nil
+        input = prompt
+        DispatchQueue.main.async { inputFocused = true }
     }
 
     private func saveCachedChat(projectID: UUID?) {

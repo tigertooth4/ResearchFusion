@@ -68,6 +68,21 @@ char *rf_pdf_convert_json(const char *root, const char *rel, const char *config_
 /// request_json 使用 camelCase，含 baseUrl/apiKey/model/state/message/approvals/mode 等字段。
 char *rf_agent_chat_json(const char *root, const char *request_json);
 
+/// v0.13.1 / v0.9.1：iPad 笔记抽屉（NoteCard + note meta + 全局提案箱），返回 JSON。
+char *rf_note_drawer_json(const char *root, const char *rel);
+/// 选区「加笔记」→ 追加带 EvidenceRef 的读者评注；note_rel 可为 NULL（沿用或新建）。
+char *rf_paragraph_note_add_json(const char *root, const char *rel, const char *anchor,
+                                const char *quote, const char *comment, const char *note_rel);
+/// 选区划线 sidecar（<stem>.rfhl.json）读取/添加；返回 highlights 数组或 {added, highlights}。
+char *rf_highlights_json(const char *root, const char *rel);
+char *rf_add_highlight_json(const char *root, const char *rel, const char *quote);
+/// v0.9.1：iPad 笔记抽屉内审阅 AI 提案（接受/拒绝）；返回决定后的 Proposal JSON。
+char *rf_proposal_decide_json(const char *root, const char *id, int accept);
+/// v0.9.1：Proof Audit——六维证明体检，结果作为 proof-audit 提案返回（不直接写 notes/）。
+/// focus 可为 NULL；LLM 连接参数由调用方从 AppSettings 传入。
+char *rf_proof_audit_json(const char *root, const char *rel, const char *focus,
+                         const char *base_url, const char *api_key, const char *model);
+
 void rf_free_string(char *value);
 
 #endif

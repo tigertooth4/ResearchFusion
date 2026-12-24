@@ -343,3 +343,101 @@ body[data-theme="dark"] .pb-theorem, body[data-theme="dark"] .pb-proposition,
 body[data-theme="dark"] .pb-corollary, body[data-theme="dark"] .pb-lemma { border-left-color: #7d9bd6; background: rgba(125, 155, 214, 0.10); }
 body[data-theme="dark"] .pb-definition, body[data-theme="dark"] .pb-assumption { border-left-color: #7dbb8a; background: rgba(125, 187, 138, 0.10); }
 body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rgba(165, 143, 208, 0.10); }
+
+/* —— v0.9.1：iPad 选区工具条（对齐桌面段落操作条） —— */
+.rf-mobile-sel-toolbar {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--card);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .20);
+  backdrop-filter: blur(18px);
+  white-space: nowrap;
+}
+.rf-mobile-sel-toolbar button {
+  padding: 7px 9px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.2;
+}
+.rf-mobile-sel-toolbar button:active { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.rf-mobile-sel-toolbar button:disabled { opacity: .45; }
+.rf-mobile-sel-toolbar .rf-mobile-sel-close {
+  margin-left: 1px;
+  padding: 4px 7px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+.rf-mobile-note-prompt {
+  position: fixed;
+  z-index: 130;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  width: min(92vw, 430px);
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 14px 46px rgba(0, 0, 0, .28);
+  backdrop-filter: blur(20px);
+  transform: translateX(-50%);
+}
+.rf-mobile-note-prompt-title { margin-bottom: 6px; color: var(--accent); font-size: 12px; font-weight: 650; }
+.rf-mobile-note-prompt-quote {
+  max-height: 84px;
+  margin-bottom: 9px;
+  padding-left: 9px;
+  border-left: 2px solid var(--line);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.rf-mobile-note-prompt textarea {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  resize: vertical;
+}
+.rf-mobile-note-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 9px; }
+.rf-mobile-note-prompt-actions button { padding: 6px 14px; }
+.rf-mobile-note-prompt-actions .primary { border-color: var(--accent); background: var(--accent); color: var(--paper); }
+.rf-mobile-toast {
+  position: fixed;
+  z-index: 200;
+  left: 50%;
+  bottom: calc(28px + env(safe-area-inset-bottom));
+  max-width: 88vw;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(35, 35, 41, .92);
+  color: #fff;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 8px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.rf-mobile-toast.visible { opacity: 1; transform: translate(-50%, 0); }
+.flash-target-twice { animation: rfMobileFlashTwice 1.8s ease; border-radius: 4px; }
+@keyframes rfMobileFlashTwice {
+  0%, 12% { background-color: rgba(201, 154, 91, .30); }
+  24%, 42% { background-color: transparent; }
+  54%, 64% { background-color: rgba(201, 154, 91, .30); }
+  76%, 100% { background-color: transparent; }
+}

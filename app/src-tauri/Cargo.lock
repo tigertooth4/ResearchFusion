@@ -3339,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "researchfusion"
-version = "0.12.47"
+version = "0.13.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3351,6 +3351,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

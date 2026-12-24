@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { gitStatus, isTauri } from "../lib/bridge";
 import type { GitStatus, ProjectMeta } from "../lib/types";
 import type { ProjectSyncStatus } from "../lib/syncCoordinator";
+import TaskCapsule from "./TaskCapsule";
+import ReadingPathPanel from "./ReadingPathPanel";
+import TopicMatrixPanel from "./TopicMatrixPanel";
+import ResearchBoardPanel from "./ResearchBoardPanel";
 
 /** v0.11.31（用户 UI 调整）：右下角聚齐三个全局控件——
     本地库状态（自顶栏迁入）、WebDAV 同步（自编辑器工具条迁入，旋转双箭头图标、无文字）、
@@ -10,17 +14,24 @@ export default function StatusBar({
   project,
   onOpenSettings,
   onOpenSync,
+  onOpenProposals,
+  proposalCount = 0,
   syncBusy = false,
   syncStatus,
 }: {
   project: ProjectMeta | null;
   onOpenSettings: () => void;
   onOpenSync: () => void;
+  onOpenProposals?: () => void;
+  proposalCount?: number;
   /** v0.12.39：任一的 WebDAV 检查/执行/git 快照期间为 true */
   syncBusy?: boolean;
   syncStatus?: ProjectSyncStatus;
 }) {
   const [git, setGit] = useState<GitStatus | null>(null);
+  const [pathOpen, setPathOpen] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
   // 版本号构建时注入（vite define ← package.json），随每次发版自动更新
   const version = __APP_VERSION__;
   const pending = syncStatus?.pending ?? 0;
@@ -54,6 +65,7 @@ export default function StatusBar({
   }, [project]);
 
   return (
+    <>
     <footer
       className="status-surface flex h-8 shrink-0 items-center gap-4 px-3 text-[11px]"
       role="contentinfo"
@@ -87,6 +99,7 @@ export default function StatusBar({
             同步异常
           </span>
         )}
+        <TaskCapsule root={project?.root ?? null} />
         {/* 本地库状态（v0.11.31 自顶栏迁入） */}
         <span
           className="flex items-center gap-1.5 px-1.5 text-[11px]"
@@ -101,6 +114,58 @@ export default function StatusBar({
           {isTauri ? "本地库" : "演示"}
         </span>
         {/* WebDAV 同步中心：项目三向同步 + OCR / LLM 设置同步 */}
+        {isTauri && onOpenProposals && (
+          <button
+            className="btn-ghost flex h-6 items-center gap-1 px-1.5 text-[10px]"
+            style={{ color: proposalCount > 0 ? "#b45309" : "var(--ink-secondary)" }}
+            title="AI 提案箱：审阅自动链接/改写提案的差异，接受后才写回"
+            onClick={onOpenProposals}
+            aria-label={`AI 提案箱${proposalCount > 0 ? `，${proposalCount} 个待处理` : ""}`}
+          >
+            AI 提案
+            {proposalCount > 0 && (
+              <span
+                className="rounded-full px-1.5 py-0 text-[10px] font-medium"
+                style={{ background: "rgba(217,119,6,0.14)", color: "#b45309" }}
+              >
+                {proposalCount}
+              </span>
+            )}
+          </button>
+        )}
+        {isTauri && project && (
+          <button
+            className="btn-ghost flex h-6 items-center gap-1 px-1.5 text-[10px]"
+            style={{ color: "var(--ink-secondary)" }}
+            title="阅读路径：梳理文献前置、推进、对立、对照关系，自动 @ 引用只作为候选"
+            onClick={() => setPathOpen(true)}
+            aria-label="阅读路径与先修依赖图"
+          >
+            阅读路径
+          </button>
+        )}
+        {isTauri && project && (
+          <button
+            className="btn-ghost flex h-6 items-center gap-1 px-1.5 text-[10px]"
+            style={{ color: "var(--ink-secondary)" }}
+            title="概念与定理对照矩阵：7 列主题真源；受管块外手写内容不动；AI 只提案加行"
+            onClick={() => setMatrixOpen(true)}
+            aria-label="概念与定理对照矩阵"
+          >
+            对照矩阵
+          </button>
+        )}
+        {isTauri && project && (
+          <button
+            className="btn-ghost flex h-6 items-center gap-1 px-1.5 text-[10px]"
+            style={{ color: "var(--ink-secondary)" }}
+            title="研究提案状态机：topic → question → hypothesis 看板；拖拽流转并保留状态历史"
+            onClick={() => setBoardOpen(true)}
+            aria-label="研究提案状态机看板"
+          >
+            研究看板
+          </button>
+        )}
         {isTauri && (
           <button
             className={`btn-ghost flex h-6 w-6 items-center justify-center${syncBusy ? " is-spinning" : ""}`}
@@ -153,5 +218,15 @@ export default function StatusBar({
         </button>
       </span>
     </footer>
+    {pathOpen && project && (
+      <ReadingPathPanel root={project.root} onClose={() => setPathOpen(false)} />
+    )}
+    {matrixOpen && project && (
+      <TopicMatrixPanel root={project.root} onClose={() => setMatrixOpen(false)} />
+    )}
+    {boardOpen && project && (
+      <ResearchBoardPanel root={project.root} onClose={() => setBoardOpen(false)} />
+    )}
+    </>
   );
 }

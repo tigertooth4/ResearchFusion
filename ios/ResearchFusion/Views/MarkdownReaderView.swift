@@ -40,6 +40,16 @@ final class ReaderBridge: ObservableObject {
         })();
         """, completionHandler: nil)
     }
+
+    /// v0.9.1：iPad 笔记抽屉点击锚点 → 阅读器（自动翻回文字页，再滚动并闪两次）。
+    func jump(toAnchor anchor: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: anchor, options: []),
+              let literal = String(data: data, encoding: .utf8) else { return }
+        webView?.evaluateJavaScript(
+            "window.rfJumpToAnchor ? window.rfJumpToAnchor(\(literal)) : false",
+            completionHandler: nil
+        )
+    }
 }
 
 struct MarkdownReaderView: UIViewRepresentable {
@@ -84,6 +94,11 @@ struct MarkdownReaderView: UIViewRepresentable {
             context.coordinator,
             contentWorld: .page,
             name: "rfPDF"
+        )
+        configuration.userContentController.addScriptMessageHandler(
+            context.coordinator,
+            contentWorld: .page,
+            name: "rfReaderAction"
         )
         // v0.8.2：隐藏阅读器自带的工具行（目录/页码/跳转已并入原生工具行）。
         // 用文档级用户脚本注入 CSS，比 didFinish 里执行 JS 更可靠（渲染不再重建导航）。
@@ -130,6 +145,10 @@ struct MarkdownReaderView: UIViewRepresentable {
         )
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: "rfPDF",
+            contentWorld: .page
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: "rfReaderAction",
             contentWorld: .page
         )
         webView.navigationDelegate = nil
@@ -278,6 +297,10 @@ struct MarkdownReaderView: UIViewRepresentable {
                 }
                 return
             }
+            if message.name == "rfReaderAction" {
+                handleReaderAction(message.body, replyHandler: replyHandler)
+                return
+            }
             guard message.name == "rfImage",
                   let body = message.body as? [String: Any],
                   let requestedRoot = body["root"] as? String,
@@ -307,6 +330,103 @@ struct MarkdownReaderView: UIViewRepresentable {
                 replyHandler("data:\(mime);base64,\(data.base64EncodedString())", nil)
             } catch {
                 replyHandler("图片读取失败：\(error.localizedDescription)", nil)
+            }
+        }
+
+        /// v0.9.1：iPad 选区工具条 / 笔记抽屉的桥。所有读写都在 Rust 共享核心；
+        /// 这里只做请求归属校验（root / 当前论文 rel 必须一致）和主线程回调。
+        private func handleReaderAction(
+            _ rawBody: Any,
+            replyHandler: @escaping (Any?, String?) -> Void
+        ) {
+            guard let body = rawBody as? [String: Any],
+                  let action = body["action"] as? String,
+                  let requestedRoot = body["root"] as? String,
+                  let relative = body["rel"] as? String,
+                  requestedRoot == projectRoot.path,
+                  relative == payload.baseRel else {
+                replyHandler("阅读器请求参数不完整，或不属于当前打开的论文。", nil)
+                return
+            }
+            let rootPath = projectRoot.path
+            switch action {
+            case "askAI":
+                let prompt = (body["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !prompt.isEmpty else {
+                    replyHandler("选区为空，无法询问 AI。", nil)
+                    return
+                }
+                NotificationCenter.default.post(
+                    name: .padAskAIWithPrompt,
+                    object: nil,
+                    userInfo: ["prompt": prompt]
+                )
+                replyHandler(nil, nil)
+            case "highlights":
+                Task { @MainActor in
+                    do {
+                        let json = try await CoreService.readerHighlightsJSON(rootPath: rootPath, rel: relative)
+                        replyHandler(json, nil)
+                    } catch {
+                        replyHandler(["error": error.localizedDescription], nil)
+                    }
+                }
+            case "addHighlight":
+                let quote = (body["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !quote.isEmpty else {
+                    replyHandler("选区为空，无法高亮。", nil)
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        let json = try await CoreService.readerAddHighlightJSON(
+                            rootPath: rootPath, rel: relative, quote: quote
+                        )
+                        replyHandler(json, nil)
+                    } catch {
+                        replyHandler(["error": error.localizedDescription], nil)
+                    }
+                }
+            case "paragraphNoteAdd":
+                let anchor = (body["anchor"] as? String) ?? ""
+                let quote = (body["quote"] as? String) ?? ""
+                let comment = (body["comment"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !anchor.isEmpty, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    replyHandler("锚点或选区为空，无法添加笔记。", nil)
+                    return
+                }
+                guard !comment.isEmpty else {
+                    replyHandler("读者评注不能为空。", nil)
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        let json = try await CoreService.readerParagraphNoteAddJSON(
+                            rootPath: rootPath, rel: relative, anchor: anchor, quote: quote, comment: comment
+                        )
+                        replyHandler(json, nil)
+                    } catch {
+                        replyHandler(["error": error.localizedDescription], nil)
+                    }
+                }
+            case "originalPage":
+                let rawPage = (body["page"] as? NSNumber)?.intValue ?? (body["page"] as? Int) ?? 0
+                guard rawPage >= 1 else {
+                    replyHandler("页码无效，无法打开原页。", nil)
+                    return
+                }
+                var info: [String: Any] = ["page": rawPage]
+                if let quote = body["quote"] as? String, !quote.isEmpty {
+                    info["quote"] = quote
+                }
+                NotificationCenter.default.post(
+                    name: .padOriginalPageRequest,
+                    object: nil,
+                    userInfo: info
+                )
+                replyHandler(nil, nil)
+            default:
+                replyHandler("未知的阅读器动作：\(action)", nil)
             }
         }
 
@@ -365,6 +485,503 @@ struct MarkdownReaderView: UIViewRepresentable {
                 return
             }
             decisionHandler(.allow)
+        }
+    }
+}
+
+// MARK: - v0.9.1 iPad 笔记抽屉（与桌面 NoteDrawer 同源）
+/// 读取 Rust `note_drawer`：既有 NoteCard、笔记 front matter 摘要、全部本机提案。
+/// 筛选与桌面一致：待回答 / 待审提案 / 锚点漂移 / 全部。点击有锚点的笔记 → 阅读器跳转 + 双闪。
+struct NoteDrawerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let rootPath: String
+    let rel: String
+    let onJump: (String) -> Void
+
+    @State private var data: ReaderNoteDrawerData?
+    @State private var errorMessage: String?
+    @State private var loading = false
+    @State private var filter: Filter = .all
+    @State private var expandedProposals: Set<String> = []
+    @State private var decidingIDs: Set<String> = []
+    @State private var actionMessage: String?
+
+    private enum Filter: String, CaseIterable {
+        case question, proposal, drift, all
+
+        var title: String {
+            switch self {
+            case .question: "待回答"
+            case .proposal: "待审提案"
+            case .drift: "锚点漂移"
+            case .all: "全部"
+            }
+        }
+    }
+
+    private let typeLabels: [String: String] = [
+        "topic": "主题", "concept": "概念", "question": "问题", "hypothesis": "假设",
+        "paper-note": "论文笔记", "comparison": "对照",
+    ]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                filterBar
+                Divider()
+                drawerContent
+            }
+            .navigationTitle("笔记抽屉")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .task { await load() }
+    }
+
+    // MARK: 数据
+
+    private var notes: [ReaderNoteCard] { data?.notes ?? [] }
+    private var proposals: [ReaderProposalSummary] { data?.proposals ?? [] }
+    private var pendingProposals: [ReaderProposalSummary] {
+        proposals.filter { $0.status == "pending" || $0.status == "conflict" }
+    }
+
+    /// 与桌面一致：每篇「问题」笔记只取一条（优先带锚点的那条）。
+    private var questions: [ReaderNoteCard] {
+        var seen: [String: ReaderNoteCard] = [:]
+        var order: [String] = []
+        for card in notes {
+            let meta = data?.metas[card.noteRel]
+            guard meta?.type == "question", meta?.answered != true else { continue }
+            if let old = seen[card.noteRel] {
+                if old.anchor == nil, card.anchor != nil { seen[card.noteRel] = card }
+            } else {
+                seen[card.noteRel] = card
+                order.append(card.noteRel)
+            }
+        }
+        return order.compactMap { seen[$0] }
+    }
+
+    private var drifted: [ReaderNoteCard] { notes.filter(\.drifted) }
+
+    private var visibleNotes: [ReaderNoteCard] {
+        switch filter {
+        case .question: questions
+        case .drift: drifted
+        case .all: notes
+        case .proposal: []
+        }
+    }
+
+    private func count(for filter: Filter) -> Int {
+        switch filter {
+        case .question: questions.count
+        case .proposal: pendingProposals.count
+        case .drift: drifted.count
+        case .all: notes.count + pendingProposals.count
+        }
+    }
+
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            data = try await CoreService.readerNoteDrawer(rootPath: rootPath, rel: rel)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: 视图
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Filter.allCases, id: \.self) { item in
+                    Button {
+                        filter = item
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(item.title)
+                            Text("\(count(for: item))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            item == filter ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(item == filter ? Color.accentColor.opacity(0.4) : Color.clear, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(item == filter ? Color.accentColor : Color.primary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
+    @ViewBuilder private var drawerContent: some View {
+        if data == nil, let errorMessage {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title2)
+                    .foregroundStyle(.orange)
+                Text("读取笔记抽屉失败")
+                    .font(.headline)
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("重试") { Task { await load() } }
+                    .buttonStyle(.bordered)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if data == nil {
+            ProgressView("正在读取笔记…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if let errorMessage {
+                        Text("刷新失败：\(errorMessage)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                    }
+                    if let actionMessage {
+                        Text(actionMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
+                    if filter == .proposal || filter == .all {
+                        ForEach(pendingProposals) { proposal in
+                            proposalRow(proposal)
+                        }
+                    }
+                    ForEach(Array(visibleNotes.enumerated()), id: \.offset) { _, card in
+                        noteRow(card)
+                    }
+                    if !hasVisibleContent {
+                        emptyState
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .refreshable { await load() }
+        }
+    }
+
+    private var hasVisibleContent: Bool {
+        let hasProposals = (filter == .proposal || filter == .all) && !pendingProposals.isEmpty
+        return hasProposals || !visibleNotes.isEmpty
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: "tray")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+            Text(emptyText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 36)
+        .padding(.horizontal, 4)
+    }
+
+    private var emptyText: String {
+        switch filter {
+        case .question:
+            "还没有待回答的问题。新建 type: question 的笔记（「新建 → 问题」）后，它会出现在这里。"
+        case .proposal:
+            "没有待审 AI 提案。问 AI、自动链接或「证明体检」生成改动后，会先在这里等你审阅。"
+        case .drift:
+            "没有漂移的锚点。证据引文仍能在原文中匹配到时，这里保持为空。"
+        case .all:
+            "这篇论文还没有关联笔记或提案。选中正文段落可划线、加笔记或问 AI。"
+        }
+    }
+
+    private func noteRow(_ card: ReaderNoteCard) -> some View {
+        let meta = data?.metas[card.noteRel]
+        let typeLabel = typeLabels[meta?.type ?? ""] ?? "笔记"
+        let title = meta?.title?.isEmpty == false
+            ? meta!.title!
+            : (card.noteRel.split(separator: "/").last.map(String.init) ?? card.noteRel)
+        let anchorLabel = card.anchorLabel.isEmpty
+            ? (card.anchor ?? "篇级引用（未指定位置）")
+            : card.anchorLabel
+        return Button {
+            if let anchor = card.anchor { onJump(anchor) }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(typeLabel)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if card.anchor != nil {
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(anchorLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if card.drifted {
+                        badge("锚点漂移", warn: true)
+                    }
+                    if meta?.type == "question" && meta?.answered != true {
+                        badge("待回答", warn: false)
+                    }
+                }
+                if !card.excerpt.isEmpty {
+                    Text(card.excerpt)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(card.anchor == nil ? 0.78 : 1)
+    }
+
+    private func proposalRow(_ proposal: ReaderProposalSummary) -> some View {
+        let isExpanded = expandedProposals.contains(proposal.id)
+        let deciding = decidingIDs.contains(proposal.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if isExpanded { expandedProposals.remove(proposal.id) }
+                else { expandedProposals.insert(proposal.id) }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("AI 提案 · \(proposal.kind)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.purple)
+                        Spacer(minLength: 0)
+                        badge(proposal.status == "conflict" ? "冲突" : "待审", warn: proposal.status == "conflict")
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(proposal.targetRel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    if !isExpanded {
+                        Text(patchPreview(proposal))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(fullPatch(proposal))
+                                .font(.system(.caption2, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if proposal.status == "conflict" {
+                        Text("目标文件在审阅期间已变化。接受前请先查看最新差异；冲突提案不会覆盖当前内容。")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            HStack(spacing: 10) {
+                if deciding {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer(minLength: 0)
+                Button("拒绝") {
+                    Task { await decideProposal(proposal, accept: false) }
+                }
+                .buttonStyle(.bordered)
+                .tint(.secondary)
+                .disabled(deciding)
+                Button("接受") {
+                    Task { await decideProposal(proposal, accept: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(deciding)
+            }
+            .font(.caption)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func decideProposal(_ proposal: ReaderProposalSummary, accept: Bool) async {
+        guard !decidingIDs.contains(proposal.id) else { return }
+        decidingIDs.insert(proposal.id)
+        defer { decidingIDs.remove(proposal.id) }
+        do {
+            _ = try await CoreService.readerDecideProposal(
+                rootPath: rootPath, id: proposal.id, accept: accept
+            )
+            actionMessage = accept ? "已接受提案并写入 \(proposal.targetRel)" : "已拒绝提案"
+            await load()
+        } catch {
+            actionMessage = "操作失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func badge(_ text: String, warn: Bool) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(warn ? Color.orange : Color.accentColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background((warn ? Color.orange : Color.accentColor).opacity(0.12), in: Capsule())
+    }
+
+    private func fullPatch(_ proposal: ReaderProposalSummary) -> String {
+        let raw = proposal.diff.isEmpty ? (proposal.latestDiff ?? "") : proposal.diff
+        return raw.isEmpty ? "（无行级差异）" : raw
+    }
+
+    private func patchPreview(_ proposal: ReaderProposalSummary) -> String {
+        let raw = proposal.diff.isEmpty ? (proposal.latestDiff ?? "") : proposal.diff
+        let lines = raw.split(separator: "\n")
+            .map(String.init)
+            .filter { $0.hasPrefix("+") || $0.hasPrefix("-") }
+            .prefix(3)
+            .joined(separator: "\n")
+        return lines.isEmpty ? "（无行级差异预览）" : String(lines.prefix(260))
+    }
+}
+
+/// v0.9.1：与桌面 proof_audit 共用的六维证明体检。只生成待审提案，接受前不改动 notes/。
+struct ProofAuditView: View {
+    @Environment(\.dismiss) private var dismiss
+    let rootPath: String
+    let rel: String
+
+    @State private var focus = ""
+    @State private var running = false
+    @State private var errorMessage: String?
+    @State private var result: ReaderProposalSummary?
+
+    private var llmReady: Bool { AppSettings.llmConfiguration.isConfigured }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("对当前论文做六维审查：假设与符号、定理与证明对齐、关键依赖、跳跃或循环论证、特例检验、与已知文献的一致性。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("报告带有 [S#] 证据，只进入 AI 提案箱；接受后才会写入 notes/。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section("特别焦点（可选）") {
+                    TextField("例如：重点检查 Theorem 2.1 的 (3) → (4) 一步", text: $focus, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+                if !llmReady {
+                    Section {
+                        Label("尚未配置 AI 模型，请先到设置填入 LLM Base URL / API Key / Model。", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .font(.footnote)
+                    }
+                }
+                if let result {
+                    Section("已生成") {
+                        Label(result.targetRel, systemImage: "checkmark.circle")
+                            .foregroundStyle(.green)
+                        Text("请在「笔记」→「待审提案」中查看 diff 并接受或拒绝。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let errorMessage {
+                    Section("失败") {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    Button {
+                        Task { await runAudit() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if running { ProgressView().controlSize(.small) }
+                            Text(running ? "正在逐维度审查…" : "开始证明体检")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(running || !llmReady)
+                }
+            }
+            .navigationTitle("证明体检")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func runAudit() async {
+        guard !running else { return }
+        running = true
+        errorMessage = nil
+        defer { running = false }
+        do {
+            let trimmed = focus.trimmingCharacters(in: .whitespacesAndNewlines)
+            let proposal = try await CoreService.proofAudit(
+                rootPath: rootPath,
+                rel: rel,
+                focus: trimmed.isEmpty ? nil : trimmed
+            )
+            result = proposal
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

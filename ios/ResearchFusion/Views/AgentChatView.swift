@@ -310,23 +310,39 @@ private struct MessageBubble: View {
     @State private var contentHeight: CGFloat = 22
 
     var body: some View {
-        HStack {
+        HStack(alignment: .top) {
             if message.role == .user { Spacer(minLength: 42) }
-            ChatMarkdownView(
-                source: message.content,
-                dark: colorScheme == .dark,
-                onAccent: message.role == .user,
-                contentHeight: $contentHeight
-            )
-            .frame(height: contentHeight)
-            // v0.6.6：Markdown/KaTeX 由离线 chat 页面渲染（与阅读器同一管线），
-            // 替代原先 AttributedString(markdown:)——后者不认 $...$ / $$...$$。
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(
-                message.role == .user ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 17, style: .continuous)
-            )
+            VStack(alignment: .leading, spacing: 4) {
+                // v0.9.2（2.4 视觉分离）：AI 回复加显式标签，读者消息仍靠右且使用强调色。
+                if message.role == .assistant {
+                    Text("AI")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                }
+                ChatMarkdownView(
+                    source: message.content,
+                    dark: colorScheme == .dark,
+                    onAccent: message.role == .user,
+                    contentHeight: $contentHeight
+                )
+                .frame(height: contentHeight)
+                // v0.6.6：Markdown/KaTeX 由离线 chat 页面渲染（与阅读器同一管线），
+                // 替代原先 AttributedString(markdown:)——后者不认 $...$ / $$...$$。
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(
+                    message.role == .user ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+                )
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(message.role == .assistant ? Color.teal : Color.white.opacity(0.8))
+                        .frame(width: 3)
+                        .padding(.vertical, 11)
+                        .offset(x: 5)
+                }
+            }
             if message.role == .assistant { Spacer(minLength: 30) }
         }
         .padding(.horizontal, 14)

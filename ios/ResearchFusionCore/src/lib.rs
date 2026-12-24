@@ -215,6 +215,33 @@ pub mod engine {
     }
 }
 
+pub mod templates {
+    include!(concat!(env!("OUT_DIR"), "/shared_templates.rs"));
+}
+
+pub mod terms {
+    include!(concat!(env!("OUT_DIR"), "/shared_terms.rs"));
+}
+
+// v0.13.1 / v0.9.1：桌面 Phase 0/1 的纯文件算法直接共享给 iPad。
+pub mod refanchor {
+    include!(concat!(env!("OUT_DIR"), "/shared_refanchor.rs"));
+}
+
+pub mod proposals {
+    include!(concat!(env!("OUT_DIR"), "/shared_proposals.rs"));
+}
+
+pub mod jobs {
+    include!(concat!(env!("OUT_DIR"), "/shared_jobs.rs"));
+}
+
+pub mod audit {
+    include!(concat!(env!("OUT_DIR"), "/shared_audit.rs"));
+}
+
+pub mod noteindex;
+
 pub mod agent {
     include!(concat!(env!("OUT_DIR"), "/shared_agent.rs"));
 
@@ -993,6 +1020,155 @@ pub extern "C" fn rf_agent_chat_json(root: *const c_char, request_json: *const c
             &request.mode,
         )?;
         json_value(response)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_note_drawer_json(root: *const c_char, rel: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        noteindex::note_drawer(&root, &rel)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_paragraph_note_add_json(
+    root: *const c_char,
+    rel: *const c_char,
+    anchor: *const c_char,
+    quote: *const c_char,
+    comment: *const c_char,
+    note_rel: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let anchor = string_arg(anchor)?;
+        let quote = string_arg(quote)?;
+        let comment = string_arg(comment)?;
+        let note_rel = if note_rel.is_null() { None } else { Some(string_arg(note_rel)?) };
+        let result = noteindex::paragraph_note_add(root, rel, anchor, quote, comment, note_rel)?;
+        json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_highlights_json(root: *const c_char, rel: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        noteindex::load_highlights(&root, &rel)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_add_highlight_json(
+    root: *const c_char,
+    rel: *const c_char,
+    quote: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let quote = string_arg(quote)?;
+        noteindex::add_highlight(&root, &rel, &quote)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_proposal_decide_json(
+    root: *const c_char,
+    id: *const c_char,
+    accept: i32,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let id = string_arg(id)?;
+        let proposal = proposals::decide_proposal(&root, &id, accept != 0)?;
+        json_value(proposal)
+    })
+}
+
+/// iPad Proof Audit：共享桌面端 audit/templates/refanchor/proposals 算法，
+/// 生成「待审报告提案」而不是直接写到 notes/。
+fn mobile_proof_audit_work(
+    root: &str,
+    rel: &str,
+    focus: Option<&str>,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<proposals::Proposal, String> {
+    if rel.trim().is_empty() {
+        return Err("请先打开一篇论文再开始证明体检".into());
+    }
+    let md = std::fs::read_to_string(proj_abs(root, rel)?)
+        .map_err(|e| format!("读取论文失败：{e}"))?;
+    if md.trim().is_empty() {
+        return Err("论文正文为空，无法做证明体检".into());
+    }
+    let token = jobs::begin(root, "proof-audit", rel, "proof-audit")?;
+    jobs::update(&token, "auditing", 0, 0, "正在逐维度审查论文（Proof Audit）…");
+    let work = (|| -> Result<proposals::Proposal, String> {
+        let messages = audit::build_messages(rel, &md, focus);
+        let reply = engine::openai_chat(base_url, api_key, model, messages, 32768)?.0;
+        let sources: Vec<refanchor::EvidenceRef> = audit::collect_sources(rel, &md)
+            .into_iter()
+            .map(|s| s.evidence)
+            .collect();
+        let report = audit::finalize_report(&reply, &sources);
+        let target_rel = audit::report_rel(rel);
+        let target_abs = proj_abs(root, &target_rel)?;
+        let before = std::fs::read_to_string(&target_abs).unwrap_or_default();
+        proposals::create_proposal(
+            root,
+            "proof-audit",
+            &target_rel,
+            &before,
+            &report,
+            sources,
+            Some(model.to_string()),
+            None,
+        )
+    })();
+    match work {
+        Ok(proposal) => {
+            jobs::complete(&token);
+            Ok(proposal)
+        }
+        Err(e) => {
+            jobs::fail(&token, &e);
+            Err(e)
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rf_proof_audit_json(
+    root: *const c_char,
+    rel: *const c_char,
+    focus: *const c_char,
+    base_url: *const c_char,
+    api_key: *const c_char,
+    model: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let focus = if focus.is_null() { None } else { Some(string_arg(focus)?) };
+        let base_url = string_arg(base_url)?;
+        let api_key = string_arg(api_key)?;
+        let model = string_arg(model)?;
+        let proposal = mobile_proof_audit_work(
+            &root,
+            &rel,
+            focus.as_deref(),
+            &base_url,
+            &api_key,
+            &model,
+        )?;
+        json_value(proposal)
     })
 }
 

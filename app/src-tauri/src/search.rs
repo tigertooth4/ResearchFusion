@@ -7,6 +7,7 @@
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -20,7 +21,7 @@ pub struct IndexStats {
     pub docs: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub rel: String,
@@ -154,7 +155,30 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
     }
     let limit = limit.clamp(1, 100) as i64;
 
-    // 先试 FTS5 MATCH（trigram 支持 CJK 子串）；报错或无果回退 LIKE
+    // v0.13.0：先按原查询，再按双语术语组扩展；去重后保持原查询优先。
+    let mut hits: Vec<SearchHit> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for term in crate::terms::expand_terms(q) {
+        if hits.len() >= limit as usize {
+            break;
+        }
+        for (rel, content) in lexical_rows(&conn, &term, limit)? {
+            if hits.len() >= limit as usize {
+                break;
+            }
+            if seen.insert(rel.clone()) {
+                hits.push(SearchHit {
+                    snippet: make_snippet(&content, &term),
+                    rel,
+                });
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// 单个查询词：先 FTS5 MATCH（trigram 支持 CJK 子串）；报错或无果回退 LIKE。
+fn lexical_rows(conn: &Connection, q: &str, limit: i64) -> Result<Vec<(String, String)>, String> {
     let quoted = q.replace('"', "\"\"");
     let fts_sql = format!("SELECT path, content FROM docs WHERE docs MATCH '\"{quoted}\"' LIMIT {limit}");
     let rows: Result<Vec<(String, String)>, rusqlite::Error> = conn.prepare(&fts_sql).and_then(|mut s| {
@@ -177,14 +201,7 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
             it.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         }
     };
-
-    Ok(rows
-        .into_iter()
-        .map(|(rel, content)| SearchHit {
-            rel,
-            snippet: make_snippet(&content, q),
-        })
-        .collect())
+    Ok(rows)
 }
 
 // ---------- git 历史（阶段 1 欠账：历史查看与单文件恢复） ----------
@@ -292,18 +309,22 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("notes")).unwrap();
         fs::write(base.join("notes/a.md"), "有限域上的椭圆曲线\n\n第二段提到 Gamma 函数").unwrap();
+        fs::write(base.join("notes/b.md"), "The Schouten bracket measures the failure of a bivector.").unwrap();
         fs::write(base.join("project.md"), "项目声明区").unwrap();
         let root = base.display().to_string();
         let st = index_rebuild(root.clone()).unwrap();
-        assert_eq!(st.docs, 2);
+        assert_eq!(st.docs, 3);
         // 中文子串
         let hits = index_search(root.clone(), "椭圆曲线".into(), 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel, "notes/a.md");
         assert!(hits[0].snippet.contains("椭圆曲线"));
         // 单字走 LIKE 回退
-        let hits2 = index_search(root, "域".into(), 10).unwrap();
+        let hits2 = index_search(root.clone(), "域".into(), 10).unwrap();
         assert_eq!(hits2.len(), 1);
+        // v0.13.0：中文查询「Schouten 括号」经双语术语扩展命中英文正文
+        let hits3 = index_search(root, "Schouten 括号".into(), 10).unwrap();
+        assert!(hits3.iter().any(|h| h.rel == "notes/b.md"), "{hits3:?}");
         let _ = fs::remove_dir_all(&base);
     }
 }

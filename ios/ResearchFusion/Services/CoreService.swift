@@ -654,6 +654,146 @@ enum CoreService {
         }.value
     }
 
+    // MARK: - v0.9.1：iPad 选区工具条 / 笔记抽屉（与桌面共用 Rust 数据源）
+
+    /// v0.9.1：Proof Audit——与桌面 audit.rs 共用六维审计与证据锚点，结果只进入提案箱。
+    static func proofAudit(
+        rootPath: String,
+        rel: String,
+        focus: String?
+    ) async throws -> ReaderProposalSummary {
+        let config = AppSettings.llmConfiguration
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try config.baseUrl.withCString { basePointer in
+                        try config.apiKey.withCString { keyPointer in
+                            try config.model.withCString { modelPointer in
+                                if let focus, !focus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    return try focus.withCString { focusPointer in
+                                        try decode(rf_proof_audit_json(
+                                            rootPointer, relPointer, focusPointer,
+                                            basePointer, keyPointer, modelPointer
+                                        ))
+                                    }
+                                }
+                                return try decode(rf_proof_audit_json(
+                                    rootPointer, relPointer, nil,
+                                    basePointer, keyPointer, modelPointer
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerNoteDrawer(rootPath: String, rel: String) async throws -> ReaderNoteDrawerData {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try decode(rf_note_drawer_json(rootPointer, relPointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerHighlights(rootPath: String, rel: String) async throws -> [ReaderHighlight] {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try decode(rf_highlights_json(rootPointer, relPointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// 供 WKWebView 的 rfReaderAction 直接回传 JSON；Web 侧统一 JSON.parse。
+    static func readerHighlightsJSON(rootPath: String, rel: String) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try takeJSON(rf_highlights_json(rootPointer, relPointer))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerAddHighlightJSON(rootPath: String, rel: String, quote: String) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try quote.withCString { quotePointer in
+                        try takeJSON(rf_add_highlight_json(rootPointer, relPointer, quotePointer))
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerParagraphNoteAddJSON(
+        rootPath: String,
+        rel: String,
+        anchor: String,
+        quote: String,
+        comment: String
+    ) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try anchor.withCString { anchorPointer in
+                        try quote.withCString { quotePointer in
+                            try comment.withCString { commentPointer in
+                                try takeJSON(rf_paragraph_note_add_json(
+                                    rootPointer, relPointer, anchorPointer, quotePointer, commentPointer, nil
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerDecideProposal(rootPath: String, id: String, accept: Bool) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try id.withCString { idPointer in
+                    try takeJSON(rf_proposal_decide_json(rootPointer, idPointer, accept ? 1 : 0))
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     #if canImport(ResearchFusionCore)
     private static func decode<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) throws -> T {
         guard let pointer else { throw CoreServiceError.emptyResponse }
@@ -662,6 +802,12 @@ enum CoreService {
         let envelope = try JSONDecoder().decode(ErrorEnvelope.self, from: data)
         if let error = envelope.error { throw CoreServiceError.remote(error) }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private static func takeJSON(_ pointer: UnsafeMutablePointer<CChar>?) throws -> String {
+        guard let pointer else { throw CoreServiceError.emptyResponse }
+        defer { rf_free_string(pointer) }
+        return String(cString: pointer)
     }
     #endif
 }

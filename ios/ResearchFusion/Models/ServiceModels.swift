@@ -514,6 +514,74 @@ struct AgentChatRoute: Identifiable, Hashable {
     var id: String { "\(project.id.uuidString)::\(sessionID.uuidString)" }
 }
 
+// v0.9.1：iPad 阅读侧复用桌面 NoteCard / 提案箱 / 选区 EvidenceRef（Rust 共享核心一次返回）。
+struct ReaderNoteCard: Decodable {
+    let noteRel: String
+    let entry: String
+    let anchor: String?
+    let anchorLabel: String
+    let drifted: Bool
+    let excerpt: String
+
+    enum CodingKeys: String, CodingKey {
+        case noteRel = "note_rel"
+        case entry, anchor
+        case anchorLabel = "anchor_label"
+        case drifted, excerpt
+    }
+}
+
+struct ReaderNoteMeta: Decodable {
+    let type: String?
+    let status: String?
+    let title: String?
+    let answered: Bool?
+}
+
+struct ReaderProposalSummary: Decodable, Identifiable {
+    let id: String
+    let status: String
+    let kind: String
+    let targetRel: String
+    let diff: String
+    let created: Int64
+    let latestDiff: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, status, kind, diff, created
+        case targetRel = "target_rel"
+        case latestDiff = "latest_diff"
+    }
+}
+
+struct ReaderNoteDrawerData: Decodable {
+    let notes: [ReaderNoteCard]
+    let metas: [String: ReaderNoteMeta]
+    let proposals: [ReaderProposalSummary]
+}
+
+struct ReaderHighlight: Decodable {
+    let quote: String
+    let color: String?
+    let type: String?
+    let ok: Bool?
+}
+
+struct ReaderHighlightUpdate: Decodable {
+    let added: Bool
+    let highlights: [ReaderHighlight]
+}
+
+struct ReaderParagraphNoteResult: Decodable {
+    let noteRel: String
+    let anchor: String
+
+    enum CodingKeys: String, CodingKey {
+        case noteRel = "note_rel"
+        case anchor
+    }
+}
+
 enum CoreServiceError: LocalizedError {
     case unavailable
     case emptyResponse

@@ -1425,6 +1425,8 @@ export interface AutolinkNoteResult {
   paper: string | null;
   bubbles: number;
   changed: boolean;
+  /** v0.13.0：已生成待审提案（未直接写盘） */
+  proposed?: boolean;
   reason: string;
 }
 
@@ -1432,12 +1434,92 @@ export interface AutolinkReport {
   notes: AutolinkNoteResult[];
   linked: number;
   bubbles: number;
+  /** v0.13.0：本次生成/复用的待审提案数 */
+  proposals?: number;
+}
+
+/** v0.13.0：AI 提案（AI 永不直接改文件；审阅通过且目标未被改动才原子写回）。 */
+export interface Proposal {
+  id: string;
+  status: "pending" | "accepted" | "rejected" | "conflict";
+  kind: string;
+  target_rel: string;
+  base_hash: string;
+  before: string;
+  after: string;
+  diff: string;
+  sources: EvidenceRef[];
+  model?: string | null;
+  usage?: unknown;
+  created: number;
+  decided?: number | null;
+  latest_diff?: string;
+}
+
+export async function listProposals(root: string): Promise<Proposal[]> {
+  if (isTauri) return invoke<Proposal[]>("proposal_list", { root });
+  return [];
+}
+
+export async function decideProposal(root: string, id: string, accept: boolean): Promise<Proposal> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 AI 提案箱");
+  return invoke<Proposal>("proposal_decide", { root, id, accept });
+}
+
+export async function createProposal(
+  root: string,
+  kind: string,
+  targetRel: string,
+  after: string,
+  sources?: EvidenceRef[],
+  model?: string,
+): Promise<Proposal> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 AI 提案箱");
+  return invoke<Proposal>("proposal_create", {
+    root,
+    kind,
+    targetRel,
+    after,
+    sources: sources ?? null,
+    model: model ?? null,
+  });
 }
 
 /** 自动链接：不传 rel = 全项目 notes/；传 rel = 单篇（其内容须为 notes/ 下笔记） */
-export async function notesAutolink(root: string, rel?: string): Promise<AutolinkReport> {
-  if (isTauri) return invoke<AutolinkReport>("notes_autolink", { root, rel: rel ?? null });
-  return { notes: [], linked: 0, bubbles: 0 };
+export async function notesAutolink(
+  root: string,
+  rel?: string,
+  asProposal = true,
+): Promise<AutolinkReport> {
+  if (isTauri) return invoke<AutolinkReport>("notes_autolink", { root, rel: rel ?? null, asProposal });
+  return { notes: [], linked: 0, bubbles: 0, proposals: 0 };
+}
+
+/** v0.13.0：统一任务注册表快照（`.researchfusion/jobs.json`，重启后可读上次失败原因）。 */
+export interface JobSnapshot {
+  id: string;
+  kind: string;
+  key: string;
+  scope: string;
+  state: "running" | "done" | "failed" | "cancelled";
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+  created: number;
+  updated: number;
+  errorReason?: string;
+  nextActions: string[];
+}
+
+export async function listJobs(root: string): Promise<JobSnapshot[]> {
+  if (isTauri) return invoke<JobSnapshot[]>("job_list", { root });
+  return [];
+}
+
+export async function cancelJob(root: string, id: string): Promise<boolean> {
+  if (isTauri) return invoke<boolean>("job_cancel", { root, id });
+  return false;
 }
 
 /**
@@ -1614,6 +1696,20 @@ export async function refsSync(root: string, rel: string): Promise<{ refs: strin
 
 // ---------- v0.10.55 被引卡片栏 ----------
 
+/** v0.13.0：跨端统一证据锚点（与 Rust `refanchor::EvidenceRef` 同构）。 */
+export interface EvidenceRef {
+  v: number;
+  source_rel: string;
+  block_id: string;
+  kind: string;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  text_hash: string;
+  page?: number;
+  bbox?: number[];
+}
+
 export interface NoteCard {
   note_rel: string;
   /** 笔记 refs 里的原始条目（@slug 或 @slug#coord） */
@@ -1625,10 +1721,117 @@ export interface NoteCard {
   drifted: boolean;
   /** 引用所在块（≤12 行 markdown） */
   excerpt: string;
+  /** v0.13.0：统一证据（quote/prefix/suffix/text_hash）；旧数据在读取时按当前锚点补齐。 */
+  evidence?: EvidenceRef;
 }
 
 /** 哪些手写笔记引用了 rel 这篇文档（卡片栏数据源；只扫各笔记 front matter 的 refs 行） */
 export async function noteCards(root: string, rel: string): Promise<NoteCard[]> {
   if (!isTauri) return [];
   return invoke<NoteCard[]>("note_cards", { root, rel });
+}
+
+/** v0.13.0（PaperRead 借鉴 Phase 1）：类型化研究笔记模板。 */
+export interface NoteTemplate {
+  kind: "topic" | "concept" | "question" | "hypothesis" | "paper-note" | "comparison";
+  label: string;
+  sections: string[];
+  guidance: string;
+}
+
+export async function noteTemplates(): Promise<NoteTemplate[]> {
+  if (!isTauri) return [];
+  return invoke<NoteTemplate[]>("note_templates");
+}
+
+export async function noteTemplateSkeleton(kind: string, title: string): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持模板笔记");
+  return invoke<string>("note_template_skeleton", { kind, title });
+}
+
+/** v0.13.1（PaperRead 借鉴 M1）：AI 按六类模板起草研究笔记（只生成提案，接受后才写入）。 */
+export async function noteDraft(
+  root: string,
+  kind: string,
+  title: string,
+  instruction: string | undefined,
+  cfg: LlmConfig,
+): Promise<Proposal> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 AI 起草笔记");
+  return invoke<Proposal>("note_draft", {
+    root,
+    kind,
+    title,
+    instruction: instruction || null,
+    baseUrl: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+  });
+}
+
+/** v0.13.0（PaperRead 借鉴 Phase 1）：对一篇论文跑证明体检，结果进入 AI 提案箱。 */
+export async function proofAudit(
+  root: string,
+  rel: string,
+  focus: string | undefined,
+  cfg: LlmConfig,
+): Promise<Proposal> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持证明体检");
+  return invoke<Proposal>("proof_audit", {
+    root,
+    rel,
+    focus: focus || null,
+    baseUrl: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+  });
+}
+
+/** v0.13.0（PaperRead 借鉴 Phase 1）：统一 RAG 上下文组装。 */
+export interface GatherSource {
+  rel: string;
+  snippet: string;
+  kind: "current" | "search" | "note";
+  /** 1-based source line for clickable [S#] links. */
+  line: number;
+}
+
+export interface GatherResult {
+  text: string;
+  sources: GatherSource[];
+}
+
+export async function ragGather(
+  root: string,
+  query: string,
+  rel?: string,
+  line?: number,
+): Promise<GatherResult> {
+  if (!isTauri) return { text: "", sources: [] };
+  return invoke<GatherResult>("rag_gather", { root, query, rel: rel ?? null, line: line ?? null });
+}
+
+/** v0.13.0 Phase 1：选区「加笔记」——后端直接追加引用块 + 评注 + EvidenceRef。 */
+export interface ParagraphNoteAdded {
+  note_rel: string;
+  anchor: string;
+}
+
+export async function paragraphNoteAdd(
+  root: string,
+  rel: string,
+  anchor: string,
+  quote: string,
+  comment: string,
+  noteRel?: string,
+): Promise<ParagraphNoteAdded> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持直接写入阅读笔记");
+  return invoke<ParagraphNoteAdded>("paragraph_note_add", {
+    root,
+    rel,
+    anchor,
+    quote,
+    comment,
+    noteRel: noteRel ?? null,
+  });
 }

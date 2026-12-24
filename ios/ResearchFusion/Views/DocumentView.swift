@@ -46,6 +46,13 @@ struct DocumentView: View {
     /// v0.12.15：桌面产出的 OCR 质检报告（literature/<slug>/.rfocr.json），iOS 只读。
     @State private var ocrHealth: OcrHealthSidecar?
     @State private var showOcrSheet = false
+    /// v0.9.1：iPad 笔记抽屉（待回答 / 待审提案 / 锚点漂移 / 全部）。
+    @State private var showNoteDrawer = false
+    /// v0.9.1：Proof Audit（六维证明体检 → AI 提案）。
+    @State private var showProofAudit = false
+    /// v0.9.2（Phase 2 / M2）：研究台（对照矩阵 / 阅读路径 / 研究看板）与原页灯箱。
+    @State private var showResearchHub = false
+    @State private var originalPageRequest: M2OriginalPageRequest?
 
     private var kind: DocumentKind { DocumentKind(filename: file.name) }
     private var hasChanges: Bool { content != savedContent }
@@ -85,6 +92,56 @@ struct DocumentView: View {
                 OcrHealthSheet(health: ocrHealth)
             }
         }
+        .sheet(isPresented: $showNoteDrawer) {
+            if let root = try? store.repository.rootURL(for: project) {
+                NoteDrawerView(rootPath: root.path, rel: file.relativePath) { anchor in
+                    showNoteDrawer = false
+                    // 等 sheet 收起后再调用 WebView，保证阅读器可见且能滚到目标位置。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        readerBridge.jump(toAnchor: anchor)
+                    }
+                }
+            } else {
+                ContentUnavailableView("无法读取项目目录", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .sheet(isPresented: $showProofAudit) {
+            if let root = try? store.repository.rootURL(for: project) {
+                ProofAuditView(rootPath: root.path, rel: file.relativePath)
+            } else {
+                ContentUnavailableView("无法读取项目目录", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .sheet(isPresented: $showResearchHub) {
+            if let root = try? store.repository.rootURL(for: project) {
+                ResearchHubView(rootURL: root) { rel, anchor in
+                    showResearchHub = false
+                    // sheet 完全收起后再导航，避免 presentation 冲突。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        openResearchSource(rel: rel, anchor: anchor)
+                    }
+                }
+            } else {
+                ContentUnavailableView("无法读取项目目录", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .sheet(item: $originalPageRequest) { request in
+            M2OriginalPageLightbox(request: request)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .padOriginalPageRequest)) { note in
+            guard let raw = note.userInfo?["page"] as? Int ?? (note.userInfo?["page"] as? NSNumber)?.intValue else { return }
+            guard let pdf = store.repository.originalPDF(project: project, file: file) else {
+                actionError = "当前文档没有可用的原 PDF，无法打开原页灯箱。"
+                return
+            }
+            let quote = (note.userInfo?["quote"] as? String) ?? ""
+            let root = try? store.repository.rootURL(for: project)
+            let dirRel = (file.relativePath as NSString).deletingLastPathComponent
+            originalPageRequest = M2OriginalPageRequest(
+                page: raw, quote: quote, pdfURL: pdf,
+                bundleURL: root?.appendingPathComponent(dirRel)
+            )
+        }
         .toolbar {
             if kind.supportsEditing && kind != .markdown {
                 ToolbarItem(placement: .primaryAction) {
@@ -119,6 +176,14 @@ struct DocumentView: View {
                 // v0.8.2：目录最左、显示模式其次、页码跳转最右（用户定案）。
                 compactCapsuleButton("目录") { readerBridge.toggleOutline() }
                     .accessibilityLabel("打开目录")
+                compactCapsuleButton("笔记") { showNoteDrawer = true }
+                    .accessibilityLabel("打开笔记抽屉")
+                compactCapsuleButton("研究") { showResearchHub = true }
+                    .accessibilityLabel("打开研究台：对照矩阵、阅读路径、研究看板")
+                if kind == .markdown && file.relativePath.hasPrefix("literature/") {
+                    compactCapsuleButton("体检") { showProofAudit = true }
+                        .accessibilityLabel("打开证明体检")
+                }
 
                 compactSegmented(["阅读", "编辑"], selected: isEditing ? 1 : 0) { index in
                     let editing = index == 1
@@ -204,7 +269,14 @@ struct DocumentView: View {
         .navigationDestination(item: $jumpedGallery) { jump in
             SubdirGalleryView(projectID: project.id, dirRel: jump.rel, padBar: padBar, padSidebar: padSidebar)
         }
-        .task { await load() }
+        .task {
+            await load()
+            // v0.9.2：从研究台跳转到另一篇文献时，等新阅读器挂载后再定位锚点。
+            if let anchor = M2PendingJump.shared.pending.removeValue(forKey: file.relativePath) {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                readerBridge.jump(toAnchor: anchor)
+            }
+        }
         .task(id: file.relativePath) { buildDirectoryIndex() }
         // v0.12.39：把未保存改动报给 store，自动拉取会跳过这个文件，不覆盖正在编辑的内容。
         .onChange(of: hasChanges) { _, dirty in
@@ -797,5 +869,1048 @@ private struct OcrHealthSheet: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+}
+
+// MARK: - v0.9.2（Phase 2 / M2）：iPad 研究台
+
+/// 跨文档跳转：研究台点一条笔记/文献，先在队列登记锚点，等目标 DocumentView 的 `.task` 挂载后再通知阅读器。
+final class M2PendingJump {
+    static let shared = M2PendingJump()
+    var pending: [String: String] = [:]
+}
+
+struct M2OriginalPageRequest: Identifiable {
+    let id = UUID()
+    let page: Int
+    let quote: String
+    let pdfURL: URL
+    let bundleURL: URL?
+}
+
+extension Notification.Name {
+    static let padOriginalPageRequest = Notification.Name("rf.padOriginalPageRequest")
+}
+
+private let m2MatrixStart = "<!-- rf:topic-matrix:start -->"
+private let m2MatrixEnd = "<!-- rf:topic-matrix:end -->"
+private let m2LifeStart = "<!-- rf:lifecycle-log:start -->"
+private let m2LifeEnd = "<!-- rf:lifecycle-log:end -->"
+private let m2Statuses = ["proposed", "active", "falsified", "archived"]
+private let m2EdgeKinds = ["prerequisite", "extends", "contradicts", "compares"]
+
+private func m2StatusLabel(_ status: String) -> String {
+    switch status {
+    case "proposed": return "待检验"
+    case "active": return "进行中"
+    case "falsified": return "已否证"
+    case "archived": return "已归档"
+    default: return status
+    }
+}
+
+private func m2TypeLabel(_ type: String) -> String {
+    switch type {
+    case "topic": return "主题"
+    case "question": return "问题"
+    case "hypothesis": return "假设"
+    default: return type
+    }
+}
+
+private func m2EdgeLabel(_ kind: String) -> String {
+    switch kind {
+    case "prerequisite": return "前置"
+    case "extends": return "推进"
+    case "contradicts": return "对立"
+    case "compares": return "对照"
+    default: return kind
+    }
+}
+
+private func m2Normalized(_ text: String) -> String {
+    text.replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+        .replacingOccurrences(of: "\u{FEFF}", with: "")
+}
+
+private func m2ReadText(_ url: URL) -> String {
+    m2Normalized((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+}
+
+private func m2RelativePath(_ url: URL, root: URL) -> String? {
+    let path = url.standardizedFileURL.path
+    let base = root.standardizedFileURL.path
+    let prefix = base.hasSuffix("/") ? base : base + "/"
+    guard path.hasPrefix(prefix) else { return nil }
+    return String(path.dropFirst(prefix.count))
+}
+
+private func m2MarkdownFiles(in dir: URL) -> [URL] {
+    let fm = FileManager.default
+    guard let enumerator = fm.enumerator(
+        at: dir,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: [.skipsHiddenFiles]
+    ) else { return [] }
+    var out: [URL] = []
+    for case let url as URL in enumerator {
+        guard url.pathExtension.lowercased() == "md" else { continue }
+        if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            out.append(url)
+        }
+    }
+    return out.sorted { $0.path < $1.path }
+}
+
+private func m2FrontMatter(_ text: String) -> [String: String] {
+    let lines = text.components(separatedBy: "\n")
+    guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return [:] }
+    var out: [String: String] = [:]
+    for line in lines.dropFirst() {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed == "---" { break }
+        guard let colon = trimmed.firstIndex(of: ":") else { continue }
+        let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces)
+        var value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
+            value = String(value.dropFirst().dropLast())
+        }
+        out[key] = value
+    }
+    return out
+}
+
+private func m2Title(_ text: String, fallback: String) -> String {
+    if let title = m2FrontMatter(text)["title"], !title.isEmpty { return title }
+    for line in text.components(separatedBy: "\n") {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("# ") {
+            let value = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if !value.isEmpty { return value }
+        }
+    }
+    return fallback
+}
+
+private func m2StripCodeAndCitation(_ md: String) -> [String] {
+    func replace(_ pattern: String, _ text: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return re.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
+    }
+    var body = replace("```[\\s\\S]*?```", md)
+    body = replace("`[^`\\n]*`", body)
+    let chars = Array(body)
+    var out: [String] = []
+    var seen = Set<String>()
+    var i = 0
+    while i < chars.count {
+        if chars[i] == "@" {
+            let prev = i > 0 ? chars[i - 1] : " "
+            if !(prev.isLetter || prev.isNumber || prev == "_") {
+                var j = i + 1
+                var slug = ""
+                while j < chars.count {
+                    let c = chars[j]
+                    if c.isLetter || c.isNumber || c == "." || c == "-" || c == "_" {
+                        slug.append(c); j += 1
+                    } else { break }
+                }
+                while slug.hasSuffix(".") { slug.removeLast() }
+                if let first = slug.first, first.isLetter || first.isNumber, seen.insert(slug).inserted {
+                    out.append(slug)
+                }
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+private struct M2LitEntry {
+    let slug: String
+    let rel: String
+    let title: String
+    let text: String
+}
+
+private func m2LoadLiterature(root: URL) -> [M2LitEntry] {
+    let fm = FileManager.default
+    let litDir = root.appendingPathComponent("literature")
+    let dirs = (try? fm.contentsOfDirectory(
+        at: litDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+    )) ?? []
+    var out: [M2LitEntry] = []
+    for dir in dirs {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+        let slug = dir.lastPathComponent
+        let files = m2MarkdownFiles(in: dir)
+        guard !files.isEmpty else { continue }
+        let preferred = files.first {
+            $0.lastPathComponent.lowercased() == "\(slug.lowercased())-fusion.md"
+        } ?? files.first {
+            let n = $0.lastPathComponent.lowercased()
+            return n == "paper.md" || n == "note.md"
+        } ?? files[0]
+        guard let rel = m2RelativePath(preferred, root: root) else { continue }
+        let text = m2ReadText(preferred)
+        out.append(M2LitEntry(slug: slug, rel: rel, title: m2Title(text, fallback: slug), text: text))
+    }
+    return out.sorted { $0.slug < $1.slug }
+}
+
+private struct M2TopicMatrix: Identifiable {
+    let rel: String
+    let title: String
+    let rows: [[String]]
+    var id: String { rel }
+}
+
+private func m2TableCells(_ line: String) -> [String] {
+    var s = line.trimmingCharacters(in: .whitespaces)
+    if s.hasPrefix("|") { s.removeFirst() }
+    if s.hasSuffix("|") { s.removeLast() }
+    var out: [String] = []
+    var cur = ""
+    var escaped = false
+    for ch in s {
+        if escaped {
+            if ch != "|" { cur.append("\\") }
+            cur.append(ch)
+            escaped = false
+        } else if ch == "\\" {
+            escaped = true
+        } else if ch == "|" {
+            out.append(cur.trimmingCharacters(in: .whitespaces)); cur = ""
+        } else {
+            cur.append(ch)
+        }
+    }
+    if escaped { cur.append("\\") }
+    out.append(cur.trimmingCharacters(in: .whitespaces))
+    return out
+}
+
+private func m2IsSeparatorRow(_ row: [String]) -> Bool {
+    guard !row.isEmpty else { return false }
+    return row.allSatisfy { cell in
+        let t = cell.trimmingCharacters(in: .whitespaces)
+        return !t.isEmpty && t.contains("-") && t.allSatisfy { $0 == "-" || $0 == ":" }
+    }
+}
+
+private func m2LoadMatrices(root: URL) -> [M2TopicMatrix] {
+    var out: [M2TopicMatrix] = []
+    for url in m2MarkdownFiles(in: root.appendingPathComponent("notes")) {
+        let text = m2ReadText(url)
+        guard let s = text.range(of: m2MatrixStart),
+              let e = text.range(of: m2MatrixEnd, range: s.upperBound..<text.endIndex) else { continue }
+        let block = String(text[s.upperBound..<e.lowerBound])
+        var rows = block.components(separatedBy: "\n")
+            .filter { $0.contains("|") }
+            .map { m2TableCells($0) }
+        rows = rows.enumerated().filter { $0.offset == 0 || !m2IsSeparatorRow($0.element) }.map { $0.element }
+        guard !rows.isEmpty else { continue }
+        let rel = m2RelativePath(url, root: root) ?? url.lastPathComponent
+        out.append(M2TopicMatrix(rel: rel, title: m2Title(text, fallback: url.lastPathComponent), rows: rows))
+    }
+    return out
+}
+
+private func m2AnchorFromMatrixCell(_ cell: String, slugRel: [String: String]) -> (rel: String, anchor: String?)? {
+    if let open = cell.range(of: "]("), let close = cell[open.upperBound...].firstIndex(of: ")") {
+        var href = String(cell[open.upperBound..<close]).trimmingCharacters(in: .whitespaces)
+        if href.hasPrefix("<") && href.hasSuffix(">") && href.count >= 2 {
+            href = String(href.dropFirst().dropLast())
+        }
+        if !href.isEmpty && !href.hasPrefix("http://") && !href.hasPrefix("https://") {
+            let pieces = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            var rel = String(pieces[0]).removingPercentEncoding ?? String(pieces[0])
+            let anchor = pieces.count > 1 && !pieces[1].isEmpty ? String(pieces[1]) : nil
+            if !rel.lowercased().hasSuffix(".md") { rel += ".md" }
+            return (rel, anchor)
+        }
+    }
+    guard let re = try? NSRegularExpression(
+        pattern: "@([A-Za-z0-9][A-Za-z0-9_.-]*)(?:#([A-Za-z0-9_.:-]+))?"
+    ) else { return nil }
+    let ns = NSRange(cell.startIndex..., in: cell)
+    guard let m = re.firstMatch(in: cell, options: [], range: ns),
+          let r1 = Range(m.range(at: 1), in: cell) else { return nil }
+    let slug = String(cell[r1])
+    var anchor: String?
+    if m.range(at: 2).location != NSNotFound, let r2 = Range(m.range(at: 2), in: cell) {
+        anchor = String(cell[r2])
+    }
+    let rel = slugRel[slug] ?? "literature/\(slug)/\(slug)-fusion.md"
+    return (rel, anchor)
+}
+
+private struct M2MatrixGrid: View {
+    let matrix: M2TopicMatrix
+    let slugRel: [String: String]
+    let onOpen: (String, String?) -> Void
+    private let widths: [CGFloat] = [150, 205, 175, 200, 185, 180, 175]
+
+    var body: some View {
+        let rows = matrix.rows
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { ri, row in
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(widths.indices, id: \.self) { ci in
+                        let cell = ci < row.count ? row[ci] : ""
+                        let link = ri == 0 ? nil : m2AnchorFromMatrixCell(cell, slugRel: slugRel)
+                        let conflicted = ri > 0 && cell.contains("冲突")
+                        Group {
+                            if let link {
+                                Button {
+                                    onOpen(link.rel, link.anchor)
+                                } label: {
+                                    Text(cell)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color.blue)
+                                        .underline()
+                                        .frame(width: widths[ci], alignment: .leading)
+                                        .padding(6)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text(cell)
+                                    .font(.system(size: 12, weight: ri == 0 ? .semibold : .regular))
+                                    .foregroundStyle(conflicted ? Color.red : Color.primary)
+                                    .frame(width: widths[ci], alignment: .leading)
+                                    .padding(6)
+                            }
+                        }
+                        .background(ri == 0
+                            ? Color(uiColor: .tertiarySystemFill)
+                            : (conflicted ? Color.red.opacity(0.10) : Color.clear))
+                    }
+                }
+                Divider()
+            }
+        }
+    }
+}
+
+private struct M2ReadingEdge: Codable, Hashable {
+    let from: String
+    let to: String
+    let kind: String
+}
+
+private struct M2ReadingPathDecoded: Decodable {
+    let order: [String]?
+    let edges: [M2ReadingEdge]?
+}
+
+private struct M2ReadingPathPayload: Encodable {
+    let version = 1
+    let order: [String]
+    let edges: [M2ReadingEdge]
+}
+
+private func m2ReadingCandidateEdges(_ literature: [M2LitEntry]) -> [M2ReadingEdge] {
+    let known = Set(literature.map { $0.slug })
+    var seen = Set<String>()
+    var out: [M2ReadingEdge] = []
+    for node in literature {
+        for ref in m2StripCodeAndCitation(node.text) {
+            guard known.contains(ref), ref != node.slug else { continue }
+            let key = "\(ref)|\(node.slug)|prerequisite"
+            if seen.insert(key).inserted {
+                out.append(M2ReadingEdge(from: ref, to: node.slug, kind: "prerequisite"))
+            }
+        }
+    }
+    return out.sorted { "\($0.from)>\($0.to)" < "\($1.from)>\($1.to)" }
+}
+
+private func m2NormalizeReadingPath(
+    _ saved: M2ReadingPathDecoded?, _ literature: [M2LitEntry]
+) -> ([String], [M2ReadingEdge]) {
+    let known = Set(literature.map { $0.slug })
+    var order: [String] = []
+    for slug in saved?.order ?? [] where known.contains(slug) && !order.contains(slug) {
+        order.append(slug)
+    }
+    for node in literature where !order.contains(node.slug) {
+        order.append(node.slug)
+    }
+    var edges: [M2ReadingEdge] = []
+    for edge in saved?.edges ?? [] {
+        guard known.contains(edge.from), known.contains(edge.to), edge.from != edge.to,
+              m2EdgeKinds.contains(edge.kind), !edges.contains(edge) else { continue }
+        edges.append(edge)
+    }
+    return (order, edges)
+}
+
+private struct M2ReadingGraphView: View {
+    let nodes: [M2LitEntry]
+    let order: [String]
+    let edges: [M2ReadingEdge]
+
+    var body: some View {
+        let bySlug = Dictionary(uniqueKeysWithValues: nodes.map { ($0.slug, $0) })
+        let ordered = order.compactMap { bySlug[$0] }
+        GeometryReader { proxy in
+            Canvas { context, size in
+                let cols = max(1, Int(size.width / 170))
+                let rows = max(1, (max(ordered.count, 1) + cols - 1) / cols)
+                var pts: [String: CGPoint] = [:]
+                for (i, n) in ordered.enumerated() {
+                    let c = i % cols, r = i / cols
+                    pts[n.slug] = CGPoint(
+                        x: size.width * (CGFloat(c) + 0.5) / CGFloat(cols),
+                        y: size.height * (CGFloat(r) + 0.5) / CGFloat(rows)
+                    )
+                }
+                for edge in edges {
+                    guard let a = pts[edge.from], let b = pts[edge.to] else { continue }
+                    var path = Path()
+                    path.move(to: a)
+                    path.addLine(to: b)
+                    context.stroke(path, with: .color(.secondary.opacity(0.30)), lineWidth: 1)
+                }
+                for (i, n) in ordered.enumerated() {
+                    guard let p = pts[n.slug] else { continue }
+                    let rect = CGRect(x: p.x - 72, y: p.y - 21, width: 144, height: 42)
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 8),
+                        with: .color(Color(uiColor: .secondarySystemBackground))
+                    )
+                    context.stroke(
+                        Path(roundedRect: rect, cornerRadius: 8),
+                        with: .color(.secondary.opacity(0.35)), lineWidth: 0.7
+                    )
+                    context.draw(Text("\(i + 1). \(n.slug)").font(.caption2), at: p, anchor: .center)
+                }
+            }
+        }
+        .frame(height: 220)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct M2LifeCard: Identifiable {
+    let rel: String
+    let title: String
+    let type: String
+    let status: String
+    let text: String
+    var id: String { rel }
+}
+
+private func m2LoadLifeCards(root: URL) -> [M2LifeCard] {
+    var out: [M2LifeCard] = []
+    for dir in ["notes", "ideas", "writing"] {
+        for url in m2MarkdownFiles(in: root.appendingPathComponent(dir)) {
+            let text = m2ReadText(url)
+            let fm = m2FrontMatter(text)
+            let type = (fm["type"] ?? "").lowercased()
+            guard ["topic", "question", "hypothesis"].contains(type) else { continue }
+            let raw = (fm["status"] ?? "").lowercased()
+            let status = m2Statuses.contains(raw) ? raw : "proposed"
+            let rel = m2RelativePath(url, root: root) ?? url.lastPathComponent
+            out.append(M2LifeCard(
+                rel: rel, title: m2Title(text, fallback: url.deletingPathExtension().lastPathComponent),
+                type: type, status: status, text: text
+            ))
+        }
+    }
+    return out.sorted { $0.rel < $1.rel }
+}
+
+private func m2ParseLifecycle(_ md: String) -> (status: String, type: String, title: String) {
+    let fm = m2FrontMatter(md)
+    let raw = (fm["status"] ?? "").lowercased()
+    return (
+        m2Statuses.contains(raw) ? raw : "proposed",
+        (fm["type"] ?? "").lowercased(),
+        m2Title(md, fallback: "（未命名）")
+    )
+}
+
+private func m2SetFrontMatterStatus(_ md: String, _ status: String) -> String {
+    var lines = md.components(separatedBy: "\n")
+    if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
+        var fmEnd: Int?
+        if lines.count > 1 {
+            for i in 1..<lines.count where lines[i].trimmingCharacters(in: .whitespaces) == "---" {
+                fmEnd = i; break
+            }
+        }
+        if let end = fmEnd {
+            var found = false
+            for i in 1..<end {
+                let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                if trimmed.lowercased().hasPrefix("status:") {
+                    lines[i] = "status: \(status)"
+                    found = true
+                    break
+                }
+            }
+            if !found { lines.insert("status: \(status)", at: end) }
+            return lines.joined(separator: "\n")
+        }
+    }
+    return "---\ntype: hypothesis\nstatus: \(status)\n---\n\n" + md
+}
+
+private func m2TransitionNote(_ md: String, to: String) -> String? {
+    let before = m2ParseLifecycle(md)
+    guard before.status != to else { return nil }
+    var withStatus = m2SetFrontMatterStatus(md, to)
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    let line = "- \(formatter.string(from: Date())) · \(before.status) → \(to) · 用户"
+    if let s = withStatus.range(of: m2LifeStart),
+       let e = withStatus.range(of: m2LifeEnd, range: s.upperBound..<withStatus.endIndex) {
+        let prefix = String(withStatus[..<s.upperBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix + "\n" + line + "\n" + String(withStatus[e.lowerBound...])
+    }
+    let sep: String
+    if withStatus.hasSuffix("\n\n") {
+        sep = ""
+    } else if withStatus.hasSuffix("\n") {
+        sep = "\n"
+    } else {
+        sep = "\n\n"
+    }
+    let heading = withStatus.range(of: "^##\\s+状态流转历史\\s*$", options: .regularExpression) != nil
+        ? "" : "## 状态流转历史\n\n"
+    withStatus += sep + heading + m2LifeStart + "\n" + line + "\n" + m2LifeEnd + "\n"
+    return withStatus
+}
+
+private struct ResearchHubView: View {
+    let rootURL: URL
+    let onOpenSource: (String, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var tab = 0
+    @State private var topics: [M2TopicMatrix] = []
+    @State private var topicIndex = 0
+    @State private var literature: [M2LitEntry] = []
+    @State private var pathOrder: [String] = []
+    @State private var pathEdges: [M2ReadingEdge] = []
+    @State private var cards: [M2LifeCard] = []
+    @State private var selectedRel: String?
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("研究台", selection: $tab) {
+                    Text("对照矩阵").tag(0)
+                    Text("阅读路径").tag(1)
+                    Text("研究看板").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                if let message {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                        .padding(.bottom, 4)
+                }
+
+                if tab == 0 {
+                    matrixTab
+                } else if tab == 1 {
+                    readingPathTab
+                } else {
+                    boardTab
+                }
+            }
+            .navigationTitle("研究台")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task { loadAll() }
+    }
+
+    private var slugRel: [String: String] {
+        Dictionary(uniqueKeysWithValues: literature.map { ($0.slug, $0.rel) })
+    }
+
+    private var candidates: [M2ReadingEdge] {
+        let existing = Set(pathEdges)
+        return m2ReadingCandidateEdges(literature).filter { !existing.contains($0) }
+    }
+
+    private func loadAll() {
+        literature = m2LoadLiterature(root: rootURL)
+        topics = m2LoadMatrices(root: rootURL)
+        if topics.isEmpty { topicIndex = 0 } else { topicIndex = min(topicIndex, topics.count - 1) }
+        let pathURL = rootURL.appendingPathComponent("_research/reading-path.json")
+        var saved: M2ReadingPathDecoded?
+        if let data = try? Data(contentsOf: pathURL) {
+            saved = try? JSONDecoder().decode(M2ReadingPathDecoded.self, from: data)
+        }
+        let normalized = m2NormalizeReadingPath(saved, literature)
+        pathOrder = normalized.0
+        pathEdges = normalized.1
+        reloadCards()
+    }
+
+    private func reloadCards() {
+        cards = m2LoadLifeCards(root: rootURL)
+        if selectedRel == nil || !cards.contains(where: { $0.rel == selectedRel }) {
+            selectedRel = cards.first?.rel
+        }
+    }
+
+    @ViewBuilder private var matrixTab: some View {
+        if topics.isEmpty {
+            ContentUnavailableView(
+                "还没有对照矩阵",
+                systemImage: "tablecells",
+                description: Text("在桌面端生成带 rf:topic-matrix 标记的矩阵后，会在这里出现。")
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if topics.count > 1 {
+                    Picker("矩阵", selection: $topicIndex) {
+                        ForEach(topics.indices, id: \.self) { i in Text(topics[i].title).tag(i) }
+                    }
+                    .pickerStyle(.menu)
+                    .padding(.horizontal)
+                }
+                if topicIndex < topics.count {
+                    let matrix = topics[topicIndex]
+                    Text("\(matrix.rel) · \(matrix.rows.count) 行 · 点带链接的单元格打开来源")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                    ScrollView([.horizontal, .vertical]) {
+                        M2MatrixGrid(matrix: matrix, slugRel: slugRel, onOpen: onOpenSource)
+                            .padding(.horizontal)
+                            .padding(.bottom)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var readingPathTab: some View {
+        if literature.isEmpty {
+            ContentUnavailableView("还没有文献", systemImage: "books.vertical")
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("阅读路径只写 _research/reading-path.json。候选边来自正文 @slug 扫描，采纳后才算确定。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    M2ReadingGraphView(nodes: literature, order: pathOrder, edges: pathEdges)
+                    Text("阅读顺序").font(.headline).padding(.top, 2)
+                    ForEach(Array(pathOrder.enumerated()), id: \.element) { idx, slug in
+                        HStack {
+                            Text("\(idx + 1). \(literature.first { $0.slug == slug }?.title ?? slug)")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("↑") {
+                                guard idx > 0 else { return }
+                                pathOrder.swapAt(idx, idx - 1)
+                                saveReading()
+                            }
+                            .disabled(idx == 0)
+                            Button("↓") {
+                                guard idx < pathOrder.count - 1 else { return }
+                                pathOrder.swapAt(idx, idx + 1)
+                                saveReading()
+                            }
+                            .disabled(idx == pathOrder.count - 1)
+                            if let node = literature.first(where: { $0.slug == slug }) {
+                                Button("打开") { onOpenSource(node.rel, nil) }
+                            }
+                        }
+                        .padding(6)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    Text("候选依赖").font(.headline).padding(.top, 4)
+                    if candidates.isEmpty {
+                        Text("没有待采纳的候选边。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(candidates, id: \.self) { edge in
+                        HStack {
+                            Text("\(edge.from) → \(edge.to)").font(.caption)
+                            Spacer()
+                            Button("采纳") {
+                                pathEdges.append(edge)
+                                saveReading()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    Text("已确定依赖").font(.headline).padding(.top, 4)
+                    if pathEdges.isEmpty {
+                        Text("尚无确定的边。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(pathEdges, id: \.self) { edge in
+                        HStack {
+                            Text("\(edge.from) → \(edge.to)（\(m2EdgeLabel(edge.kind))）").font(.caption)
+                            Spacer()
+                            Button("删除", role: .destructive) {
+                                pathEdges.removeAll { $0 == edge }
+                                saveReading()
+                            }
+                        }
+                    }
+                }
+                .padding()
+            }
+        }
+    }
+
+    private func saveReading() {
+        let url = rootURL.appendingPathComponent("_research/reading-path.json")
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            var data = try encoder.encode(M2ReadingPathPayload(order: pathOrder, edges: pathEdges))
+            data.append(0x0a)
+            try data.write(to: url, options: .atomic)
+            message = "已保存 _research/reading-path.json"
+        } catch {
+            message = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    @ViewBuilder private var boardTab: some View {
+        if cards.isEmpty {
+            ContentUnavailableView(
+                "看板还是空的",
+                systemImage: "rectangle.3.group",
+                description: Text("在 notes/ideas/writing 下写入带 type: hypothesis / question / topic 的笔记即可出现在这里。")
+            )
+        } else {
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(m2Statuses, id: \.self) { status in boardColumn(status) }
+                    }
+                    .padding()
+                }
+                Divider()
+                if let selected = cards.first(where: { $0.rel == selectedRel }) {
+                    boardDetail(selected)
+                } else {
+                    Text("点一张卡片查看笔记全文。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                }
+            }
+        }
+    }
+
+    private func boardColumn(_ status: String) -> some View {
+        let items = cards.filter { $0.status == status }
+        return VStack(alignment: .leading, spacing: 7) {
+            Text("\(m2StatusLabel(status)) \(items.count)").font(.headline)
+            if items.isEmpty {
+                Text("把卡片拖到这里").font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+            }
+            ForEach(items) { card in
+                Button { selectedRel = card.rel } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                        Text("\(m2TypeLabel(card.type)) · \(card.rel)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(
+                        selectedRel == card.rel ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                }
+                .buttonStyle(.plain)
+                .draggable(card.rel)
+            }
+        }
+        .frame(width: 235, alignment: .topLeading)
+        .padding(10)
+        .frame(height: 300, alignment: .topLeading)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        .dropDestination(for: String.self) { items, _ in
+            var changed = false
+            for rel in items {
+                if let card = cards.first(where: { $0.rel == rel }), card.status != status {
+                    transition(card, to: status)
+                    changed = true
+                }
+            }
+            return changed
+        }
+    }
+
+    private func boardDetail(_ card: M2LifeCard) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(card.title).font(.headline)
+                    Spacer()
+                    Button("打开原笔记") { onOpenSource(card.rel, nil) }
+                        .buttonStyle(.bordered)
+                }
+                Text("类型：\(m2TypeLabel(card.type)) · 状态：\(m2StatusLabel(card.status))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                Text(card.text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding()
+        }
+        .frame(maxHeight: 250)
+    }
+
+    private func transition(_ card: M2LifeCard, to status: String) {
+        guard card.status != status else { return }
+        let url = rootURL.appendingPathComponent(card.rel)
+        let md = m2ReadText(url)
+        guard let next = m2TransitionNote(md, to: status) else { return }
+        do {
+            try next.write(to: url, atomically: true, encoding: .utf8)
+            selectedRel = card.rel
+            reloadCards()
+            message = "已更新 \(card.rel)：\(m2StatusLabel(card.status)) → \(m2StatusLabel(status))"
+        } catch {
+            message = "更新失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - v0.9.2（Phase 2 / 2.3）：iPad 原页灯箱 + OCR 精确高亮
+
+private struct M2OCRBlock {
+    let page: Int
+    let bbox: CGRect
+    let text: String
+}
+
+private func m2JSONObjects(_ data: Data) -> [[String: Any]] {
+    if let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]], !arr.isEmpty {
+        return arr
+    }
+    if let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        if let blocks = top["blocks"] as? [[String: Any]] { return blocks }
+        if let pages = top["pages"] as? [[String: Any]] {
+            var out: [[String: Any]] = []
+            for (i, page) in pages.enumerated() {
+                guard let blocks = page["blocks"] as? [[String: Any]] else { continue }
+                for block in blocks {
+                    var copy = block
+                    if copy["page"] == nil {
+                        copy["page"] = page["page"] ?? (i + 1)
+                    }
+                    out.append(copy)
+                }
+            }
+            return out
+        }
+    }
+    if let raw = String(data: data, encoding: .utf8) {
+        var out: [[String: Any]] = []
+        for line in raw.split(whereSeparator: \.isNewline) {
+            guard let d = String(line).data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { continue }
+            out.append(obj)
+        }
+        return out
+    }
+    return []
+}
+
+private func m2OCRBlock(from dict: [String: Any]) -> M2OCRBlock? {
+    let page = (dict["page"] as? NSNumber)?.intValue ?? (dict["page"] as? Int) ?? 0
+    guard page >= 1 else { return nil }
+    let bbox: [Double]
+    if let arr = dict["bbox"] as? [NSNumber] {
+        bbox = arr.map { $0.doubleValue }
+    } else if let arr = dict["bbox"] as? [Double] {
+        bbox = arr
+    } else {
+        return nil
+    }
+    guard bbox.count >= 4 else { return nil }
+    let text = (dict["text"] as? String) ?? ""
+    guard !text.isEmpty else { return nil }
+    return M2OCRBlock(
+        page: page,
+        bbox: CGRect(x: bbox[0], y: bbox[1], width: bbox[2], height: bbox[3]),
+        text: text
+    )
+}
+
+private func m2OCRBlocks(bundle: URL?) -> [M2OCRBlock] {
+    guard let bundle else { return [] }
+    let names = ["layout.json", "layout.jsonl", ".rfocr.layout.json", ".rfocr.layout.jsonl", ".rfocr.provider.jsonl"]
+    for name in names {
+        let url = bundle.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
+        let blocks = m2JSONObjects(data).compactMap { m2OCRBlock(from: $0) }
+        if !blocks.isEmpty { return blocks }
+    }
+    return []
+}
+
+private func m2CompactText(_ text: String) -> String {
+    text.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).lowercased()
+}
+
+private func m2MatchedRects(_ blocks: [M2OCRBlock], page: Int, quote: String) -> [CGRect] {
+    let q = m2CompactText(quote)
+    guard !q.isEmpty else { return [] }
+    let candidates = blocks.filter { $0.page == page }
+    var out: [CGRect] = []
+    for block in candidates {
+        let t = m2CompactText(block.text)
+        guard !t.isEmpty else { continue }
+        if t.contains(q) || q.contains(t) { out.append(block.bbox) }
+    }
+    if out.isEmpty, q.count >= 12 {
+        let probe = String(q.prefix(12))
+        out = candidates.filter { m2CompactText($0.text).contains(probe) }.map { $0.bbox }
+    }
+    return out
+}
+
+private struct M2OriginalPageLightbox: View {
+    let request: M2OriginalPageRequest
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var pageImage: UIImage?
+    @State private var rects: [CGRect] = []
+    @State private var noteMessage = ""
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let errorText {
+                    ContentUnavailableView("无法打开原页", systemImage: "doc.richtext", description: Text(errorText))
+                } else if let pageImage {
+                    ScrollView([.horizontal, .vertical]) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !request.quote.isEmpty {
+                                Text("选区：\(request.quote)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 10)
+                            }
+                            Image(uiImage: pageImage)
+                                .resizable()
+                                .scaledToFit()
+                                .overlay {
+                                    GeometryReader { geo in
+                                        ForEach(Array(rects.enumerated()), id: \.offset) { _, rect in
+                                            Rectangle()
+                                                .fill(Color.orange.opacity(0.22))
+                                                .overlay(Rectangle().stroke(Color.orange, lineWidth: 2))
+                                                .frame(
+                                                    width: geo.size.width * rect.width,
+                                                    height: geo.size.height * rect.height
+                                                )
+                                                .position(
+                                                    x: geo.size.width * (rect.minX + rect.width / 2),
+                                                    y: geo.size.height * (rect.minY + rect.height / 2)
+                                                )
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                            Text(noteMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                        }
+                    }
+                } else {
+                    ProgressView("正在渲染原页…")
+                }
+            }
+            .navigationTitle("原页 · 第 \(request.page) 页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task { load() }
+    }
+
+    private func load() {
+        guard request.page >= 1,
+              let doc = PDFDocument(url: request.pdfURL),
+              let page = doc.page(at: request.page - 1) else {
+            errorText = "无法打开原 PDF，或第 \(request.page) 页不存在。"
+            return
+        }
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 0, bounds.height > 0 else {
+            errorText = "原 PDF 页面尺寸无效。"
+            return
+        }
+        let scale = min(3.0, max(1.0, 1800.0 / max(bounds.width, bounds.height)))
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        pageImage = page.thumbnail(of: size, for: .mediaBox)
+        let blocks = m2OCRBlocks(bundle: request.bundleURL)
+        rects = m2MatchedRects(blocks, page: request.page, quote: request.quote)
+        if blocks.isEmpty {
+            noteMessage = "该文献没有 OCR 版面块，已定位到第 \(request.page) 页。"
+        } else if rects.isEmpty {
+            noteMessage = "未找到与选区匹配的 OCR 文本块，已定位到第 \(request.page) 页。"
+        } else {
+            noteMessage = "已按 OCR 文本块高亮 \(rects.count) 处。"
+        }
+    }
+}
+
+extension DocumentView {
+    fileprivate func openResearchSource(rel: String, anchor: String?) {
+        if rel == file.relativePath {
+            if let anchor { readerBridge.jump(toAnchor: anchor) }
+            return
+        }
+        if let anchor { M2PendingJump.shared.pending[rel] = anchor }
+        let node = FileNode(
+            relativePath: rel,
+            name: URL(fileURLWithPath: rel).lastPathComponent,
+            isDirectory: false,
+            children: nil
+        )
+        store.recordPageOpen(project: project, file: node)
+        citeDocument = DocumentRoute(project: project, file: node)
     }
 }

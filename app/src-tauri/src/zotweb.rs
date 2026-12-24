@@ -1540,7 +1540,8 @@ mod tests {
         // v0.11.51：目录名 = 引用名-文章的短标题（标题 slug 化限 30 字符）
         let slug = "smithyoung2026-optimal-transport-for-machine";
         assert_eq!(r.slug, slug);
-        assert_eq!(r.rel_paper, format!("literature/{slug}/paper.md"));
+        // v0.12.9：导入主文稿改名为融合稿 <slug>-fusion.md
+        assert_eq!(r.rel_paper, format!("literature/{slug}/{slug}-fusion.md"));
         // PDF 从 zip 里解出来了
         let pdf = std::fs::read(root.join(format!("literature/{slug}/{slug}.pdf"))).unwrap();
         assert_eq!(pdf, pdf_bytes);
@@ -2042,7 +2043,7 @@ mod tests {
         assert_eq!(r.slug, "smith2026-optimal-transport");
         let dir = root.join(format!("literature/{}", r.slug));
         assert_eq!(std::fs::read(dir.join(format!("{}.pdf", r.slug))).unwrap(), pdf_bytes);
-        let md = std::fs::read_to_string(dir.join("paper.md")).unwrap();
+        let md = std::fs::read_to_string(dir.join(format!("{}-fusion.md", r.slug))).unwrap();
         assert!(md.contains("title: \"Optimal Transport\""));
         assert!(md.contains("status: 未转换"));
         assert!(md.contains("zotero-webdav:zotero/12345/ATT1.zip"));

@@ -1,5 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { agentChat, chatExportMarkdown, isTauri, loadLlmConfig, type AgentPendingAction } from "../lib/bridge";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import {
+  agentChat,
+  chatExportMarkdown,
+  isTauri,
+  loadLlmConfig,
+  noteDraft,
+  noteTemplates,
+  proofAudit,
+  type AgentPendingAction,
+  type NoteTemplate,
+} from "../lib/bridge";
 import { loadSettings } from "../lib/settings";
 import { normalizeEscapedLatex, renderMdHtml, hydrateImages } from "../lib/markdownRender";
 
@@ -32,7 +49,7 @@ interface Decision {
 }
 
 /** Markdown 渲染（KaTeX 公式 + 项目图片注水） */
-function MarkdownView({ md, root }: { md: string; root: string }) {
+function MarkdownView({ md, root, ai = false }: { md: string; root: string; ai?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => renderMdHtml(normalizeEscapedLatex(md)), [md]);
   useEffect(() => {
@@ -41,8 +58,31 @@ function MarkdownView({ md, root }: { md: string; root: string }) {
     el.innerHTML = html;
     void hydrateImages(el, root, "");
   }, [html, root]);
+  // v0.13.1：AI 证据引用 [S#] 链接 `rel.md#L12` / `#audit:12` / `#thm:1.2`
+  // 不当作外部网址导航，改为打开来源文件并跳到对应位置。
+  const openCitation = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const a = (e.target as HTMLElement | null)?.closest?.("a");
+    if (!a) return;
+    const href = a.getAttribute("href") ?? "";
+    if (!href || /^(?:[a-z]+:|\/\/|#)/i.test(href)) return;
+    const hashAt = href.indexOf("#");
+    let rel = hashAt >= 0 ? href.slice(0, hashAt) : href;
+    let anchor = hashAt >= 0 ? href.slice(hashAt + 1) : "";
+    try {
+      rel = decodeURIComponent(rel);
+      anchor = decodeURIComponent(anchor);
+    } catch {
+      /* keep raw href if it contains malformed escapes */
+    }
+    if (!/\.md$/i.test(rel)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.dispatchEvent(
+      new CustomEvent("rf-open-source", { detail: { rel, anchor } }),
+    );
+  };
   // eslint-disable-next-line react/no-danger
-  return <div ref={ref} className="chat-md" />;
+  return <div ref={ref} className={`chat-md${ai ? " chat-md-ai" : ""}`} onClick={openCitation} />;
 }
 
 export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollapse, focusSignal, getActiveDoc }: { root: string; projectOpen: boolean; collapsed: boolean; onToggleCollapse: () => void; /** v0.11.94：外部「问 AI」入口的信号——递增时展开并聚焦输入框 */ focusSignal: number; /** v0.11.94：读取编辑器当前文档（供「总结当前文档」快捷指令） */ getActiveDoc?: () => { rel: string; name: string } | null }) {
@@ -54,6 +94,8 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   const [reasoning, setReasoning] = useState("");
   const [showReasoning, setShowReasoning] = useState(false); // 默认折叠思考过程
   const [status, setStatus] = useState<string | null>(null);
+  const [noteTpls, setNoteTpls] = useState<NoteTemplate[]>([]);
+  const [noteKind, setNoteKind] = useState<NoteTemplate["kind"]>("concept");
   const [pending, setPending] = useState<AgentPendingAction[] | null>(null);
   const [checked, setChecked] = useState<number[]>([]);
   const [note, setNote] = useState("");
@@ -69,6 +111,24 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
   }, [mode]);
+
+  // v0.13.1：类型化研究笔记模板（六类）供 AI 起草入口选择。
+  useEffect(() => {
+    if (!isTauri) return;
+    let cancelled = false;
+    void noteTemplates()
+      .then((ts) => {
+        if (cancelled) return;
+        setNoteTpls(ts);
+        setNoteKind((k) =>
+          ts.some((t) => t.kind === k) ? k : ts[0]?.kind ?? "concept",
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 助理事件：状态行 + 逐字流（仅在忙时接收，避免串会话）
   useEffect(() => {
@@ -112,6 +172,18 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
       return () => window.clearTimeout(t);
     }
   }, [focusSignal]);
+
+  // v0.13.0 Phase 1：选区工具条的「问 AI」→ 预填「解释选中段落」并在展开后聚焦。
+  useEffect(() => {
+    const onAskAi = (e: Event) => {
+      const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt;
+      if (typeof prompt !== "string" || !prompt.trim()) return;
+      setInput(prompt);
+      window.setTimeout(() => inputRef.current?.focus(), 80);
+    };
+    window.addEventListener("rf-ask-ai", onAskAi);
+    return () => window.removeEventListener("rf-ask-ai", onAskAi);
+  }, []);
 
   const append = useCallback((role: ChatMsg["role"], text: string) => {
     setMessages((m) => {
@@ -282,6 +354,77 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     inputRef.current?.focus();
   };
 
+  /** v0.13.0（PaperRead 借鉴 Phase 1）：证明体检 → AI 提案箱。 */
+  const runProofAudit = async () => {
+    if (busy || !projectOpen) return;
+    const doc = getActiveDoc?.();
+    if (!doc) {
+      setStatus("请先在编辑器打开一篇 Markdown 论文，再做证明体检");
+      return;
+    }
+    const rel = doc.rel.split("#")[0];
+    if (!/\.md$/i.test(rel)) {
+      setStatus("证明体检目前只支持 Markdown 论文");
+      return;
+    }
+    const cfg = loadLlmConfig();
+    if (!cfg) {
+      setStatus("请先在设置中配置 LLM（Base URL / API Key / 模型）");
+      return;
+    }
+    const focus = window.prompt("证明体检的特别焦点（可留空，例如：定理 2.3 的证明第 3 步）", "");
+    if (focus === null) return;
+    setBusy(true);
+    setStatus(`正在做证明体检：${doc.name}…`);
+    try {
+      const p = await proofAudit(root, rel, focus.trim() || undefined, cfg);
+      setStatus(`证明体检完成，已生成提案，请到状态栏「AI 提案」审阅：${p.target_rel}`);
+      window.dispatchEvent(new Event("rf:proposals-changed"));
+    } catch (e) {
+      setStatus(`证明体检失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** v0.13.1（PaperRead 借鉴 M1）：按六类模板 AI 起草研究笔记 → AI 提案箱。 */
+  const runNoteDraft = async () => {
+    if (busy || !projectOpen) return;
+    const cfg = loadLlmConfig();
+    if (!cfg) {
+      setStatus("请先在设置中配置 LLM（Base URL / API Key / 模型）");
+      return;
+    }
+    const title = window.prompt("研究笔记标题（例如：弱非局部 Schouten 括号的局部性）", "");
+    if (title === null) return;
+    if (!title.trim()) {
+      setStatus("研究笔记标题不能为空");
+      return;
+    }
+    const instruction = window.prompt(
+      "补充要求（可留空，例如：只写反对证据；比较定理 2.3 与 3.1 的假设）",
+      "",
+    );
+    if (instruction === null) return;
+    setBusy(true);
+    setStatus("正在检索库内证据并按模板起草研究笔记…");
+    try {
+      const p = await noteDraft(
+        root,
+        noteKind,
+        title.trim(),
+        instruction.trim() || undefined,
+        cfg,
+      );
+      setStatus(`笔记草稿已生成提案，请到状态栏「AI 提案」审阅：${p.target_rel}`);
+      window.dispatchEvent(new Event("rf:proposals-changed"));
+    } catch (e) {
+      setStatus(`AI 起草笔记失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const decide = (approveAll: boolean | "checked") => {
     if (!pending || !decideRef.current) return;
     const n = note.trim() || undefined;
@@ -384,7 +527,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
             m.role === "user" ? (
               <div key={i} className="flex justify-end">
                 <div
-                  className="notion-chat-message max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
+                  className="notion-chat-message notion-chat-message-reader max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
                   style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--ink)" }}
                 >
                   {/* v0.11.85：用户气泡同样走 Markdown/KaTeX 渲染，粘贴的 $...$ / $$...$$ 公式直接成稿 */}
@@ -392,7 +535,11 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                 </div>
               </div>
             ) : (
-              <div key={i} className="text-[13px] leading-relaxed" style={{ color: "var(--ink)" }}>
+              <div
+                key={i}
+                className={`${m.role === "assistant" ? "notion-chat-message-ai " : ""}text-[13px] leading-relaxed`}
+                style={{ color: "var(--ink)" }}
+              >
                 {m.role === "sys" && (
                   <div className="mb-1 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
                     系统
@@ -403,7 +550,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                     {m.text}
                   </p>
                 ) : (
-                  <MarkdownView md={m.text} root={root} />
+                  <MarkdownView md={m.text} root={root} ai />
                 )}
               </div>
             ),
@@ -434,7 +581,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
           {/* 逐字流式输出（思考/回答过程中的实时文本） */}
           {busy && stream && (
             <div className="text-[13px] leading-relaxed" style={{ color: "var(--ink)" }}>
-              <MarkdownView md={stream} root={root} />
+              <MarkdownView md={stream} root={root} ai />
             </div>
           )}
           {busy && status && (
@@ -523,6 +670,45 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                   {a.label}
                 </button>
               ))}
+              <button
+                className="rounded-full border px-2 py-0.5 text-[11px]"
+                style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                title="对当前打开的 Markdown 论文做六维证明体检，结果进入 AI 提案箱审阅"
+                disabled={busy}
+                onClick={() => void runProofAudit()}
+              >
+                证明体检
+              </button>
+            </div>
+          )}
+          {projectOpen && (
+            <div className="mb-2 flex items-center gap-1">
+              <select
+                aria-label="研究笔记模板"
+                className="native-field min-w-0 flex-1 px-2 py-1 text-[11px]"
+                value={noteKind}
+                disabled={busy || noteTpls.length === 0}
+                title={
+                  noteTpls.find((t) => t.kind === noteKind)?.guidance ??
+                  "选择研究笔记模板"
+                }
+                onChange={(e) => setNoteKind(e.target.value as NoteTemplate["kind"])}
+              >
+                {noteTpls.map((t) => (
+                  <option key={t.kind} value={t.kind}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="rounded-full border px-2 py-0.5 text-[11px]"
+                style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                title="AI 按所选模板起草研究笔记，生成草稿提案；接受前不写入"
+                disabled={busy || noteTpls.length === 0}
+                onClick={() => void runNoteDraft()}
+              >
+                AI 起草笔记
+              </button>
             </div>
           )}
           <div className="flex items-center gap-2">

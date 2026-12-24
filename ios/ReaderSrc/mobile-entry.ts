@@ -17,6 +17,8 @@ interface RenderPayload {
 declare global {
   interface Window {
     renderMobileMarkdown(payload: RenderPayload): Promise<{ ok: boolean; error?: string }>;
+    /** v0.9.1：文档笔记抽屉 → 正文锚点（滚动 + 闪两次，与桌面一致）。 */
+    rfJumpToAnchor?(anchor: string): boolean;
   }
 }
 
@@ -611,8 +613,542 @@ function setupMobileNoteRail(host: HTMLElement, source: string): (() => void) | 
 
 let disposeMobileNoteRail: (() => void) | null = null;
 
+// ---------- v0.9.1：选区工具条（对齐桌面 v0.13.0 段落操作条） ----------
+
+interface MobileHighlight {
+  quote: string;
+  color?: string;
+  type?: string;
+  ok?: boolean;
+}
+
+interface MobileSelection {
+  quote: string;
+  anchor: string;
+  slug: string;
+  context: string;
+  rect: DOMRect;
+}
+
+let currentReaderPayload: RenderPayload | null = null;
+let selectionTimer: number | null = null;
+let selectionToolbar: HTMLElement | null = null;
+
+function readerErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readerAction<T>(action: string, extra: Record<string, unknown> = {}): Promise<T> {
+  const payload = currentReaderPayload;
+  const handler = window.webkit?.messageHandlers?.rfReaderAction;
+  if (!payload || !handler) throw new Error("iPad 阅读器桥不可用");
+  let result = await handler.postMessage({
+    action,
+    root: payload.root,
+    rel: payload.baseRel,
+    ...extra,
+  });
+  // v0.9.1：Swift 侧为了保留 Rust 原始 JSON（含 snake_case）直接回传字符串。
+  // 先兼容两种返回：已是对象（含 {error}）或 JSON 字符串 / 纯错误文本。
+  if (typeof result === "string") {
+    try {
+      result = JSON.parse(result);
+    } catch {
+      throw new Error(result);
+    }
+  }
+  if (result && typeof result === "object" && "error" in result) {
+    throw new Error(String((result as { error: unknown }).error));
+  }
+  return result as T;
+}
+
+function mobileNorm(value: string): string {
+  return value.replace(/\s+/gu, "");
+}
+
+/** 与桌面 fusion.ts applyHighlights 同一算法：跨文本节点切段包裹 <mark class="rf-hl">。 */
+function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[]): void {
+  if (!host.isConnected) return;
+  host.querySelectorAll("mark.rf-hl").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+  });
+  host.normalize();
+  const items = highlights
+    .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffd400" }))
+    .filter((h) => h.norm.length >= 4);
+  if (!items.length) return;
+  const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  let node: Node | null = null;
+  while ((node = walker.nextNode())) {
+    const parent = (node as Text).parentElement;
+    if (!parent || parent.closest("script,style,pre,code,.katex,textarea")) continue;
+    nodes.push(node as Text);
+  }
+  if (!nodes.length) return;
+  let norm = "";
+  const map: { ni: number; off: number }[] = [];
+  for (let ni = 0; ni < nodes.length; ni++) {
+    const data = nodes[ni].data;
+    for (let off = 0; off < data.length; off++) {
+      if (/\s/.test(data[off])) continue;
+      norm += data[off];
+      map.push({ ni, off });
+    }
+  }
+  if (!norm.length) return;
+  const perNode = new Map<number, { s: number; e: number; color: string }[]>();
+  const addRange = (ni: number, s: number, e: number, color: string) => {
+    if (e - s < 2) return;
+    const list = perNode.get(ni);
+    if (list) list.push({ s, e, color });
+    else perNode.set(ni, [{ s, e, color }]);
+  };
+  for (const it of items) {
+    let from = 0;
+    for (let k = 0; k < 8; k++) {
+      const i = norm.indexOf(it.norm, from);
+      if (i < 0) break;
+      const start = map[i];
+      const end = map[i + it.norm.length - 1];
+      if (start.ni === end.ni) {
+        addRange(start.ni, start.off, end.off + 1, it.color);
+      } else {
+        let cur = start;
+        while (cur.ni !== end.ni) {
+          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color);
+          cur = { ni: cur.ni + 1, off: 0 };
+        }
+        addRange(end.ni, 0, end.off + 1, it.color);
+      }
+      from = i + it.norm.length;
+    }
+  }
+  for (const [ni, raw] of perNode) {
+    raw.sort((a, b) => a.s - b.s || b.e - a.e);
+    let prevEnd = 0;
+    const live: { s: number; e: number; color: string }[] = [];
+    for (const r of raw) {
+      const s = Math.max(r.s, prevEnd);
+      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color });
+      prevEnd = Math.max(prevEnd, r.e);
+    }
+    const text = nodes[ni];
+    for (let k = live.length - 1; k >= 0; k--) {
+      const r = live[k];
+      const mid = text.splitText(r.s);
+      mid.splitText(r.e - r.s);
+      const mark = document.createElement("mark");
+      mark.className = "rf-hl";
+      mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
+      mid.parentNode?.replaceChild(mark, mid);
+      mark.appendChild(mid);
+    }
+  }
+}
+
+async function loadMobileHighlights(host: HTMLElement, ticket: number): Promise<void> {
+  try {
+    const highlights = await readerAction<MobileHighlight[]>("highlights");
+    if (ticket === renderTicket && host.isConnected && Array.isArray(highlights)) {
+      applyMobileHighlights(host, highlights);
+    }
+  } catch {
+    // 旧宿主或 sidecar 损坏时正文照常显示；不阻塞阅读。
+  }
+}
+
+function selectionStartElement(range: Range): HTMLElement | null {
+  const node = range.startContainer;
+  return node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+}
+
+function selectionAnchorFor(range: Range, startEl: HTMLElement): string {
+  const host = document.getElementById("paper-host");
+  if (!host) return "";
+  const direct = startEl.closest<HTMLElement>("[data-ref-anchor],[data-block-label]");
+  if (direct) {
+    if (direct.dataset.refAnchor) return direct.dataset.refAnchor;
+    if (direct.dataset.blockLabel) return direct.dataset.blockLabel;
+  }
+  if (startEl.closest(".paper-page[data-page-no]")) {
+    const page = startEl.closest<HTMLElement>(".paper-page[data-page-no]");
+    if (page?.dataset.pageNo) return `page:${page.dataset.pageNo}`;
+  }
+  let last: HTMLElement | null = null;
+  for (const candidate of Array.from(
+    host.querySelectorAll<HTMLElement>("[data-ref-anchor],[data-block-label],[data-page-anchor]"),
+  )) {
+    if (candidate.contains(range.startContainer)) {
+      last = candidate;
+      continue;
+    }
+    if (candidate.compareDocumentPosition(range.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING) {
+      last = candidate;
+    }
+  }
+  if (!last) return "";
+  if (last.dataset.refAnchor) return last.dataset.refAnchor;
+  if (last.dataset.blockLabel) return last.dataset.blockLabel;
+  if (last.dataset.pageAnchor) return `page:${last.dataset.pageAnchor}`;
+  return "";
+}
+
+function selectionContextFor(startEl: HTMLElement): string {
+  const block = startEl.closest<HTMLElement>(
+    "p,li,blockquote,h1,h2,h3,h4,h5,h6,pre,table,.pb-block,.katex-display",
+  );
+  if (!block) return "";
+  const parent = block.parentElement;
+  if (!parent) return (block.textContent ?? "").slice(0, 1600);
+  const children = Array.from(parent.children).filter(
+    (el) => !el.matches(".mobile-page-anchor,.paper-page-foot,.paper-flip-toggle,.note-rail"),
+  );
+  const at = children.indexOf(block);
+  const from = Math.max(0, at - 2);
+  const to = Math.min(children.length, at + 3);
+  return children.slice(from, to).map((el) => (el.textContent ?? "").trim()).join("\n").slice(0, 1800);
+}
+
+function mobileSelection(): MobileSelection | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const host = document.getElementById("paper-host");
+  if (!host || !host.contains(range.commonAncestorContainer)) return null;
+  const startEl = selectionStartElement(range);
+  if (!startEl) return null;
+  if (!startEl.closest(".paper-page-body")) return null;
+  if (startEl.closest("button,input,textarea,select,.paper-flip-back,.paper-page-foot,.mobile-note-rail,.mobile-note-links")) return null;
+  const quote = range.toString().replace(/\s+/gu, " ").trim();
+  if (quote.length < 2) return null;
+  const rect = range.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return null;
+  const rel = currentReaderPayload?.baseRel ?? "";
+  const slug = (citeKeyOfRel(rel) ?? "").replace(/^@/, "") || (rel.split("/").pop() ?? "").replace(/\.md$/i, "");
+  return {
+    quote,
+    anchor: selectionAnchorFor(range, startEl),
+    slug,
+    context: selectionContextFor(startEl),
+    rect,
+  };
+}
+
+function removeSelectionToolbar(): void {
+  selectionToolbar?.remove();
+  selectionToolbar = null;
+}
+
+function showMobileToast(message: string): void {
+  let el = document.getElementById("rf-mobile-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rf-mobile-toast";
+    el.className = "rf-mobile-toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.classList.add("visible");
+  window.setTimeout(() => el?.classList.remove("visible"), 2400);
+}
+
+function flashMobileTarget(el: HTMLElement): void {
+  el.classList.remove("flash-target-twice");
+  void el.offsetWidth;
+  el.classList.add("flash-target-twice");
+  window.setTimeout(() => el.classList.remove("flash-target-twice"), 2000);
+}
+
+window.rfJumpToAnchor = (anchor: string): boolean => {
+  const host = document.getElementById("paper-host");
+  if (!host) return false;
+  const el = findNoteAnchor(host, anchor);
+  if (!el) return false;
+  const page = el.closest<HTMLElement>(".paper-page[data-page-no]");
+  if (page?.classList.contains("is-flipped")) {
+    const pageNo = Number(page.dataset.pageNo);
+    if (pageNo) togglePageFlip(page, payloadOfReader(), pageNo);
+    window.setTimeout(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      flashMobileTarget(el);
+    }, 420);
+  } else {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    window.setTimeout(() => flashMobileTarget(el), 420);
+  }
+  return true;
+};
+
+function askMobileNoteComment(sel: MobileSelection): Promise<string | null> {
+  return new Promise((resolve) => {
+    const old = document.getElementById("rf-mobile-note-prompt");
+    old?.remove();
+    const panel = document.createElement("div");
+    panel.id = "rf-mobile-note-prompt";
+    panel.className = "rf-mobile-note-prompt";
+    const label = document.createElement("div");
+    label.className = "rf-mobile-note-prompt-title";
+    label.textContent = `加笔记 · ${sel.slug}#${sel.anchor}`;
+    const quote = document.createElement("div");
+    quote.className = "rf-mobile-note-prompt-quote";
+    quote.textContent = sel.quote.slice(0, 220);
+    const textarea = document.createElement("textarea");
+    textarea.placeholder = "写一句评注…";
+    textarea.rows = 3;
+    const buttons = document.createElement("div");
+    buttons.className = "rf-mobile-note-prompt-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "取消";
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "primary";
+    add.textContent = "添加";
+    buttons.append(cancel, add);
+    panel.append(label, quote, textarea, buttons);
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      panel.remove();
+      resolve(value);
+    };
+    cancel.addEventListener("click", () => finish(null));
+    add.addEventListener("click", () => {
+      const value = textarea.value.trim();
+      if (!value) {
+        textarea.focus();
+        return;
+      }
+      finish(value);
+    });
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") finish(null);
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) add.click();
+    });
+    document.body.appendChild(panel);
+    window.setTimeout(() => textarea.focus(), 60);
+  });
+}
+
+async function copySelectionCite(sel: MobileSelection): Promise<void> {
+  const text = `${sel.quote} (${sel.slug}#${sel.anchor})`;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  showMobileToast("已复制引文");
+}
+
+function showSelectionToolbar(): void {
+  removeSelectionToolbar();
+  const sel = mobileSelection();
+  if (!sel) return;
+  const payload = currentReaderPayload;
+  if (!payload) return;
+  const bar = document.createElement("div");
+  bar.id = "rf-mobile-sel-toolbar";
+  bar.className = "rf-mobile-sel-toolbar";
+  bar.setAttribute("role", "toolbar");
+  const labels: [string, string][] = [
+    ["highlight", "划线"],
+    ["note", "加笔记"],
+    ["ai", "问 AI"],
+    ["copy", "复制引用"],
+    ["original", "看原页"],
+  ];
+  for (const [action, label] of labels) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.action = action;
+    button.textContent = label;
+    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void runSelectionAction(action, sel, button);
+    });
+    bar.appendChild(button);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "rf-mobile-sel-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "关闭选区工具条");
+  close.addEventListener("pointerdown", (event) => event.preventDefault());
+  close.addEventListener("click", (event) => {
+    event.stopPropagation();
+    removeSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+  });
+  bar.appendChild(close);
+  document.body.appendChild(bar);
+  selectionToolbar = bar;
+  const width = bar.offsetWidth || 320;
+  const height = bar.offsetHeight || 42;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, sel.rect.left + sel.rect.width / 2 - width / 2));
+  const top = sel.rect.top >= height + 18
+    ? sel.rect.top - height - 10
+    : Math.min(window.innerHeight - height - 8, sel.rect.bottom + 10);
+  bar.style.left = `${left}px`;
+  bar.style.top = `${Math.max(8, top)}px`;
+}
+
+function scheduleSelectionToolbar(delay = 260): void {
+  if (selectionTimer !== null) window.clearTimeout(selectionTimer);
+  selectionTimer = window.setTimeout(() => {
+    selectionTimer = null;
+    if (document.activeElement?.matches("textarea,input")) return;
+    showSelectionToolbar();
+  }, delay);
+}
+
+async function runSelectionAction(action: string, sel: MobileSelection, button: HTMLButtonElement): Promise<void> {
+  const host = document.getElementById("paper-host");
+  if (!host) return;
+  if (action === "highlight") {
+    button.disabled = true;
+    try {
+      const res = await readerAction<{ added: boolean; highlights: MobileHighlight[] }>("addHighlight", {
+        quote: sel.quote,
+      });
+      applyMobileHighlights(host, res.highlights);
+      showMobileToast(res.added ? "已划线" : "这段已经划过了");
+      removeSelectionToolbar();
+      window.getSelection()?.removeAllRanges();
+    } catch (error) {
+      showMobileToast(`划线失败：${readerErrorText(error)}`);
+      button.disabled = false;
+    }
+    return;
+  }
+  if (action === "note") {
+    if (!sel.anchor) {
+      showMobileToast("这个位置没有可定位的锚点");
+      return;
+    }
+    const comment = await askMobileNoteComment(sel);
+    if (comment === null) return;
+    button.disabled = true;
+    try {
+      const res = await readerAction<{ note_rel: string; anchor: string }>("paragraphNoteAdd", {
+        anchor: sel.anchor,
+        quote: sel.quote,
+        comment,
+      });
+      showMobileToast(`已添加到 ${res.note_rel || "阅读笔记"}`);
+      removeSelectionToolbar();
+      window.getSelection()?.removeAllRanges();
+    } catch (error) {
+      showMobileToast(`加笔记失败：${readerErrorText(error)}`);
+      button.disabled = false;
+    }
+    return;
+  }
+  if (action === "ai") {
+    const prompt = `请结合上下文解释下面这段内容：\n\n> ${sel.quote}\n\n${sel.context}\n\n（${sel.slug}#${sel.anchor}）`;
+    try {
+      await readerAction<void>("askAI", {
+        prompt,
+        quote: sel.quote,
+        anchor: sel.anchor,
+        context: sel.context,
+      });
+      removeSelectionToolbar();
+      window.getSelection()?.removeAllRanges();
+    } catch (error) {
+      showMobileToast(`无法打开问 AI：${readerErrorText(error)}`);
+    }
+    return;
+  }
+  if (action === "copy") {
+    await copySelectionCite(sel);
+    removeSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+    return;
+  }
+  if (action === "original") {
+    const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+    const startEl = range ? selectionStartElement(range) : null;
+    const pageEl = startEl?.closest<HTMLElement>(".paper-page[data-page-no]");
+    if (pageEl) {
+      const pageNo = Number(pageEl.dataset.pageNo);
+      try {
+        await readerAction<void>("originalPage", { page: pageNo, quote: sel.quote });
+      } catch (error) {
+        showMobileToast(`无法打开原页：${readerErrorText(error)}`);
+      }
+      if (!pageEl.classList.contains("is-flipped")) togglePageFlip(pageEl, payloadOfReader(), pageNo);
+      pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      flashMobileTarget(pageEl);
+    } else {
+      const anchorEl = startEl?.closest<HTMLElement>("[data-ref-anchor],[data-block-label]")
+        ?? (sel.anchor ? findNoteAnchor(host, sel.anchor) : null);
+      if (anchorEl) {
+        anchorEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        flashMobileTarget(anchorEl);
+      }
+    }
+    removeSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+  }
+}
+
+function payloadOfReader(): RenderPayload {
+  if (!currentReaderPayload) throw new Error("阅读器尚未渲染");
+  return currentReaderPayload;
+}
+
+document.addEventListener("selectionchange", () => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) {
+    if (selectionTimer !== null) {
+      window.clearTimeout(selectionTimer);
+      selectionTimer = null;
+    }
+    removeSelectionToolbar();
+    return;
+  }
+  if (document.activeElement?.matches("textarea,input")) return;
+  scheduleSelectionToolbar(260);
+});
+document.addEventListener("touchend", () => {
+  if (window.getSelection() && !window.getSelection()!.isCollapsed) scheduleSelectionToolbar(80);
+}, { passive: true });
+document.addEventListener("mouseup", () => {
+  if (window.getSelection() && !window.getSelection()!.isCollapsed) scheduleSelectionToolbar(80);
+});
+window.addEventListener("scroll", () => removeSelectionToolbar(), { passive: true });
+window.addEventListener("resize", () => removeSelectionToolbar());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    removeSelectionToolbar();
+    document.getElementById("rf-mobile-note-prompt")?.remove();
+  }
+});
+
 window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
+  currentReaderPayload = payload;
+  removeSelectionToolbar();
+  document.getElementById("rf-mobile-note-prompt")?.remove();
+  if (selectionTimer !== null) {
+    window.clearTimeout(selectionTimer);
+    selectionTimer = null;
+  }
   disposeMobileNoteRail?.();
   disposeMobileNoteRail = null;
   try {
@@ -685,6 +1221,7 @@ window.renderMobileMarkdown = async (payload) => {
       void ensurePdfPage(article, payload, Number(article.dataset.page));
     }
     void hydrateImagesInBackground(rootEls, payload.root, payload.baseRel, ticket);
+    void loadMobileHighlights(host, ticket);
     return { ok: true };
   } catch (error) {
     if (ticket === renderTicket) {

@@ -3,13 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
-import { applyHighlights, loadHighlights } from "../lib/fusion";
+import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
 import { citeKeyOfRel } from "../lib/citeKey";
 import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
-import { noteCards, noteCompareAssets, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
+import { noteCards, noteCompareAssets, paragraphNoteAdd, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
 import { PdfPageBack } from "./FlipCompare";
+import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
+import NoteDrawer from "./NoteDrawer";
+import OriginalPageLightbox from "./OriginalPageLightbox";
 
 // —— v0.10.97 标签页浏览位置记忆（会话内）：切标签页后回到上次浏览位置 ——
 // key = 项目根 + 文档相对路径；value = 滚动位置占全文高度的比例。
@@ -125,6 +128,46 @@ function offsetTopIn(el: HTMLElement, scroller: HTMLElement): number {
   return top;
 }
 
+/** v0.13.0 Phase 1：选区起点所在的最近语义锚点（页内最近的前置 data-ref-anchor，否则 page:N）。 */
+function nearestAnchorForRange(
+  scroller: HTMLElement,
+  startEl: Element,
+  startNode: Node,
+): { anchor: string; pageNo?: number } | null {
+  const page = startEl.closest<HTMLElement>(".paper-page");
+  const scope: Element = page ?? scroller;
+  let anchor: string | null = null;
+  for (const el of Array.from(scope.querySelectorAll<HTMLElement>("[data-ref-anchor]"))) {
+    if (el.contains(startNode) || (el.compareDocumentPosition(startNode) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      anchor = el.dataset.refAnchor ?? anchor;
+    }
+  }
+  const pn = page?.dataset.pageNo ? parseInt(page.dataset.pageNo, 10) : undefined;
+  if (!anchor && pn) anchor = `page:${pn}`;
+  if (!anchor) return null;
+  return { anchor, pageNo: Number.isFinite(pn) ? pn : undefined };
+}
+
+/** 当前块 ±2 个兄弟块的纯文本（选中正文所在页）。 */
+function selectionContextFromDom(startEl: Element): string {
+  const pageBody = startEl.closest<HTMLElement>(".paper-page-body");
+  if (!pageBody) return "";
+  const blockEl = startEl.closest<HTMLElement>(
+    "p, li, .pb-block, .katex-display, blockquote, h1, h2, h3, h4, h5, h6, table, pre",
+  );
+  const top = blockEl?.closest<HTMLElement>(".paper-page-body > *") ?? blockEl;
+  const blocks = Array.from(pageBody.children).filter((el) => (el.textContent ?? "").trim().length > 0);
+  const idx = top ? blocks.indexOf(top) : -1;
+  const lo = idx >= 0 ? Math.max(0, idx - 2) : 0;
+  const hi = idx >= 0 ? Math.min(blocks.length, idx + 3) : Math.min(blocks.length, 5);
+  return blocks
+    .slice(lo, hi)
+    .map((el) => (el.textContent ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n\n")
+    .slice(0, 6000);
+}
+
 type Theme = "paper" | "sepia" | "night";
 
 const FOLD_KEY = (rel: string) => `rh.paper.fold.${rel}`;
@@ -180,6 +223,16 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
   const doc: PaperDoc = useMemo(() => renderPaper(md), [md]);
   /** v0.12.40：手动的「刷新」只重新读取 note 气泡，不重排/重读论文正文。 */
   const [noteReload, setNoteReload] = useState(0);
+  /** v0.13.0 Phase 1：正文选区浮动工具条（选区视口坐标快照）。 */
+  const [selToolbar, setSelToolbar] = useState<SelectionInfo | null>(null);
+  /** v0.13.0 Phase 1（2.2）：右侧笔记抽屉（待回答 / 待审提案 / 锚点漂移 / 全部）。 */
+  const [noteDrawerOpen, setNoteDrawerOpen] = useState(false);
+  /** v0.13.1 Phase 2（2.3）：PDF 原页灯箱；page 为 PDF 页，quote 用于匹配版面框。 */
+  const [originalPage, setOriginalPage] = useState<{ page: number; quote?: string } | null>(null);
+  useEffect(() => {
+    setNoteDrawerOpen(false);
+    setOriginalPage(null);
+  }, [root, rel]);
   const [symbols, setSymbols] = useState<PaperSymbols>(doc.symbols);
   // v0.10.68：@slug 悬停详情查找表（项目文献候选；root 变化时刷新）
   const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(mentionCacheMap ?? new Map());
@@ -553,6 +606,188 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     },
     [anchorElOf],
   );
+
+  /** 笔记抽屉跳转：原文滚动居中，约 200ms 后两次闪烁高亮。翻面页先翻回正文。 */
+  const jumpAndFlash = useCallback(
+    (key: string) => {
+      const el = anchorElOf(key);
+      if (!el) return;
+      const pageEl = el.closest<HTMLElement>(".paper-page[data-page-no]");
+      const pn = pageEl ? parseInt(pageEl.dataset.pageNo ?? "", 10) : NaN;
+      if (Number.isFinite(pn) && flippedPages.has(pn)) togglePageFlip(pn);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          window.setTimeout(() => {
+            el.classList.remove("flash-target-twice");
+            // 读一次布局，连续两次点击也能重新启动双闪动画。
+            void el.offsetWidth;
+            el.classList.add("flash-target-twice");
+            window.setTimeout(() => el.classList.remove("flash-target-twice"), 1900);
+          }, 200);
+        });
+      });
+    },
+    [anchorElOf, flippedPages, togglePageFlip],
+  );
+
+  useEffect(() => {
+    if (!noteDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNoteDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [noteDrawerOpen]);
+
+  // —— v0.13.0 Phase 1（2.1）：正文选区快照 → 选区工具条 ——
+  const readSelection = useCallback(() => {
+    const scroller = scrollerRef.current;
+    const s = window.getSelection();
+    if (!scroller || !s || s.rangeCount === 0 || s.isCollapsed) {
+      setSelToolbar(null);
+      return;
+    }
+    const range = s.getRangeAt(0);
+    const quote = range
+      .toString()
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (quote.length < 2 || !scroller.contains(range.commonAncestorContainer)) {
+      setSelToolbar(null);
+      return;
+    }
+    const sc = range.startContainer;
+    const startEl = (sc.nodeType === Node.ELEMENT_NODE ? sc : sc.parentElement) as Element | null;
+    if (
+      !startEl ||
+      !startEl.closest(".paper-page-body") ||
+      startEl.closest("button, input, textarea, select, .paper-page-foot, .paper-flip-back, .note-card-rail, .note-split")
+    ) {
+      setSelToolbar(null);
+      return;
+    }
+    const got = nearestAnchorForRange(scroller, startEl, sc);
+    if (!got) {
+      setSelToolbar(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelToolbar(null);
+      return;
+    }
+    const cite = citeKeyOfRel(rel);
+    const slug = cite ? cite.replace(/^@/, "") : (rel.split("/").pop() ?? "doc").replace(/\.md$/i, "");
+    setSelToolbar({
+      quote,
+      slug,
+      anchor: got.anchor,
+      context: selectionContextFromDom(startEl),
+      x: rect.left + rect.width / 2,
+      top: rect.top,
+      bottom: rect.bottom,
+      pageNo: got.pageNo,
+    });
+  }, [rel]);
+
+  const handleSelectionMouseUp = useCallback(() => {
+    // 等 WebKit 把选区落定后再读（mouseup 时 selection 有时尚未更新）
+    window.setTimeout(readSelection, 0);
+  }, [readSelection]);
+
+  useEffect(() => {
+    setSelToolbar(null);
+  }, [doc, rel, root]);
+
+  useEffect(() => {
+    const sc = scrollerRef.current;
+    if (!sc) return;
+    // 滚动/缩放后旧矩形不再可信；工具条关闭，选区本身保留。
+    const close = () => setSelToolbar(null);
+    sc.addEventListener("scroll", close, { passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      sc.removeEventListener("scroll", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [doc]);
+
+  const handleSelHighlight = async (): Promise<boolean> => {
+    const snap = selToolbar;
+    if (!snap) return false;
+    const added = await addHighlight(root, rel, snap.quote);
+    if (added) {
+      // 只染色这一条新引文；已有 mark 不重复包裹。
+      for (const el of pageRefs.current) {
+        if (el) applyHighlights(el, [{ quote: snap.quote, color: "#ffd400", type: "高亮", ok: true }]);
+      }
+    }
+    return true;
+  };
+
+  const handleSelAddNote = async (): Promise<boolean> => {
+    const snap = selToolbar;
+    if (!snap) return false;
+    const comment = window.prompt("评注（直接追加到当前论文的阅读笔记；可留空取消）", "");
+    if (comment === null || !comment.trim()) return false;
+    const existing = noteCardList.find((c) => c.entry !== "fusion")?.note_rel;
+    await paragraphNoteAdd(root, rel, snap.anchor, snap.quote, comment.trim(), existing);
+    setNoteReload((n) => n + 1);
+    return true;
+  };
+
+  const handleSelAskAi = () => {
+    const snap = selToolbar;
+    if (!snap) return;
+    const prompt =
+      `请解释下面这段论文内容，并说明它在论证中的作用。\n\n` +
+      `选段：\n${snap.quote}\n\n` +
+      `所在上下文（当前块 ±2 块）：\n${snap.context || snap.quote}\n\n` +
+      `请尽量给出依据（定理 / 公式 / 页码）。`;
+    window.dispatchEvent(
+      new CustomEvent("rf-ask-ai", {
+        detail: { prompt, quote: snap.quote, anchor: snap.anchor, context: snap.context },
+      }),
+    );
+  };
+
+  const handleSelViewOriginal = () => {
+    const snap = selToolbar;
+    if (!snap) return;
+    const pn =
+      snap.pageNo ??
+      (snap.anchor.startsWith("page:") ? parseInt(snap.anchor.slice(5), 10) : undefined);
+    if (pn && Number.isFinite(pn)) {
+      setSelToolbar(null);
+      setNoteDrawerOpen(false);
+      setOriginalPage({ page: pn, quote: snap.quote });
+      return;
+    }
+    anchorElOf(snap.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (pn && Number.isFinite(pn) && !flippedPages.has(pn)) togglePageFlip(pn);
+  };
+
+  /** 工具栏「原页」：读取当前视口里的页面，打开该页 PDF 原稿（无选区 quote 时只显示整页）。 */
+  const openCurrentPageOriginal = () => {
+    const sc = scrollerRef.current;
+    if (!sc) return;
+    const r = sc.getBoundingClientRect();
+    const probeY = r.top + Math.min(r.height * 0.35, 220);
+    const pages = Array.from(sc.querySelectorAll<HTMLElement>(".paper-page[data-page-no]"));
+    let found: HTMLElement | null = null;
+    for (const p of pages) {
+      const pr = p.getBoundingClientRect();
+      if (pr.top <= probeY && pr.bottom >= probeY) {
+        found = p;
+        break;
+      }
+    }
+    if (!found) found = pages[0] ?? null;
+    const pn = parseInt(found?.getAttribute("data-page-no") ?? "", 10);
+    if (Number.isFinite(pn)) setOriginalPage({ page: pn });
+  };
 
   // 左栏滚动 → 判定当前所在锚点组（视口上方 140px 内最靠下的锚点）
   useEffect(() => {
@@ -944,6 +1179,21 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           >
             并排
           </button>
+          <button
+            className={`pt-btn${noteDrawerOpen ? " is-on" : ""}`}
+            onClick={() => setNoteDrawerOpen((v) => !v)}
+            title="笔记抽屉：待回答的问题、待审 AI 提案、锚点漂移与全部本文笔记"
+            aria-expanded={noteDrawerOpen}
+          >
+            笔记
+          </button>
+          <button
+            className="pt-btn"
+            onClick={openCurrentPageOriginal}
+            title="查看当前页 PDF 原稿（滚轮缩放、拖动平移；选段后可在工具条直接看原页并框选）"
+          >
+            原页
+          </button>
           {/* v0.11.34：全折/全展合并为一个切换按钮——展开态显示「向中收拢」图标（点击全折），
               折叠态显示「向外展开」图标（点击全展），悬停提示随状态切换 */}
           <button
@@ -1061,7 +1311,7 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
         {/* —— 分页正文（连续滚动） —— */}
         {/* zoom 作用在滚动容器上：内容整体等比重排（WebKit/Chromium 原生支持），
             滚动条行程随缩放自动正确；悬浮卡在本容器外不受缩放影响 */}
-        <div className="paper-scroll" ref={scrollerRef} style={{ zoom: pageZoom }}>
+        <div className="paper-scroll" ref={scrollerRef} style={{ zoom: pageZoom }} onMouseUp={handleSelectionMouseUp}>
           <div className="paper-fm">
             <FrontMatterEditor markdown={md} citeKey={citeKeyOfRel(rel)} onChange={(next) => onChange?.(next)} />
           </div>
@@ -1256,6 +1506,38 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
           </svg>
         )}
       </div>
+
+      {selToolbar && (
+        <SelectionToolbar
+          sel={selToolbar}
+          onHighlight={handleSelHighlight}
+          onAddNote={handleSelAddNote}
+          onAskAi={handleSelAskAi}
+          onViewOriginal={handleSelViewOriginal}
+          onClose={() => setSelToolbar(null)}
+        />
+      )}
+
+      {noteDrawerOpen && (
+        <NoteDrawer
+          root={root}
+          notes={noteCardList}
+          onJumpAnchor={jumpAndFlash}
+          onOpenNote={(r) => onOpenNote?.(r)}
+          onClose={() => setNoteDrawerOpen(false)}
+        />
+      )}
+
+      {originalPage && (
+        <OriginalPageLightbox
+          root={root}
+          rel={rel}
+          page={originalPage.page}
+          quote={originalPage.quote}
+          pdfRel={pdfRel}
+          onClose={() => setOriginalPage(null)}
+        />
+      )}
 
       {/* —— 悬浮预览卡 —— */}
       {card && (

@@ -158,6 +158,41 @@ export async function loadHighlights(root: string, mdRel: string): Promise<Fusio
 }
 
 /**
+ * v0.13.0 Phase 1：把阅读器选中的一段文字加进高亮 sidecar。
+ * 与 Zotero 融合共用 `.rfhl.json`；去重按去空白后的引文判断，返回是否新增。
+ */
+export async function addHighlight(
+  root: string,
+  mdRel: string,
+  quote: string,
+  color = "#ffd400",
+  type = "高亮",
+): Promise<boolean> {
+  const q = quote.trim();
+  if (normOf(q).length < 4) return false;
+  let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
+  try {
+    sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
+  } catch {
+    // 首次划线：sidecar 还不存在
+  }
+  const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
+  if (list.some((h) => h && typeof h.quote === "string" && normOf(h.quote) === normOf(q))) {
+    return false;
+  }
+  list.push({ quote: q, color, type, ok: true });
+  const out = {
+    ...sidecar,
+    version: sidecar.version ?? 1,
+    source: sidecar.source ?? "selection",
+    fusedAt: new Date().toISOString(),
+    highlights: list,
+  };
+  await projWrite(root, hlSidecarRel(mdRel), JSON.stringify(out, null, 2));
+  return true;
+}
+
+/**
  * 渲染后高亮注入：在容器 DOM 上按引文再匹配，包 <mark class="rf-hl">。
  * 跳过 pre/code/.katex（代码与公式不染色）；引文跨行内元素时按文本节点切段包裹。
  * 每次渲染重新执行（React 重注 innerHTML 会清掉旧 mark，不会累积）。

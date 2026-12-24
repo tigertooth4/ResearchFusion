@@ -1,8 +1,25 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.8.27**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.2**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.8.27（2026-12-23）
+## 当前版本：v0.9.2（2026-12-24）
+
+### PaperRead 借鉴 Phase 2：iPad 研究台 / 原页灯箱
+
+- **研究台**：阅读工具栏新增「研究」按钮，弹出 `ResearchHubView`，含三个分页。①**对照矩阵**：读取 `notes/` 中主题笔记的 `rf:topic-matrix:start/end` 受管块（同桌面 7 列），单元格内 `@slug#anchor` / Markdown 链接经 `rf-open-source` 通道跨文档打开并定位；跨文件 anchor 用 `M2PendingJump` 队列在新文档加载后消费。②**阅读路径**：扫描 `literature/<slug>/` 的融合稿标题建节点，按正文 `@slug` 生成候选前置边，可上/下调整顺序、采纳/删除候选边并保存 `_research/reading-path.json`，画布显示节点与已确定连线。③**研究看板**：读取 `notes/`、`ideas/`、`writing/` 中 `type` 为 topic/question/hypothesis 的笔记，四列展示 status（proposed/active/falsified/archived）；拖动卡片列间流转会写 frontmatter 并在 `rf:lifecycle-log:start/end` 受管块追加用户流转记录，点卡片查看完整原文与「打开原笔记」。
+- **原页灯箱（2.3）**：选区工具条「看原页」在 iPad 上先经 `rfReaderAction("originalPage", {page, quote})` 通知 Swift；`M2OriginalPageLightbox` 用 PDFKit 渲染该页高 DPI 缩略图，顺序读取文献 bundle 的 `layout.json` / `layout.jsonl` / `.rfocr.layout.json` / `.rfocr.layout.jsonl` / `.rfocr.provider.jsonl`，把 OCR 文本块 bbox 归一化叠加在原页上，并按选区文本匹配后橙色描边（匹配失败则定位到页并给出提示）。
+- **AI / 读者视觉分离（2.4）**：`AgentChatView` 的 assistant 气泡加「AI」标签与左侧 teal 色条，用户气泡维持 accent 右对齐并加白色左侧条；保留离线 Markdown/KaTeX 渲染。
+- **验证**：`node ios/ReaderSrc/build.mjs` 重建 Reader bundle；`xcodebuild ... -derivedDataPath ios/build/dd-phase2-ipad CODE_SIGNING_ALLOWED=NO build`（Debug / iOS Simulator，arm64 + x86_64）**BUILD SUCCEEDED**；另构建 Debug device 包（`ios/build/dd-phase2-ipad-device`）BUILD SUCCEEDED 并已用 `devicectl` 安装到 iPad。2026-12-24 23:32 iPad 解锁后 `devicectl device process launch` 成功把 v0.9.2 拉起到前台；截图确认打开 `lsv2024-fusion.md`，顶部可见「目录 / 笔记 / 研究 / 体检 / 阅读 / 编辑 / 页面 / 连续」，`devicectl device info apps` 确认真机已装 `0.9.2`。启动冒烟通过，未做新视图点击交互走查。此轮只改 Swift/Reader TS，共享 Rust core 未改（`ResearchFusionCore` cargo test 293 passed / 2 ignored）。
+
+### PaperRead 借鉴 Phase 1：iPad 阅读闭环
+
+- **选区工具条**：在阅读融合稿的正文/公式选中文字后，WKWebView 内浮出同款工具条：高亮 / 加笔记 / 问 AI / 复制引用 / 看原页。复制引用输出 `quote (slug#anchor)`；看原页优先跳到 `page:N` 锚点；问 AI 通过 `rfReaderAction` → Swift 通知打开原位 AI 面板并预填 prompt（不自动发送）。工具条支持出现后点空白/Esc/滚动关闭，防止遮挡选区。
+- **笔记抽屉**：阅读工具栏「目录」后新增「笔记」按钮，打开 SwiftUI `NoteDrawerView`。待回答 / 待审提案 / 锚点漂移 / 全部 四个筛选与桌面一致；点击带锚点的条目会收起抽屉、滚动到原文锚点并双闪；待审提案可展开查看 diff；空状态与刷新（重试 / 下拉）齐备。数据一次取自共享 Rust `note_drawer`（NoteCard + note meta + 本机 proposals）。
+- **共享 Rust 与 FFI**：iOS core 纳入桌面同源的 `refanchor` / `proposals` / `jobs` / `terms` 及新的 `noteindex.rs`（`note_cards` 的 iOS 适配置）；新增 C 接口 `rf_note_drawer_json`、`rf_highlights_json`、`rf_add_highlight_json`、`rf_paragraph_note_add_json`，Swift `CoreService` 加对应 `readerNoteDrawer` / `readerHighlightsJSON` / `readerAddHighlightJSON` / `readerParagraphNoteAddJSON`。
+- **选区写入**：高亮写同一 `.rfhl.json` sidecar（空白归一 + 引文去重）；「加笔记」通过 Swift `readerParagraphNoteAddJSON` 追加引用块 + EvidenceRef + 评注并镜像 front matter refs。
+- **验证**：`ResearchFusionCore` cargo test 通过（后补 `noteindex` 3 个回归）；`node ios/ReaderSrc/build.mjs` 重建 Reader bundle；`xcodebuild` 模拟器构建成功。
+
+## 早前版本：v0.8.27（2026-12-23）
 
 ### iPad 融合稿：右侧 note 气泡与连线
 

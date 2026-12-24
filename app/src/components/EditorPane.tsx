@@ -10,10 +10,10 @@ import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
-import { applyHighlights, loadHighlights } from "../lib/fusion";
+import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
 import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, paragraphNoteAdd, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel } from "../lib/citeKey";
@@ -36,6 +36,7 @@ import type { FusionNote } from "../lib/types";
 import FusionView from "./FusionView";
 import FlipCompare from "./FlipCompare";
 import PaperReader from "./PaperReader";
+import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
@@ -43,6 +44,66 @@ import { EDITOR_THEME_CSS } from "../lib/themeCss";
 import type { FsItem, ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** v0.13.0 Phase 1：源码模式选区 → 从选区起点向上找最近的显式锚点（与 Rust target_anchor_lines 的常见形态对齐）。 */
+function inferMarkdownAnchor(md: string, uptoLine: number): { anchor: string; pageNo?: number } {
+  const lines = md.split(/\r?\n/);
+  let anchor = "";
+  let pageNo: number | undefined;
+  const max = Math.min(uptoLine, lines.length - 1);
+  for (let i = 0; i <= max; i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    const pm = t.match(/^<!--\s*page\s+(\d+)/i);
+    if (pm) {
+      pageNo = parseInt(pm[1], 10);
+      anchor = `page:${pm[1]}`;
+      continue;
+    }
+    if (t.startsWith(":::")) {
+      for (const m of t.matchAll(/#([a-z][a-z0-9_-]*(?::[A-Za-z0-9_.-]+)?)/g)) anchor = m[1];
+      continue;
+    }
+    const hm = t.match(/^#{1,6}\s+(\d+(?:\.\d+)*)\.?(?:\s|、|$)/);
+    if (hm) {
+      anchor = `sec:${hm[1]}`;
+      continue;
+    }
+    const env = t.match(/^(?:定理|引理|命题|推论|定义|结论|Theorem|Lemma|Proposition|Corollary|Definition|Claim|Fact)\s*(\d+(?:\.\d+)*)/i);
+    if (env) {
+      anchor = `thm:${env[1]}`;
+      continue;
+    }
+    const lbl = t.match(/\{#([a-z][a-z0-9_-]*(?::[A-Za-z0-9_.-]+)?)\}\s*$/);
+    if (lbl) anchor = lbl[1];
+  }
+  // 没有任何显式锚点时仍给一个合法 shape；加笔记失败会经工具条显示后端错误。
+  return { anchor: anchor || "page:1", pageNo };
+}
+
+/** 文字模式选区上下文：按空行块取起点所在块 ±2 块。 */
+function markdownBlockContext(md: string, fromLine: number, toLine: number): string {
+  const lines = md.split(/\r?\n/);
+  const blocks: { s: number; e: number }[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    while (i < lines.length && !lines[i].trim()) i++;
+    if (i >= lines.length) break;
+    const s = i;
+    while (i < lines.length && lines[i].trim()) i++;
+    blocks.push({ s, e: i - 1 });
+  }
+  let bi = blocks.findIndex((b) => b.s <= fromLine && fromLine <= b.e);
+  if (bi < 0) bi = blocks.findIndex((b) => b.s >= fromLine);
+  if (bi < 0) bi = blocks.length - 1;
+  if (bi < 0) return md.slice(0, 6000);
+  void toLine;
+  return blocks
+    .slice(Math.max(0, bi - 2), Math.min(blocks.length, bi + 3))
+    .map((b) => lines.slice(b.s, b.e + 1).join("\n"))
+    .join("\n\n")
+    .slice(0, 6000);
+}
 
 // —— @ 文献补全：全库条目缓存（编辑器挂载时后台预热，Zotero 未配置则为空） ——
 let zotCache: ZoteroItem[] | null = null;
@@ -769,6 +830,18 @@ interface Tab {
   /** 磁盘上已不存在（被删除或改名） */
   missing?: boolean;
 }
+
+/** v0.13.2（Phase 2 / 2.5）：后台标签的轻量快照——只存模式与滚动位置，不存正文/渲染节点。 */
+interface TabSnapshot {
+  notionOn: boolean;
+  readMode: boolean;
+  previewOn: boolean;
+  compareOn: boolean;
+  scrollTop: number;
+}
+
+/** 活跃标签之外最多保留 5 个热标签；更多标签在后台休眠，但仍保留轻量快照可恢复。 */
+const MAX_HOT_TABS = 5;
 
 function tabName(rel: string): string {
   return rel.split("/").pop() ?? rel;
@@ -2120,6 +2193,10 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   atCtx.onError = onError;
   const [tabs, setTabs] = useState<Tab[]>([{ rel: "project.md", dirty: false }]);
   const [active, setActive] = useState("project.md");
+  /** 最近激活过的热标签（最多 MAX_HOT_TABS）；超过时其余干净的标签显示为休眠并保留快照。 */
+  const [hotTabs, setHotTabs] = useState<string[]>(["project.md"]);
+  /** 非活动标签的轻量快照。正文始终只在当前 CodeMirror/渲染视图里，后台不保留整篇 DOM。 */
+  const tabSnapshotsRef = useRef<Record<string, TabSnapshot>>({});
   // 活动标签上报顶部工具条（面包屑）
   useEffect(() => {
     onActiveTabChange?.(active);
@@ -2137,6 +2214,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastReq = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
+  /** 整个编辑面板的根节点——查询当前渲染视图的滚动容器时限定在本面板内。 */
+  const paneRef = useRef<HTMLDivElement | null>(null);
   // v0.10.64：@ 文献补全弹窗（共享 store 订阅——源码模式的检测/按键在 CM 扩展层跑，不经 React）
   const atPopup = useSyncExternalStore(subscribeAtPopup, getAtPopup);
   const [pageInfo, setPageInfo] = useState<{ n: number; total: number } | null>(null);
@@ -2168,8 +2247,12 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const readModeRef = useRef(false);
   readModeRef.current = readMode;
   const [notionOn, setNotionOn] = useState(true);
+  const notionOnRef = useRef(true);
+  notionOnRef.current = notionOn;
   const [notionMd, setNotionMd] = useState("");
   const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
+  // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
+  const [codeSel, setCodeSel] = useState<SelectionInfo | null>(null);
   // v0.12.10：文献稿 OCR 质检状态（只读 sidecar `.rfocr.json`）+ 详情面板
   const [ocrState, setOcrState] = useState<OcrHealthLite | null>(null);
   const [ocrPanel, setOcrPanel] = useState<{ x: number; y: number } | null>(null);
@@ -2192,6 +2275,44 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     if (mode === "preview") return previewScrollRef.current;
     if (mode === "read") return readWrapRef.current?.querySelector(".paper-scroll") ?? null;
     return compareWrapRef.current?.querySelector(".flip-scroll") ?? null;
+  }, []);
+  /** 记下当前标签的视图模式与滚动位置（不复制正文，也不保留后台渲染节点）。 */
+  const snapshotCurrentTab = useCallback((rel: string) => {
+    let el: HTMLElement | null = null;
+    if (readModeRef.current) el = scrollElOf("read");
+    else if (compareOnRef.current) el = scrollElOf("compare");
+    else if (previewOnRef.current) el = scrollElOf("preview");
+    else if (notionOnRef.current) el = paneRef.current?.querySelector<HTMLElement>(".notion-page-scroll") ?? null;
+    else el = viewRef.current?.scrollDOM ?? null;
+    tabSnapshotsRef.current[rel] = {
+      notionOn: notionOnRef.current,
+      readMode: readModeRef.current,
+      previewOn: previewOnRef.current,
+      compareOn: compareOnRef.current,
+      scrollTop: el?.scrollTop ?? 0,
+    };
+  }, [scrollElOf]);
+  /** 载入标签正文后，恢复快照里的模式与滚动位置（等 KaTeX/分页 DOM 落位后重试若干帧）。 */
+  const restoreTabSnapshot = useCallback((rel: string, text: string) => {
+    const snap = tabSnapshotsRef.current[rel];
+    if (!snap) return;
+    setNotionOn(snap.notionOn);
+    setReadMode(snap.readMode);
+    setPreviewOn(snap.previewOn);
+    setCompareOn(snap.compareOn);
+    if (snap.previewOn) setPreviewDoc(renderPreviewDoc(text));
+    let tries = 6;
+    const tick = () => {
+      let el: HTMLElement | null = null;
+      if (snap.readMode) el = readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll") ?? null;
+      else if (snap.compareOn) el = compareWrapRef.current?.querySelector<HTMLElement>(".flip-scroll") ?? null;
+      else if (snap.previewOn) el = previewScrollRef.current;
+      else if (snap.notionOn) el = paneRef.current?.querySelector<HTMLElement>(".notion-page-scroll") ?? null;
+      else el = viewRef.current?.scrollDOM ?? null;
+      if (el) el.scrollTop = snap.scrollTop;
+      if (--tries > 0) window.requestAnimationFrame(tick);
+    };
+    window.requestAnimationFrame(tick);
   }, []);
   const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Notion 式可编辑渲染面：焦点守卫（焦点在渲染面时不做整篇重渲染）+ 回写防抖
@@ -2796,12 +2917,48 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   useEffect(() => {
     const pj = pendingJumpRef.current;
     if (!pj || pj.rel !== active) return;
+    // v0.13.1 Phase 1：AI 证据链接用真实行号片段（`L12` / `audit:12`）定位。
+    // 行号只在源码编辑器里有精确对应；先切到源码视图，再把光标滚到该行居中。
+    const lineMatch = /^(?:audit:|L)(\d+)$/i.exec(pj.key);
+    if (lineMatch) {
+      const lineNo = Math.max(1, Number(lineMatch[1]));
+      const v = viewRef.current;
+      const total = v?.state.doc.lines ?? 0;
+      if (v && total > 0) {
+        pendingJumpRef.current = null;
+        const pos = v.state.doc.line(Math.min(lineNo, total)).from;
+        if (readMode || notionOn || previewOn || compareOn) activateView("code");
+        window.setTimeout(() => {
+          const cur = viewRef.current;
+          if (!cur) return;
+          cur.dispatch({
+            selection: { anchor: Math.min(pos, cur.state.doc.length) },
+            effects: EditorView.scrollIntoView(Math.min(pos, cur.state.doc.length), {
+              y: "center",
+            }),
+          });
+          cur.focus();
+        }, 60);
+      }
+      return;
+    }
     const t = findBlockAnchorEl(pj.key);
     if (t) {
       pendingJumpRef.current = null;
       t.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-  }, [active, readMd, notionMd, previewDoc.bodyHtml, readMode, notionOn, previewOn]);
+  }, [
+    active,
+    readMd,
+    notionMd,
+    previewDoc.bodyHtml,
+    readMode,
+    notionOn,
+    previewOn,
+    compareOn,
+    openFileReq?.n,
+    activateView,
+  ]);
 
   // v0.11.72：⌘K「插入块引用…」的插入通道——源码模式光标处插入引用文本
   useEffect(() => {
@@ -3032,6 +3189,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         // 否则会把旧文档内容灌进新标签的编辑器（新建文件后曾复现：project.md 内容出现在 long.md）
         if (activeRef.current !== rel) return;
         setDoc(rel, text);
+        restoreTabSnapshot(rel, text);
         setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: false } : t)));
       } catch {
         if (activeRef.current !== rel) return;
@@ -3039,13 +3197,14 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, missing: true } : t)));
       }
     },
-    [project.root, setDoc],
+    [project.root, setDoc, restoreTabSnapshot],
   );
 
   const activate = useCallback(
     (rel: string) => {
       const cur = activeRef.current;
       const curTab = tabsRef.current.find((t) => t.rel === cur);
+      if (cur !== rel) snapshotCurrentTab(cur);
       flushTimer();
       closeAtPopup(); // 切标签：@ 弹窗随语境失效（v0.10.64）
       if (curTab?.dirty) void saveTab(cur, contentRef.current);
@@ -3054,9 +3213,10 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       // 最终出现页签/面包屑已是新文件、正文却仍是上一篇的错位。
       activeRef.current = rel;
       setActive(rel);
+      setHotTabs((prev) => [...prev.filter((x) => x !== rel), rel].slice(-MAX_HOT_TABS));
       void loadTab(rel);
     },
-    [saveTab, loadTab, flushTimer],
+    [saveTab, loadTab, flushTimer, snapshotCurrentTab],
   );
 
   // v0.11.72：跨文件块引用跳转目标——打开目标文件后待渲染完成滚到对应块锚点
@@ -3177,11 +3337,15 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       flushTimer();
       // 非活动标签在切换时已落盘，能走到这的脏标签必是当前活动标签
       if (t?.dirty && activeRef.current === rel) void saveTab(rel, contentRef.current);
+      delete tabSnapshotsRef.current[rel];
+      setHotTabs((prev) => prev.filter((x) => x !== rel));
       setTabs((ts) => {
         const rest = ts.filter((x) => x.rel !== rel);
         if (rest.length === 0) {
           queueMicrotask(() => {
+            activeRef.current = "project.md";
             setActive("project.md");
+            setHotTabs(["project.md"]);
             void loadTab("project.md");
           });
           return [{ rel: "project.md", dirty: false }];
@@ -3232,6 +3396,151 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const isMediaTab =
     !!activeTab && (isImageRel(activeTab.rel) || isPdfRel(activeTab.rel));
   const hostHidden = notionOn || previewOn || fusionActive || isMediaTab || readMode || compareOn;
+
+  // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
+  // 与 PaperReader 的 DOM 选区不同：源码模式以 CodeMirror 的 state.selection 为准，原生选区只用来判断
+  // 焦点是否真在编辑器里（防止 CM 失焦后旧选区被误认成当前选区）。工具条同样走原生选区坐标。
+  const readCodeSelection = useCallback(() => {
+    const view = viewRef.current;
+    const host = hostRef.current;
+    if (!view || !host || hostHidden) {
+      setCodeSel(null);
+      return;
+    }
+    const nativeSel = window.getSelection();
+    if (
+      !nativeSel ||
+      nativeSel.rangeCount === 0 ||
+      nativeSel.isCollapsed ||
+      !nativeSel.anchorNode ||
+      !host.contains(nativeSel.anchorNode)
+    ) {
+      setCodeSel(null);
+      return;
+    }
+    const main = view.state.selection.main;
+    if (main.empty) {
+      setCodeSel(null);
+      return;
+    }
+    const quote = view.state
+      .sliceDoc(main.from, main.to)
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (quote.length < 2) {
+      setCodeSel(null);
+      return;
+    }
+    const fromLine = view.state.doc.lineAt(main.from).number - 1;
+    const toLine = view.state.doc.lineAt(main.to).number - 1;
+    const md = view.state.doc.toString();
+    const got = inferMarkdownAnchor(md, fromLine);
+    const a = view.coordsAtPos(main.from);
+    const b = view.coordsAtPos(Math.max(main.from, main.to - 1));
+    if (!a || !b) {
+      setCodeSel(null);
+      return;
+    }
+    const cite = citeKeyOfRel(active);
+    const slug = cite ? cite.replace(/^@/, "") : (active.split("/").pop() ?? "doc").replace(/\.md$/i, "");
+    setCodeSel({
+      quote,
+      slug,
+      anchor: got.anchor,
+      context: markdownBlockContext(md, fromLine, toLine),
+      x: (Math.min(a.left, b.left) + Math.max(a.right, b.right)) / 2,
+      top: Math.min(a.top, b.top),
+      bottom: Math.max(a.bottom, b.bottom),
+      pageNo: got.pageNo,
+    });
+  }, [active, hostHidden]);
+
+  useEffect(() => {
+    if (hostHidden) {
+      setCodeSel(null);
+      return;
+    }
+    let raf = 0;
+    const schedule = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(readCodeSelection);
+    };
+    const close = () => setCodeSel(null);
+    document.addEventListener("selectionchange", schedule);
+    const view = viewRef.current;
+    view?.scrollDOM.addEventListener("scroll", close, { passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("selectionchange", schedule);
+      view?.scrollDOM.removeEventListener("scroll", close);
+      window.removeEventListener("resize", close);
+      window.cancelAnimationFrame(raf);
+    };
+  }, [hostHidden, readCodeSelection]);
+
+  useEffect(() => {
+    setCodeSel(null);
+  }, [active]);
+
+  const handleCodeHighlight = async (): Promise<boolean> => {
+    const snap = codeSel;
+    if (!snap) return false;
+    const added = await addHighlight(project.root, active, snap.quote);
+    if (added) onInfo?.("已划线（阅读视图可见）");
+    return true;
+  };
+
+  const handleCodeAddNote = async (): Promise<boolean> => {
+    const snap = codeSel;
+    if (!snap) return false;
+    const comment = window.prompt("评注（直接追加到当前论文的阅读笔记；可留空取消）", "");
+    if (comment === null || !comment.trim()) return false;
+    await paragraphNoteAdd(project.root, active, snap.anchor, snap.quote, comment.trim());
+    onChanged();
+    return true;
+  };
+
+  const handleCodeAskAi = () => {
+    const snap = codeSel;
+    if (!snap) return;
+    const prompt =
+      `请解释下面这段论文内容，并说明它在论证中的作用。\n\n` +
+      `选段：\n${snap.quote}\n\n` +
+      `所在上下文（当前块 ±2 块）：\n${snap.context || snap.quote}\n\n` +
+      `请尽量给出依据（定理 / 公式 / 页码）。`;
+    window.dispatchEvent(
+      new CustomEvent("rf-ask-ai", {
+        detail: { prompt, quote: snap.quote, anchor: snap.anchor, context: snap.context },
+      }),
+    );
+  };
+
+  const handleCodeViewOriginal = () => {
+    const snap = codeSel;
+    if (!snap) return;
+    setCodeSel(null);
+    activateView("paged");
+    window.setTimeout(() => {
+      const wrap = readWrapRef.current;
+      if (!wrap) return;
+      let el: HTMLElement | null = null;
+      if (snap.anchor.startsWith("page:")) {
+        const pn = parseInt(snap.anchor.slice(5), 10);
+        el = wrap.querySelector<HTMLElement>(`[data-page-no="${pn}"]`);
+      }
+      if (!el) {
+        for (const cand of Array.from(wrap.querySelectorAll<HTMLElement>("[data-ref-anchor]"))) {
+          if (cand.getAttribute("data-ref-anchor") === snap.anchor) {
+            el = cand;
+            break;
+          }
+        }
+      }
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 450);
+  };
+
   const numericCodeWidth = Number(codeWidth ?? 0);
   const codeFollowsPreview = !Number.isFinite(numericCodeWidth) || numericCodeWidth < 560;
 
@@ -3326,6 +3635,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
   return (
     <div
+      ref={paneRef}
       className="flex min-h-0 flex-1 flex-col"
       data-eth={eth.id}
       data-ethp={ethPalette.id}
@@ -3343,26 +3653,34 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       }}
     >
       <div className="notion-tabs" role="tablist" aria-label="打开的页面">
-        {tabs.map((tab) => (
-          <div
-            key={tab.rel}
-            className={`notion-tab group ${tab.rel === active ? "is-active" : ""}`}
-            onClick={() => tab.rel !== active && activate(tab.rel)}
-            title={tab.rel}
-            role="tab"
-            aria-selected={tab.rel === active}
-          >
-            <span className="max-w-[180px] truncate">{tabName(tab.rel)}</span>
-            {tab.dirty && <span className="notion-tab-dirty">●</span>}
-            {tab.missing && <span title="磁盘上已不存在">⚠</span>}
-            <button
-              className="notion-tab-close"
-              onClick={(event) => { event.stopPropagation(); closeTab(tab.rel); }}
-              title="关闭标签"
-              aria-label={`关闭 ${tabName(tab.rel)}`}
-            >×</button>
-          </div>
-        ))}
+        {tabs.map((tab) => {
+          // v0.13.2（2.5）：超过 5 个标签时只让最近活跃的 5 个保持热状态；
+          // 其余干净标签休眠（不渲染其 KaTeX/PDF 节点，正文留在快照之外的重读路径）。
+          // 脏标签永不休眠——切走前也会先落盘。
+          const sleeping = tabs.length > MAX_HOT_TABS && !hotTabs.includes(tab.rel) && !tab.dirty;
+          return (
+            <div
+              key={tab.rel}
+              className={`notion-tab group ${tab.rel === active ? "is-active" : ""}${sleeping ? " is-sleeping" : ""}`}
+              data-sleeping={sleeping ? "1" : undefined}
+              onClick={() => tab.rel !== active && activate(tab.rel)}
+              title={sleeping ? `${tab.rel} · 后台休眠（切回时恢复阅读位置）` : tab.rel}
+              role="tab"
+              aria-selected={tab.rel === active}
+            >
+              <span className="max-w-[180px] truncate">{tabName(tab.rel)}</span>
+              {tab.dirty && <span className="notion-tab-dirty">●</span>}
+              {tab.missing && <span title="磁盘上已不存在">⚠</span>}
+              {sleeping && <span className="notion-tab-sleep" title="后台休眠 · 切回恢复位置" aria-label="休眠">z</span>}
+              <button
+                className="notion-tab-close"
+                onClick={(event) => { event.stopPropagation(); closeTab(tab.rel); }}
+                title="关闭标签"
+                aria-label={`关闭 ${tabName(tab.rel)}`}
+              >×</button>
+            </div>
+          );
+        })}
         <div className="ml-auto flex items-center gap-1 pr-2">
           <span className="notion-save-state">
             {activeTab?.missing ? "文件已不在磁盘上" : savedAt ? `已保存 ${savedAt.toLocaleTimeString()}` : "已保存"}
@@ -4002,6 +4320,16 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             void projRemove(project.root, active).then(() => { onChanged(); closeTab(active); onInfo?.("页面已删除"); }).catch((error) => onError(`删除失败：${String(error)}`));
           }}>删除页面…</button>
         </div>
+      )}
+      {codeSel && (
+        <SelectionToolbar
+          sel={codeSel}
+          onHighlight={handleCodeHighlight}
+          onAddNote={handleCodeAddNote}
+          onAskAi={handleCodeAskAi}
+          onViewOriginal={handleCodeViewOriginal}
+          onClose={() => setCodeSel(null)}
+        />
       )}
     </div>
   );

@@ -4,6 +4,9 @@ import {
   bundleExportSelection,
   imageDataUrl,
   mediaDataUrl,
+  noteTemplateSkeleton,
+  noteTemplates,
+  type NoteTemplate,
   notesNormalize,
   pdfDataUrl,
   pdfThumbDataUrl,
@@ -286,6 +289,20 @@ export default function DirGallery(props: Props) {
   const [fullTree, setFullTree] = useState<FsItem[]>([]);
   const [tree, setTree] = useState<FsItem[]>([]);
   const [view, setView] = useState<ViewMode>(() => loadGlobalView());
+  // v0.13.0：PaperRead 借鉴 Phase 1 —— 新笔记按类型生成固定章节骨架
+  const [noteKinds, setNoteKinds] = useState<NoteTemplate[]>([]);
+  const [noteKind, setNoteKind] = useState("concept");
+  useEffect(() => {
+    let dead = false;
+    noteTemplates()
+      .then((xs) => {
+        if (!dead && xs.length) setNoteKinds(xs);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, []);
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "manual", dir: "asc" });
   const [manualOrder, setManualOrder] = useState<string[]>([]);
   // v0.12.7：具名视图（AppFlowy 借鉴）——每个目录一组页签，各自记忆 view/sort/order/栏配置。
@@ -979,6 +996,49 @@ export default function DirGallery(props: Props) {
         >
           导入文件…
         </button>
+        {noteKinds.length > 0 && (
+          <>
+            <select
+              className="rounded-md border px-1 py-0.5 text-[11px]"
+              style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+              value={noteKind}
+              onChange={(e) => setNoteKind(e.target.value)}
+              title="选择新笔记的类型：会生成对应章节骨架（type 写入 frontmatter）"
+              aria-label="研究笔记类型"
+            >
+              {noteKinds.map((t) => (
+                <option key={t.kind} value={t.kind}>
+                  {t.label}笔记
+                </option>
+              ))}
+            </select>
+            <button
+              className="rounded-md border px-2 py-0.5 text-[11px]"
+              style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+              onClick={() => {
+                const t = noteKinds.find((x) => x.kind === noteKind) ?? noteKinds[0];
+                const title = window.prompt(`新建「${t.label}」笔记标题（也是文件名）：`, "");
+                if (!title?.trim()) return;
+                const fname = title.trim().replace(/[\\/:*?"<>|]/g, " ").trim() + ".md";
+                const rel = dirRel ? `${dirRel}/${fname}` : fname;
+                void (async () => {
+                  try {
+                    const body = await noteTemplateSkeleton(t.kind, title.trim());
+                    await projWrite(root, rel, body);
+                    await stampImportedMetadata(root, rel, kindForRel(rel), false);
+                    onMutate();
+                    onOpenFile(rel);
+                  } catch (e) {
+                    onError(`新建模板笔记失败：${e instanceof Error ? e.message : String(e)}`);
+                  }
+                })();
+              }}
+              title={`按「${noteKinds.find((x) => x.kind === noteKind)?.label ?? ""}」章节骨架创建研究笔记`}
+            >
+              + 模板笔记
+            </button>
+          </>
+        )}
         <button
           className="rounded-md border px-2 py-0.5 text-[11px]"
           style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}

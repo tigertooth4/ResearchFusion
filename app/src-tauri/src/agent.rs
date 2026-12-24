@@ -316,6 +316,8 @@ fn system_prompt() -> String {
      5. 归纳/总结用结构化中文，公式用 $...$ / $$...$$。\n\
      6. 直接给结论，不要复述用户的问题。"
         .to_string()
+        + "\n\n"
+        + &crate::templates::system_prompt_suffix()
 }
 
 // ---------- LLM 流式调用（SSE） ----------
@@ -618,10 +620,14 @@ fn tool_list_files(root: &str, pattern: &str) -> Result<String, String> {
 }
 
 fn tool_search_text(root: &str, query: &str) -> Result<String, String> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
+    if query.trim().is_empty() {
         return Err("查询字串为空。".to_string());
     }
+    // v0.13.0：双语术语/同义词扩展（如 Schouten 括号 → Schouten bracket）。
+    let terms: Vec<String> = crate::terms::expand_terms(query)
+        .into_iter()
+        .map(|t| t.to_lowercase())
+        .collect();
     let base = crate::proj_abs(root, "")?;
     let mut files = vec![base.clone()];
     let mut results: Vec<String> = vec![];
@@ -663,9 +669,7 @@ fn tool_search_text(root: &str, query: &str) -> Result<String, String> {
                 Err(_) => continue,
             };
             let lower = text.to_lowercase();
-            if !lower.contains(&q) {
-                continue;
-            }
+            let Some(hit_term) = terms.iter().find(|t| lower.contains(t.as_str())) else { continue };
             let rel = p
                 .strip_prefix(&base)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
@@ -673,7 +677,7 @@ fn tool_search_text(root: &str, query: &str) -> Result<String, String> {
             // 全部走 char 序列：小写化可能改变字节长度，按 char 索引切片不会越界
             let text_chars: Vec<char> = text.chars().collect();
             let lower_chars: Vec<char> = text_chars.iter().flat_map(|c| c.to_lowercase()).collect();
-            let q_chars: Vec<char> = q.chars().collect();
+            let q_chars: Vec<char> = hit_term.chars().collect();
             let mut lines = vec![format!("◆ {rel}")];
             let mut pos = 0usize;
             let mut hits = 0usize;
@@ -700,6 +704,206 @@ fn tool_search_text(root: &str, query: &str) -> Result<String, String> {
         return Ok(format!("库内没有命中「{query}」。"));
     }
     Ok(results.join("\n"))
+}
+
+// ---------- v0.13.0：统一 RAG gather 组装 ----------
+
+#[derive(Serialize, Clone)]
+pub struct GatherSource {
+    pub rel: String,
+    pub snippet: String,
+    /// current（当前段窗口）/ search（lexical 检索）/ note（该文读者笔记）
+    pub kind: String,
+    /// 1-based starting line for clickable [S#] source links.
+    pub line: usize,
+}
+
+#[derive(Serialize)]
+pub struct GatherResult {
+    pub text: String,
+    pub sources: Vec<GatherSource>,
+}
+
+/// 找出包含 target_line（1-based）的段落块，返回前后各 2 个块的行范围 [start,end)。
+fn paragraph_window(lines: &[&str], target_line: usize) -> (usize, usize) {
+    if lines.is_empty() {
+        return (0, 0);
+    }
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        while i < lines.len() && lines[i].trim().is_empty() {
+            i += 1;
+        }
+        if i >= lines.len() {
+            break;
+        }
+        let s = i;
+        while i < lines.len() && !lines[i].trim().is_empty() {
+            i += 1;
+        }
+        blocks.push((s, i));
+    }
+    if blocks.is_empty() {
+        return (0, lines.len());
+    }
+    let target = target_line.max(1) - 1;
+    let idx = blocks
+        .iter()
+        .position(|(s, e)| target >= *s && target < *e)
+        .unwrap_or(blocks.len() - 1);
+    let from = blocks[idx.saturating_sub(2)].0;
+    let to = blocks[(idx + 2).min(blocks.len() - 1)].1;
+    (from, to)
+}
+
+/// 1-based line number for an excerpt produced by search/snippet code.
+fn snippet_line(content: &str, snippet: &str) -> usize {
+    let plain = snippet.replace('⟦', "").replace('⟧', "");
+    let needle: String = plain.trim_matches('…').trim().chars().take(24).collect();
+    if needle.is_empty() {
+        return 1;
+    }
+    content
+        .find(&needle)
+        .map(|pos| content[..pos].lines().count().max(1))
+        .unwrap_or(1)
+}
+
+fn reader_notes_for(root: &str, stem: &str) -> Vec<(String, String, usize)> {
+    let Ok(base) = crate::proj_abs(root, "") else { return Vec::new() };
+    let Ok(notes) = crate::proj_abs(root, "notes") else { return Vec::new() };
+    if !notes.is_dir() || stem.is_empty() {
+        return Vec::new();
+    }
+    let mut stack = vec![notes];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        if out.len() >= 3 {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                if !skip_dir(&name) {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if p.extension().and_then(|x| x.to_str()).unwrap_or("") != "md" {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else { continue };
+            let Some(pos) = text.find(stem) else { continue };
+            let start = text[..pos].char_indices().rev().nth(89).map(|(i, _)| i).unwrap_or(0);
+            let snippet: String = text[start..].chars().take(180).collect();
+            let rel = p
+                .strip_prefix(&base)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let line = text[..pos].lines().count().max(1);
+            out.push((rel, snippet.replace('\n', " "), line));
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// v0.13.0 RAG 上下文统一组装：当前段 ±2 块 + 词法检索（含双语术语扩展）≤10 + 该文读者笔记 ≤3。
+/// 最终 sources 满足 ≤12；没有上下文时返回空引导文，不报错。
+pub fn gather_context(
+    root: &str,
+    query: &str,
+    rel: Option<&str>,
+    line: Option<usize>,
+) -> Result<GatherResult, String> {
+    let mut sources: Vec<GatherSource> = Vec::new();
+    let mut text = String::new();
+
+    if let Some(rel) = rel.filter(|s| !s.trim().is_empty()) {
+        let abs = crate::proj_abs(root, rel)?;
+        if let Ok(md) = fs::read_to_string(&abs) {
+            let lines: Vec<&str> = md.lines().collect();
+            let target = line.unwrap_or(1).clamp(1, lines.len().max(1));
+            let (s, e) = paragraph_window(&lines, target);
+            if s < e {
+                let ctx = lines[s..e].join("\n");
+                text.push_str(&format!(
+                    "【当前上下文】{rel} L{}–L{}\n{ctx}\n\n",
+                    s + 1,
+                    e
+                ));
+                sources.push(GatherSource {
+                    rel: rel.to_string(),
+                    snippet: ctx.chars().take(220).collect(),
+                    kind: "current".into(),
+                    line: s + 1,
+                });
+            }
+        }
+    }
+
+    if !query.trim().is_empty() {
+        if let Ok(hits) = crate::search::index_search(root.to_string(), query.to_string(), 10) {
+            for h in hits {
+                if sources.len() >= 10 {
+                    break;
+                }
+                if rel == Some(h.rel.as_str()) && sources.iter().any(|s| s.kind == "current" && s.rel == h.rel) {
+                    continue;
+                }
+                let hit_line = crate::proj_abs(root, &h.rel)
+                    .ok()
+                    .and_then(|p| fs::read_to_string(p).ok())
+                    .map(|t| snippet_line(&t, &h.snippet))
+                    .unwrap_or(1);
+                text.push_str(&format!("【检索命中】{}\n{}\n\n", h.rel, h.snippet));
+                sources.push(GatherSource {
+                    rel: h.rel,
+                    snippet: h.snippet,
+                    kind: "search".into(),
+                    line: hit_line,
+                });
+            }
+        }
+    }
+
+    if let Some(rel) = rel {
+        let stem = std::path::Path::new(rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .trim_end_matches("-fusion");
+        for (nr, snip, line) in reader_notes_for(root, stem) {
+            if sources.len() >= 12 {
+                break;
+            }
+            text.push_str(&format!("【读者笔记】{nr}\n{snip}\n\n"));
+            sources.push(GatherSource {
+                rel: nr,
+                snippet: snip,
+                kind: "note".into(),
+                line,
+            });
+        }
+    }
+
+    if sources.is_empty() {
+        text.push_str("没有找到与查询相关的库内上下文。可以先用 index_search 重建索引后重试。");
+    } else {
+        text.push_str(&format!(
+            "（共 {} 条来源；每条 JSON source 含 rel/snippet/kind，可用于跳转与引用）",
+            sources.len()
+        ));
+    }
+    Ok(GatherResult { text, sources })
 }
 
 /// char 子串查找（朴素实现，查询串短、每文件最多 3 次命中，足够快）
@@ -1121,6 +1325,26 @@ mod tests {
         let r = tool_run_python(&root, "import sys; print('oops', file=sys.stderr); sys.exit(3)").unwrap();
         assert!(r.contains("退出码 3") && r.contains("oops"), "{r}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gather_context_includes_current_window_and_caps_sources() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-gather-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("literature")).unwrap();
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        let paper = "# Intro\n\npara 1\n\npara 2\n\npara 3 with Schouten bracket\n\npara 4\n\npara 5\n\npara 6\n";
+        fs::write(dir.join("literature/p-fusion.md"), paper).unwrap();
+        fs::write(dir.join("notes/note.md"), "读 p 这篇论文：Schouten 括号 很关键").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        crate::search::index_rebuild(root.clone()).unwrap();
+        let g = gather_context(&root, "Schouten 括号", Some("literature/p-fusion.md"), Some(7)).unwrap();
+        assert!(g.sources.len() <= 12, "{}", g.sources.len());
+        assert!(g.sources.iter().any(|s| s.kind == "current"));
+        assert!(g.text.contains("【当前上下文】"));
+        assert!(g.text.contains("【检索命中】"), "{}", g.text);
+        assert!(g.sources.iter().any(|s| s.kind == "search"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4,7 +4,10 @@ fn main() {
     // 单一事实来源：直接复用桌面端模块，仅剥离 Tauri 命令标注。
     // 算法与数据格式不在 iOS 端复制维护；桌面的 AppHandle / Emitter 由 lib.rs
     // 提供无事件适配，网络、文件与审批逻辑保持原样。
-    let modules = ["search", "dav", "davsync", "zotweb", "agent", "engine", "imaging"];
+    let modules = [
+        "search", "dav", "davsync", "zotweb", "agent", "engine", "imaging", "templates", "terms",
+        "refanchor", "proposals", "jobs", "audit",
+    ];
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for module in modules {
         let source = PathBuf::from(format!("../../app/src-tauri/src/{module}.rs"));

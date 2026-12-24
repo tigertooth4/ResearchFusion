@@ -386,6 +386,20 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                     </span>
                   </span>
                 </label>
+                <label className="mt-3 flex items-start gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={draft.autolinkAsProposal !== false}
+                    onChange={(e) => setDraft({ ...draft, autolinkAsProposal: e.target.checked })}
+                  />
+                  <span>
+                    自动链接笔记先进入 AI 提案箱待审（v0.13.0）：融合稿更新写入 `_research/proposals/`，审阅确认且目标未被改动才写回；拒绝或冲突不改动原稿。
+                    <span className="block text-xs" style={{ color: "var(--ink-secondary)" }}>
+                      关闭后恢复旧行为：自动链接直接写入融合稿「读书笔记」自动块。
+                    </span>
+                  </span>
+                </label>
               </section>
 
               <section>

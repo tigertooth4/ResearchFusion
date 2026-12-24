@@ -164,6 +164,8 @@ struct PadDockBar: View {
     let onPanelDismiss: () -> Void
     @State private var showQuickNote = false
     @State private var showAskAI = false
+    /// v0.9.1：阅读器选区「问 AI」增量标记，强制面板重新出现以消费 pendingPrompt。
+    @State private var askAIRequestID = 0
 
     var body: some View {
         let layout: AnyLayout = axis == .horizontal
@@ -231,6 +233,14 @@ struct PadDockBar: View {
             showAskAI = false
             onPanelDismiss()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .padAskAIWithPrompt)) { note in
+            if let prompt = note.userInfo?["prompt"] as? String {
+                PadAskAICache.shared.pendingPrompt = prompt
+                askAIRequestID += 1
+                showQuickNote = false
+                showAskAI = true
+            }
+        }
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.environment["RF_DEBUG_QUICKNOTE"] == "1" {
@@ -262,6 +272,7 @@ struct PadDockBar: View {
     @ViewBuilder private var askAIOverlay: some View {
         if showAskAI {
             askAI
+                .id(askAIRequestID)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
                 .zIndex(20)

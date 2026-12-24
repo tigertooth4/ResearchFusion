@@ -67,6 +67,8 @@ export interface Preferences {
   autoSnapshotMinutes: number;
   /** v0.12.39：WebDAV 无感同步（启动 / 回前台 / 每 10 分钟自动检查并执行安全方向） */
   autoSync?: boolean;
+  /** v0.13.0：自动链接笔记先进入提案箱待审（默认 true） */
+  autolinkAsProposal?: boolean;
   /** Zotero 数据目录（含 zotero.sqlite 与 storage/），留空则用 ~/Zotero */
   zoteroDir: string;
   /** 项目库父文件夹：新建项目一律创建为其子文件夹，打开项目时默认从这里浏览；空 = 未设置 */

@@ -30,6 +30,7 @@ import {
   literatureWrapLoose,
   noteScanFinish,
   notesAutolink,
+  listProposals,
   notesNormalize,
   noteStructure,
   renameNoteByHeading,
@@ -51,6 +52,7 @@ import {
 import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
 import { migrateLiteratureFusion } from "./lib/literatureFusion";
 import ProofreadDialog from "./components/ProofreadDialog";
+import ProposalCenter from "./components/ProposalCenter";
 import ConvertBanner from "./components/ConvertBanner";
 import { convertFinish, convertStart, toastDismissKey, toastPush } from "./lib/convertBus";
 import { loadRecentFiles, pushRecentFile, remapFusedRel, saveRecentFiles, type RecentFile } from "./lib/recentFiles";
@@ -118,6 +120,8 @@ export default function App() {
   const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [proposalOpen, setProposalOpen] = useState(false);
+  const [proposalCount, setProposalCount] = useState(0);
   /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
   const syncBusy = useSyncExternalStore(subscribeSyncActivity, getSyncActivitySnapshot, getSyncActivitySnapshot);
   const [syncStatus, setSyncStatus] = useState<Record<string, ProjectSyncStatus>>({});
@@ -135,6 +139,59 @@ export default function App() {
   /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
   const [previewTheme, setPreviewTheme] = useState<{ theme: string; palette: string | null } | null>(null);
   const [refreshTree, setRefreshTree] = useState(0);
+
+  /** v0.13.0：状态栏 AI 提案待审数量（active 项目；读取失败不影响主流程）。 */
+  useEffect(() => {
+    if (!activeRoot || !isTauri) {
+      setProposalCount(0);
+      return;
+    }
+    let dead = false;
+    listProposals(activeRoot)
+      .then((xs) => {
+        if (!dead) setProposalCount(xs.filter((p) => p.status === "pending" || p.status === "conflict").length);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, [activeRoot, refreshTree]);
+
+  /** v0.13.0：AI 助理里的「证明体检」等入口完成后，立即刷新状态栏提案计数。 */
+  useEffect(() => {
+    const onProposalsChanged = () => setRefreshTree((n) => n + 1);
+    window.addEventListener("rf:proposals-changed", onProposalsChanged);
+    return () => window.removeEventListener("rf:proposals-changed", onProposalsChanged);
+  }, []);
+  /** v0.13.0 Phase 1：选区工具条「问 AI」→ 展开并聚焦 AI 面板（prompt 由 ChatPanel 监听同一事件预填）。 */
+  useEffect(() => {
+    const onAskAi = () => {
+      setChatCollapsed(false);
+      setChatFocusSignal((n) => n + 1);
+    };
+    window.addEventListener("rf-ask-ai", onAskAi);
+    return () => window.removeEventListener("rf-ask-ai", onAskAi);
+  }, []);
+  /** v0.13.0 Phase 1（2.2）：笔记抽屉里的 AI 提案条目 → 打开全局提案箱审阅。 */
+  useEffect(() => {
+    const onOpenProposals = () => setProposalOpen(true);
+    window.addEventListener("rf-open-proposals", onOpenProposals);
+    return () => window.removeEventListener("rf-open-proposals", onOpenProposals);
+  }, []);
+  /** v0.13.1 Phase 1：AI 证据链接 [S#]（`rel.md#L12` / `#audit:12`）→ 打开源文件并跳转。 */
+  useEffect(() => {
+    const onOpenSource = (ev: Event) => {
+      const d = (ev as CustomEvent<{ rel?: string; anchor?: string }>).detail;
+      if (!d?.rel) return;
+      setOpenFileReq({
+        rel: d.rel,
+        n: Date.now(),
+        ...(d.anchor ? { anchor: d.anchor } : {}),
+      });
+    };
+    window.addEventListener("rf-open-source", onOpenSource);
+    return () => window.removeEventListener("rf-open-source", onOpenSource);
+  }, []);
   // v0.11.18：信息/错误提示并入右下角角落气泡栈（convertBus toast，灰色磨砂、按先后上堆）。
   // setInfo/setError 保留原签名（msg 传 null = 撤下当前这条），调用点零改动。
   const setInfo = useCallback((msg: string | null) => {
@@ -707,11 +764,13 @@ export default function App() {
         }
         // v0.12.29：结构化落盘后自动链接（规则推断所属文献 + 编号锚点写回笔记）
         try {
-          const al = await notesAutolink(root, finalRel);
+          const al = await notesAutolink(root, finalRel, loadSettings().autolinkAsProposal !== false);
           const hit = al.notes[0];
           if (hit?.paper && hit.bubbles > 0) {
-            msg += `；已写入融合稿 ${hit.paper}（${hit.bubbles} 处笔记气泡）`;
-            if (activeFileRef.current?.includes("-fusion.md")) {
+            msg += hit.proposed
+              ? `；已生成融合稿提案 ${hit.paper}（${hit.bubbles} 处笔记气泡，待审阅）`
+              : `；已写入融合稿 ${hit.paper}（${hit.bubbles} 处笔记气泡）`;
+            if (!hit.proposed && activeFileRef.current?.includes("-fusion.md")) {
               setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
             }
           }
@@ -866,12 +925,16 @@ export default function App() {
         else if (e.payload === "autolink" && activeRoot)
           void (async () => {
             try {
-              const r = await notesAutolink(activeRoot);
+              const r = await notesAutolink(activeRoot, undefined, loadSettings().autolinkAsProposal !== false);
               bumpTree();
               if (activeFileRef.current?.includes("-fusion.md")) {
                 setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
               }
-              setInfo(`自动链接完成：${r.linked} 篇笔记命中文献，写入 ${r.bubbles} 处气泡`);
+              setInfo(
+                r.proposals
+                  ? `自动链接完成：${r.linked} 篇笔记命中文献，生成 ${r.proposals} 个待审提案（${r.bubbles} 处气泡）`
+                  : `自动链接完成：${r.linked} 篇笔记命中文献，写入 ${r.bubbles} 处气泡`,
+              );
             } catch (err) {
               setError(`自动链接失败：${errText(err)}`);
             }
@@ -1211,6 +1274,14 @@ export default function App() {
         />
       )}
 
+      {proposalOpen && activeRoot && (
+        <ProposalCenter
+          root={activeRoot}
+          onClose={() => setProposalOpen(false)}
+          onChanged={() => bumpTree()}
+        />
+      )}
+
       <div
         className={`notion-app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
         style={{
@@ -1368,6 +1439,8 @@ export default function App() {
             project={active}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenSync={() => setSyncOpen(true)}
+            onOpenProposals={() => setProposalOpen(true)}
+            proposalCount={proposalCount}
             syncBusy={syncBusy}
             syncStatus={activeRoot ? syncStatus[activeRoot] : undefined}
           />
