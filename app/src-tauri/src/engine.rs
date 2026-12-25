@@ -2827,14 +2827,30 @@ fn emit_paddle_convert(app: &AppHandle, root: &str, rel: &str, msg: &str) {
 
 #[tauri::command]
 pub async fn paddle_ocr(app: AppHandle, root: String, rel: String, url: String, token: String) -> Result<PaddleOcrResult, String> {
+    let job = crate::jobs::begin(&root, "ocr", &rel, "paddle-image")?;
+    crate::jobs::update(&job, "starting", 0, 0, "提交图像识别");
     let cancel = paddle_cancel_register(&root, &rel);
-    tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let result = paddle_ocr_work(Some(&app), &root, &rel, &url, &token, &cancel);
         paddle_cancel_unregister(&root, &rel, &cancel);
         result
     })
     .await
-    .map_err(|e| format!("OCR 任务异常：{e}"))?
+    .map_err(|e| format!("OCR 任务异常：{e}"));
+    match outcome {
+        Ok(Ok(v)) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Ok(Err(e)) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+    }
 }
 
 /// v0.10.58：app 用于进度心跳（轮询期间每 3 秒一次 rh-convert 事件）；out 子图落在图像同目录 imgs/
@@ -3432,9 +3448,11 @@ pub async fn paddle_ocr_doc(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "note.pdf".to_string());
+    let job = crate::jobs::begin(&root, "ocr", &rel, "paddle-document")?;
+    crate::jobs::update(&job, "starting", 0, 0, "提交文笔记整份识别");
     let cancel = paddle_cancel_register(&root, &rel);
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let result: Result<PaddleOcrResult, String> = (|| {
             let bytes = fs::read(&pdf).map_err(|e| format!("读取笔记 PDF 失败：{e}"))?;
             emit_paddle_convert(&app, &root, &rel, "PaddleOCR 云端识别中…（正在提交，可取消本地等待）");
@@ -3474,7 +3492,21 @@ pub async fn paddle_ocr_doc(
         result
     })
     .await
-    .map_err(|e| format!("OCR 任务异常：{e}"))?
+    .map_err(|e| format!("OCR 任务异常：{e}"));
+    match outcome {
+        Ok(Ok(v)) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Ok(Err(e)) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+    }
 }
 
 /// OpenAI 兼容 /chat/completions 调用（vision）：返回 (choices[0].message.content, finish_reason)。
@@ -7083,9 +7115,12 @@ pub async fn pdf_convert(
     }
 
     // 重活全部挪到后台线程：async 命令 + spawn_blocking，界面不再转圈、可以继续干活
+    // v0.13.3：OCR 转换接入统一 TaskRegistry（同文重复转换/60s 冷却由 jobs.rs 兜底）。
+    let job = crate::jobs::begin(&root, "ocr-convert", &rel, "pdf-convert")?;
+    crate::jobs::update(&job, "converting", 0, 0, "OCR 转换中");
     let app2 = app.clone();
     let rel2 = rel.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         pdf_convert_work(
             &app2,
             &root,
@@ -7098,7 +7133,21 @@ pub async fn pdf_convert(
         )
     })
     .await
-    .map_err(|e| format!("转换任务异常：{e}"))?
+    .map_err(|e| format!("转换任务异常：{e}"));
+    match outcome {
+        Ok(Ok(v)) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Ok(Err(e)) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+    }
 }
 
 fn pdf_convert_work(
@@ -7299,11 +7348,25 @@ fn pdf_convert_work(
     // 引擎原始 JSON（OXR 响应体 / MinerU content_list）一并落盘，供 AI 质检对照。
     // v0.10.53 起点前缀隐藏（派生产物不 clutter 文件树；「显示隐藏文件」开关可见）
     let proj_root = crate::proj_abs(root, "")?;
-    let json_rel = locate_json_output(&work).and_then(|src| {
+    let engine_json_src = locate_json_output(&work);
+    let json_rel = engine_json_src.clone().and_then(|src| {
         let dst = pdf_dir.join(format!(".{stem}.json"));
         fs::copy(&src, &dst).ok()?;
         dst.strip_prefix(&proj_root).ok().map(|p| p.to_string_lossy().into_owned())
     });
+    // v0.13.3：转换流程直接把有 bbox 的 Provider 块落成 `layout.json`（灯箱的 L2 sidecar）。
+    // 若引擎没有任何坐标，保留降级路径（灯箱只跳页、不框选）。
+    if let Some(src) = engine_json_src {
+        if let Ok(text) = fs::read_to_string(&src) {
+            if let Some((blocks, source, space)) = crate::ocr_quality::parse_provider_blocks(&text) {
+                match crate::ocr_quality::write_layout_sidecar(&pdf_dir, &blocks, source, space) {
+                    Ok(Some(n)) => emit_convert(app, rel, &format!("原页 layout.json 已生成（{n} 个坐标块）")),
+                    Ok(None) => {}
+                    Err(e) => emit_convert(app, rel, &format!("layout.json 生成失败（灯箱仍可跳页）：{e}")),
+                }
+            }
+        }
+    }
 
     // v0.10.21：引擎原始 markdown（未加分页锚点/未做任何后处理）保留为 .<stem>.raw.md（v0.10.53 起隐藏），
     // 供用户查验转换原貌；OXR 引擎在 work 里留了 fulltext.raw.md，其余引擎用 fulltext.md 原文

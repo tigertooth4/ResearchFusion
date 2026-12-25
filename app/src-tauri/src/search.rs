@@ -7,7 +7,7 @@
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -26,6 +26,58 @@ pub struct IndexStats {
 pub struct SearchHit {
     pub rel: String,
     pub snippet: String,
+}
+
+// v0.13.3：无联网依赖的本地“轻量向量”检索——字符二元组特征哈希成 128 维向量，
+// 再用余弦相似度做同义词/词形之外的模糊召回；与 FTS 词法结果用 RRF(k=60) 融合。
+// 这不是神经网络 embedding，但离线、可复现、毫秒级，符合方案“不得引入联网依赖”的底线。
+fn semantic_vector(text: &str) -> Vec<f32> {
+    let chars: Vec<char> = text.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
+    let mut v = vec![0.0f32; 128];
+    if chars.len() < 2 {
+        return v;
+    }
+    for pair in chars.windows(2) {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for c in pair {
+            h ^= *c as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let i = (h as usize) % v.len();
+        v[i] += if (h >> 63) == 0 { 1.0 } else { -1.0 };
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x /= norm;
+        }
+    }
+    v
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn semantic_rows(conn: &Connection, q: &str, limit: i64) -> Result<Vec<(String, String, f32)>, String> {
+    let qv = semantic_vector(q);
+    if qv.iter().all(|x| *x == 0.0) {
+        return Ok(vec![]);
+    }
+    let mut stmt = conn.prepare("SELECT path, content FROM docs").map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut scored: Vec<(String, String, f32)> = Vec::new();
+    for row in rows.flatten() {
+        let score = cosine(&qv, &semantic_vector(&row.1));
+        if score > 0.05 {
+            scored.push((row.0, row.1, score));
+        }
+    }
+    scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(limit.max(1) as usize);
+    Ok(scored)
 }
 
 fn index_db(root: &str) -> Result<std::path::PathBuf, String> {
@@ -89,30 +141,44 @@ fn collect_files(root: &Path) -> Vec<std::path::PathBuf> {
 
 #[tauri::command]
 pub fn index_rebuild(root: String) -> Result<IndexStats, String> {
-    let conn = open_db(&root)?;
-    conn.execute_batch("DELETE FROM docs;").map_err(|e| e.to_string())?;
-    let root_abs = crate::proj_abs(&root, "")?;
-    let files = collect_files(&root_abs);
-    let mut docs = 0usize;
-    {
-        let mut stmt = conn
-            .prepare("INSERT INTO docs (path, content) VALUES (?1, ?2)")
-            .map_err(|e| e.to_string())?;
-        for p in &files {
-            let meta = fs::metadata(p);
-            let too_big = meta.as_ref().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true);
-            if too_big {
-                continue;
+    let job = crate::jobs::begin(&root, "index", &root, "index-rebuild")?;
+    crate::jobs::update(&job, "indexing", 0, 0, "重建本地检索索引");
+    let result: Result<IndexStats, String> = (|| {
+        let conn = open_db(&root)?;
+        conn.execute_batch("DELETE FROM docs;").map_err(|e| e.to_string())?;
+        let root_abs = crate::proj_abs(&root, "")?;
+        let files = collect_files(&root_abs);
+        let mut docs = 0usize;
+        {
+            let mut stmt = conn
+                .prepare("INSERT INTO docs (path, content) VALUES (?1, ?2)")
+                .map_err(|e| e.to_string())?;
+            for p in &files {
+                let meta = fs::metadata(p);
+                let too_big = meta.as_ref().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true);
+                if too_big {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(p) else {
+                    continue; // 二进制或非法 UTF-8，跳过
+                };
+                let rel = p.strip_prefix(&root_abs).unwrap_or(p).to_string_lossy().into_owned();
+                stmt.execute(params![rel, text]).map_err(|e| e.to_string())?;
+                docs += 1;
             }
-            let Ok(text) = fs::read_to_string(p) else {
-                continue; // 二进制或非法 UTF-8，跳过
-            };
-            let rel = p.strip_prefix(&root_abs).unwrap_or(p).to_string_lossy().into_owned();
-            stmt.execute(params![rel, text]).map_err(|e| e.to_string())?;
-            docs += 1;
+        }
+        Ok(IndexStats { files: files.len(), docs })
+    })();
+    match result {
+        Ok(v) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
         }
     }
-    Ok(IndexStats { files: files.len(), docs })
 }
 
 /// 截出首个命中位置前 40 字符、后 120 字符的摘要（命中词加 ⟦⟧ 标记）
@@ -174,7 +240,26 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
             }
         }
     }
-    Ok(hits)
+    let lexical = hits;
+    let semantic = semantic_rows(&conn, q, limit)?;
+    // RRF：词法命中优先，轻量向量补召回；同一 rel 只出现一次，分数相加。
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    for (i, h) in lexical.iter().enumerate() {
+        *scores.entry(h.rel.clone()).or_insert(0.0) += 1.0 / (60.0 + i as f64 + 1.0);
+    }
+    let mut fused = lexical;
+    let mut fused_rels: HashSet<String> = fused.iter().map(|h| h.rel.clone()).collect();
+    for (i, (rel, content, _)) in semantic.iter().enumerate() {
+        *scores.entry(rel.clone()).or_insert(0.0) += 0.7 / (60.0 + i as f64 + 1.0);
+        if fused_rels.insert(rel.clone()) {
+            fused.push(SearchHit { rel: rel.clone(), snippet: make_snippet(content, q) });
+        }
+    }
+    fused.sort_by(|a, b| {
+        scores.get(&b.rel).copied().unwrap_or(0.0).partial_cmp(&scores.get(&a.rel).copied().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    fused.truncate(limit as usize);
+    Ok(fused)
 }
 
 /// 单个查询词：先 FTS5 MATCH（trigram 支持 CJK 子串）；报错或无果回退 LIKE。
@@ -326,5 +411,15 @@ mod tests {
         let hits3 = index_search(root, "Schouten 括号".into(), 10).unwrap();
         assert!(hits3.iter().any(|h| h.rel == "notes/b.md"), "{hits3:?}");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn semantic_vectors_match_shared_bigrams() {
+        let q = semantic_vector("椭圆曲线");
+        let d = semantic_vector("研究椭圆曲线上的几何性质");
+        assert!(cosine(&q, &d) > 0.05);
+        let en = semantic_vector("Schouten bracket");
+        let en_doc = semantic_vector("bracket Schouten");
+        assert!(cosine(&en, &en_doc) > 0.3);
     }
 }

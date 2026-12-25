@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.2（2026-12-24）
+## 当前版本：v0.13.3（2026-12-25）
+
+### PaperRead 借鉴收尾：证据落盘、统一任务与混合检索（v0.13.3）
+
+- **原页坐标在转换时落盘（2.3 补强）**：`ocr_quality::write_layout_sidecar` 在 OCR 转换（`pdf_convert_work`）与 `ocr_audit` 重新解析 Provider 块时写 `<pdf目录>/layout.json`（`{version,source,blocks:{id:{page,box,text,kind}}}`，MinerU 0..1000 → 0..1）；灯箱的 `originalPage.ts` 优先读它，无坐标时仍回退 `.rfocr.provider.jsonl`。新增归一化/缺失 bbox 回归测试。
+- **本地混合检索（1.4 收尾）**：`search.rs` 新增离线、128 维字符 bigram 特征哈希向量与余弦召回，与 FTS5 词法结果进行 RRF(k=60) 融合；不引入网络或外部模型依赖，术语扩展（`terms::expand_terms`）与 LIKE 回退保留。需要说明：这是可复现的轻量词法近似，不是神经网络 embedding，后续可再升级；新增相似度单测。
+- **TaskRegistry 覆盖更多长任务（1.5 收尾）**：`pdf_convert`、`paddle_ocr`、`paddle_ocr_doc`、WebDAV `dav_sync` / `dav_sync_apply`、`index_rebuild` 均先 `jobs::begin`，并 `update` / `complete` / `fail`；任务胶囊可显示，重复运行与 60s 冷却沿用 `jobs.rs` 规则。
+- **验收**：`cargo test -- --test-threads=1` 402 passed / 0 failed / 4 ignored；`tsc`、`npm run build`、`npm run test:math` 全部通过。2.5（8 标签内存降幅）仍按用户 2026-12-24 决定“暂时忽略”，不作为本轮验收条件。iOS 未改（v0.9.2）。
+
+## 早前版本：v0.13.2（2026-12-24）
 
 ### PaperRead 借鉴 Phase 2：M2 桌面阅读 / 研究增强（v0.13.2）
 

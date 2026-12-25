@@ -1497,9 +1497,26 @@ pub async fn dav_sync(
     webdav_pass: String,
 ) -> Result<SyncReport, String> {
     let cfg = DavConfig { url: webdav_url, user: webdav_user, pass: webdav_pass };
-    tauri::async_runtime::spawn_blocking(move || dav_sync_work(&cfg, &root))
+    // v0.13.3：同步也是长任务，写入统一 TaskRegistry（同一项目并发同步/60s 冷却由此兜底）。
+    let job = crate::jobs::begin(&root, "sync", &root, "dav-sync")?;
+    crate::jobs::update(&job, "syncing", 0, 0, "WebDAV 同步中");
+    let outcome = tauri::async_runtime::spawn_blocking(move || dav_sync_work(&cfg, &root))
         .await
-        .map_err(|e| format!("同步任务异常：{e}"))?
+        .map_err(|e| format!("同步任务异常：{e}"));
+    match outcome {
+        Ok(Ok(v)) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Ok(Err(e)) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1546,9 +1563,25 @@ pub async fn dav_sync_apply(
 ) -> Result<SyncApplyReport, String> {
     let cfg = DavConfig { url: webdav_url, user: webdav_user, pass: webdav_pass };
     let holds = hold_paths.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || apply_check_work_holds(&cfg, &root, &mode, &holds))
+    let job = crate::jobs::begin(&root, "sync", &root, "dav-sync-apply")?;
+    crate::jobs::update(&job, "applying", 0, 0, "执行同步决定");
+    let outcome = tauri::async_runtime::spawn_blocking(move || apply_check_work_holds(&cfg, &root, &mode, &holds))
         .await
-        .map_err(|e| format!("同步执行任务异常：{e}"))?
+        .map_err(|e| format!("同步执行任务异常：{e}"));
+    match outcome {
+        Ok(Ok(v)) => {
+            crate::jobs::complete(&job);
+            Ok(v)
+        }
+        Ok(Err(e)) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+        Err(e) => {
+            crate::jobs::fail(&job, &e);
+            Err(e)
+        }
+    }
 }
 
 // ---------- 测试 ----------

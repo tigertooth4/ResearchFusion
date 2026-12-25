@@ -644,7 +644,7 @@ fn normalize_bbox(bbox: [f64; 4], w: f64, h: f64) -> Option<[f64; 4]> {
 
 /// 解析引擎 JSON 为 Provider 原始块。OXR：`data.result.outputs.json.pages[].blocks[]`
 /// （有 page_size，bbox 归一化）；MinerU：content_list 数组（`page_idx` + 原始 bbox）。
-fn parse_provider_blocks(text: &str) -> Option<(Vec<ProviderBlock>, &'static str, &'static str)> {
+pub(crate) fn parse_provider_blocks(text: &str) -> Option<(Vec<ProviderBlock>, &'static str, &'static str)> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     if let Some(pages) = value
         .pointer("/data/result/outputs/json/pages")
@@ -736,6 +736,52 @@ fn parse_provider_blocks(text: &str) -> Option<(Vec<ProviderBlock>, &'static str
         }
     }
     None
+}
+
+/// v0.13.3：把引擎 ProviderBlock 的 bbox 写成原页灯箱直接消费的 `layout.json`。
+///
+/// 桌面转换结束时、以及对存量文献跑 OCR 质检时调用。只写有坐标的块；坐标统一为
+/// 页面左上角原点的 0..1 归一化值。MinerU content_list 的 bbox 是 0..1000 的
+/// 点坐标，没有页尺寸可靠反推，沿用 `originalPage.ts` 的既定约定按 1000 归一化。
+pub fn write_layout_sidecar(
+    dir: &Path,
+    blocks: &[ProviderBlock],
+    source: &str,
+    space: &str,
+) -> Result<Option<usize>, String> {
+    let scale = if space.contains("normalized") { 1.0 } else { 1000.0 };
+    let mut by_id = serde_json::Map::new();
+    for b in blocks {
+        let Some(bb) = b.bbox else { continue };
+        let clamp = |v: f64| (v / scale).clamp(0.0, 1.0);
+        let norm = [clamp(bb[0]), clamp(bb[1]), clamp(bb[2]), clamp(bb[3])];
+        if !(norm[2] > norm[0] && norm[3] > norm[1]) {
+            continue;
+        }
+        by_id.insert(
+            b.id.clone(),
+            serde_json::json!({
+                "page": b.page,
+                "box": norm,
+                "text": b.text,
+                "kind": b.kind,
+            }),
+        );
+    }
+    if by_id.is_empty() {
+        return Ok(None);
+    }
+    let layout = serde_json::json!({
+        "version": 1,
+        "source": source,
+        "blocks": by_id,
+    });
+    let path = dir.join("layout.json");
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serde_json::to_string(&layout).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("写 layout.json 失败：{e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("替换 layout.json 失败：{e}"))?;
+    Ok(Some(blocks.iter().filter(|b| b.bbox.is_some()).count()))
 }
 
 /// v0.12.13：XY-Cut 阅读序——在空白最宽处递归横/竖切分（标题等跨栏块会阻断竖切），
@@ -1344,6 +1390,14 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
                         detail: format!("写 Provider 块失败：{e}"),
                     }),
                 }
+                // v0.13.3：存量文献在质检时会重写 provider 块；顺手给灯箱补一份 layout.json。
+                if let Err(e) = write_layout_sidecar(&dir, &blocks, source, space) {
+                    warnings.push(OcrWarning {
+                        code: "layout_write_failed".into(),
+                        page: None,
+                        detail: format!("写 layout.json 失败：{e}"),
+                    });
+                }
                 provider_blocks = blocks;
                 if order.backward_jumps > 0 {
                     warnings.push(OcrWarning {
@@ -1918,5 +1972,49 @@ mod tests {
             }
         }
         assert!(health.pdf.pages > 0);
+    }
+
+    #[test]
+    fn layout_sidecar_normalizes_boxes_and_skips_missing_coordinates() {
+        let dir = std::env::temp_dir().join(format!(
+            "rf-layout-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let blocks = vec![
+            ProviderBlock {
+                page: 3,
+                id: "p3-b1".into(),
+                kind: "text".into(),
+                bbox: Some([100.0, 200.0, 500.0, 600.0]),
+                space: "mineru_points".into(),
+                text: "paragraph".into(),
+                order: 1,
+            },
+            ProviderBlock {
+                page: 3,
+                id: "p3-b2".into(),
+                kind: "text".into(),
+                bbox: None,
+                space: "mineru_points".into(),
+                text: "no bbox".into(),
+                order: 2,
+            },
+        ];
+        assert_eq!(write_layout_sidecar(&dir, &blocks, "mineru", "mineru_points").unwrap(), Some(1));
+        let layout: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
+        let b = &layout["blocks"]["p3-b1"];
+        assert_eq!(b["page"], 3);
+        assert_eq!(b["box"][0].as_f64().unwrap(), 0.1);
+        assert_eq!(b["box"][3].as_f64().unwrap(), 0.6);
+        assert_eq!(b["text"], "paragraph");
+        assert!(layout["blocks"].get("p3-b2").is_none());
+        assert_eq!(layout["source"], "mineru");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
