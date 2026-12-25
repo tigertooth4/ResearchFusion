@@ -139,21 +139,24 @@ fn collect_files(root: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-#[tauri::command]
-pub fn index_rebuild(root: String) -> Result<IndexStats, String> {
+pub fn index_rebuild_work(root: String) -> Result<IndexStats, String> {
     let job = crate::jobs::begin(&root, "index", &root, "index-rebuild")?;
+    crate::jobs::start(&job)?;
     crate::jobs::update(&job, "indexing", 0, 0, "重建本地检索索引");
     let result: Result<IndexStats, String> = (|| {
-        let conn = open_db(&root)?;
-        conn.execute_batch("DELETE FROM docs;").map_err(|e| e.to_string())?;
+        crate::jobs::check(&job)?;
+        let mut conn = open_db(&root)?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch("DELETE FROM docs;").map_err(|e| e.to_string())?;
         let root_abs = crate::proj_abs(&root, "")?;
         let files = collect_files(&root_abs);
         let mut docs = 0usize;
         {
-            let mut stmt = conn
+            let mut stmt = tx
                 .prepare("INSERT INTO docs (path, content) VALUES (?1, ?2)")
                 .map_err(|e| e.to_string())?;
             for p in &files {
+                crate::jobs::check(&job)?;
                 let meta = fs::metadata(p);
                 let too_big = meta.as_ref().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true);
                 if too_big {
@@ -165,8 +168,11 @@ pub fn index_rebuild(root: String) -> Result<IndexStats, String> {
                 let rel = p.strip_prefix(&root_abs).unwrap_or(p).to_string_lossy().into_owned();
                 stmt.execute(params![rel, text]).map_err(|e| e.to_string())?;
                 docs += 1;
+                crate::jobs::update(&job, "indexing", docs as u32, files.len() as u32, &format!("已索引 {docs}/{} 个文件", files.len()));
             }
         }
+        crate::jobs::check(&job)?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(IndexStats { files: files.len(), docs })
     })();
     match result {
@@ -179,6 +185,13 @@ pub fn index_rebuild(root: String) -> Result<IndexStats, String> {
             Err(e)
         }
     }
+}
+
+#[tauri::command]
+pub async fn index_rebuild(root: String) -> Result<IndexStats, String> {
+    tauri::async_runtime::spawn_blocking(move || index_rebuild_work(root))
+        .await
+        .map_err(|e| format!("索引重建任务异常：{e}"))?
 }
 
 /// 截出首个命中位置前 40 字符、后 120 字符的摘要（命中词加 ⟦⟧ 标记）
@@ -203,8 +216,7 @@ fn make_snippet(content: &str, needle: &str) -> String {
     format!("{prefix}{marked}{suffix}")
 }
 
-#[tauri::command]
-pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<SearchHit>, String> {
+pub fn index_search_work(root: String, query: String, limit: u32) -> Result<Vec<SearchHit>, String> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(vec![]);
@@ -216,8 +228,8 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
         .unwrap_or(0);
     if n == 0 {
         drop(conn);
-        index_rebuild(root.clone())?;
-        return index_search(root, query, limit);
+        index_rebuild_work(root.clone())?;
+        return index_search_work(root, query, limit);
     }
     let limit = limit.clamp(1, 100) as i64;
 
@@ -260,6 +272,13 @@ pub fn index_search(root: String, query: String, limit: u32) -> Result<Vec<Searc
     });
     fused.truncate(limit as usize);
     Ok(fused)
+}
+
+#[tauri::command]
+pub async fn index_search(root: String, query: String, limit: u32) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || index_search_work(root, query, limit))
+        .await
+        .map_err(|e| format!("索引搜索任务异常：{e}"))?
 }
 
 /// 单个查询词：先 FTS5 MATCH（trigram 支持 CJK 子串）；报错或无果回退 LIKE。
@@ -390,6 +409,7 @@ mod tests {
 
     #[test]
     fn search_rebuild_roundtrip() {
+        let _guard = crate::jobs::test_lock().lock().unwrap();
         let base = std::env::temp_dir().join(format!("rh-search-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("notes")).unwrap();
@@ -397,18 +417,18 @@ mod tests {
         fs::write(base.join("notes/b.md"), "The Schouten bracket measures the failure of a bivector.").unwrap();
         fs::write(base.join("project.md"), "项目声明区").unwrap();
         let root = base.display().to_string();
-        let st = index_rebuild(root.clone()).unwrap();
+        let st = index_rebuild_work(root.clone()).unwrap();
         assert_eq!(st.docs, 3);
         // 中文子串
-        let hits = index_search(root.clone(), "椭圆曲线".into(), 10).unwrap();
+        let hits = index_search_work(root.clone(), "椭圆曲线".into(), 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel, "notes/a.md");
         assert!(hits[0].snippet.contains("椭圆曲线"));
         // 单字走 LIKE 回退
-        let hits2 = index_search(root.clone(), "域".into(), 10).unwrap();
+        let hits2 = index_search_work(root.clone(), "域".into(), 10).unwrap();
         assert_eq!(hits2.len(), 1);
         // v0.13.0：中文查询「Schouten 括号」经双语术语扩展命中英文正文
-        let hits3 = index_search(root, "Schouten 括号".into(), 10).unwrap();
+        let hits3 = index_search_work(root, "Schouten 括号".into(), 10).unwrap();
         assert!(hits3.iter().any(|h| h.rel == "notes/b.md"), "{hits3:?}");
         let _ = fs::remove_dir_all(&base);
     }

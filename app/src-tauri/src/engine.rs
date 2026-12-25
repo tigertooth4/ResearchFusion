@@ -1546,13 +1546,20 @@ pub fn stop_local_servers() {
 /// 兼容链：先按默认档位解析；报 server 未启动 → 后台拉起 `mineru server start` 并就绪重试；
 /// 报无本地引擎（模型未装）则回退 --tier flash（纯文本预览级）。
 /// 返回（工作目录中的输出 md 路径，是否走了 flash 回退）。失败时清理 work 目录。
-fn run_mineru_parse(venv: &Path, bin: &Path, input: &Path, work: &Path) -> Result<(PathBuf, bool), String> {
+fn run_mineru_parse(
+    venv: &Path,
+    bin: &Path,
+    input: &Path,
+    work: &Path,
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<(PathBuf, bool), String> {
     let out_md = work.join("fulltext.md");
     let mut flash_fallback = false;
     let mut server_started = false;
     let mut server_retries = 0usize;
     let mut tried_flash = false;
     loop {
+        if let Some(job) = job { crate::jobs::check(job)?; }
         let mut cmd = Command::new(bin);
         cmd.arg("parse").arg(input)
             .args(["-o"]).arg(&out_md)
@@ -1560,8 +1567,9 @@ fn run_mineru_parse(venv: &Path, bin: &Path, input: &Path, work: &Path) -> Resul
         if flash_fallback {
             cmd.args(["--tier", "flash"]);
         }
-        let out = cmd.output().map_err(|e| format!("无法启动 mineru：{e}"))?;
+        let out = run_command_cancellable("mineru", &mut cmd, job)?;
         if out.status.success() {
+            if let Some(job) = job { crate::jobs::check(job)?; }
             return Ok((out_md, flash_fallback));
         }
         let err = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1572,11 +1580,13 @@ fn run_mineru_parse(venv: &Path, bin: &Path, input: &Path, work: &Path) -> Resul
                 start_mineru_server_detached(bin, venv)?;
                 // 等服务就绪再重试（首次启动要加载模型，可能 1-2 分钟）
                 std::thread::sleep(std::time::Duration::from_secs(5));
+                if let Some(job) = job { crate::jobs::check(job)?; }
                 continue;
             }
             server_retries += 1;
             if server_retries <= 40 {
                 std::thread::sleep(std::time::Duration::from_secs(3));
+                if let Some(job) = job { crate::jobs::check(job)?; }
                 continue;
             }
             let _ = fs::remove_dir_all(work);
@@ -2394,7 +2404,9 @@ fn oxr_parse_async(
     sync_url: &str,
     input: &Path,
     key: &str,
+    job: Option<&crate::jobs::JobToken>,
 ) -> Result<String, String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let submit_url = sync_url.replace("/parse/sync", "/parse/async");
     let check_url = sync_url.replace("/parse/sync", "/parse/async_check");
     emit_convert(app, rel, "文件较大，已转 OXR 异步队列，云端解析中…");
@@ -2421,8 +2433,10 @@ fn oxr_parse_async(
         .and_then(|v| v.as_str())
         .ok_or("OXR 异步提交未返回 task_id")?
         .to_string();
+    if let Some(job) = job { crate::jobs::check(job)?; }
     for i in 0..150 {
         std::thread::sleep(std::time::Duration::from_secs(4));
+        if let Some(job) = job { crate::jobs::check(job)?; }
         let form = reqwest::blocking::multipart::Form::new()
             .text("task_id", task_id.clone())
             .text("api_key", key.to_string());
@@ -2457,7 +2471,9 @@ fn run_oxr_parse(
     work: &Path,
     base: &str,
     api_key: &str,
+    job: Option<&crate::jobs::JobToken>,
 ) -> Result<(PathBuf, u64), String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let key = api_key.trim();
     if key.is_empty() {
         return Err("SoMark OXR API Key 为空：请在 设置 → 通用 填写（somark.cn/workbench/apikey 获取 sk- 开头的密钥）".to_string());
@@ -2496,16 +2512,19 @@ fn run_oxr_parse(
         }
         Err(e) if e.to_string().contains("timed out") || e.to_string().contains("timeout") => {
             // 大文件同步超时 → 自动转异步提交 + 轮询
-            oxr_parse_async(app, rel, &client, &url, input, key)?
+            oxr_parse_async(app, rel, &client, &url, input, key, job)?
         }
         Err(e) => return Err(format!("OXR 请求失败：{e}")),
     };
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let _ = fs::write(work.join("fulltext.json"), &body); // 原始 JSON 备查（AI 质检对照）
     let (md, pages) = oxr_extract(&body)?;
     // v0.10.21：引擎原始 markdown（未加页标）落盘，转换完成后随产物保留为 <stem>.raw.md
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let _ = fs::write(work.join("fulltext.raw.md"), &md);
     let marked = oxr_markdown_with_page_marks(&md, &body);
     let out = work.join("fulltext.md");
+    if let Some(job) = job { crate::jobs::check(job)?; }
     fs::write(&out, marked).map_err(|e| format!("写入 OXR 结果失败：{e}"))?;
     Ok((out, pages))
 }
@@ -2528,7 +2547,8 @@ fn minicpm_server_healthy() -> bool {
 
 /// 确保 MiniCPM-OCR 的 llama-server 在跑：没跑就后台拉起并等健康（最长 180s）。
 /// 模型缺失给安装提示，不在这里偷偷下载。
-fn ensure_minicpm_server() -> Result<(), String> {
+fn ensure_minicpm_server(job: Option<&crate::jobs::JobToken>) -> Result<(), String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
     if minicpm_server_healthy() {
         return Ok(());
     }
@@ -2576,6 +2596,7 @@ fn ensure_minicpm_server() -> Result<(), String> {
         .map_err(|e| format!("启动 llama-server 失败：{e}"))?;
     drop(child); // 后台常驻；健康检查等待
     for _ in 0..90 {
+        if let Some(job) = job { crate::jobs::check(job)?; }
         std::thread::sleep(std::time::Duration::from_secs(2));
         if minicpm_server_healthy() {
             return Ok(());
@@ -2589,8 +2610,15 @@ fn ensure_minicpm_server() -> Result<(), String> {
 
 /// MiniCPM-OCR 本地解析：llama-server（GGUF）+ minicpmvocr SDK 编排。
 /// CPU 布局检测 + 串行队列（llama-server 默认单请求）。返回（输出 md 路径，false）。
-fn run_minicpm_parse(venv: &Path, input: &Path, work: &Path) -> Result<(PathBuf, bool), String> {
-    ensure_minicpm_server()?;
+fn run_minicpm_parse(
+    venv: &Path,
+    input: &Path,
+    work: &Path,
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<(PathBuf, bool), String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
+    ensure_minicpm_server(job)?;
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let repo = minicpm_dir().join("repo");
     let config = repo.join("sdk/minicpmvocr/configs/minicpmvocr.yaml");
     if !config.is_file() {
@@ -2608,23 +2636,66 @@ fn run_minicpm_parse(venv: &Path, input: &Path, work: &Path) -> Result<(PathBuf,
     }
     let out_md = work.join("fulltext.md");
     let bin = engine_bin(venv, ENGINE_MINICPM);
-    let out = Command::new(&bin)
-        .arg("parse")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("parse")
         .args(["--config"]).arg(&config)
         .args(["--backend", "llamacpp", "--server-url", &format!("http://127.0.0.1:{MINICPM_PORT}"), "--model", "minicpm-ocr"])
         .args(["--set", "layout.device=cpu"])
         .args(["--set"]).arg(format!("layout.model_dir={}", layout_dir.display()))
         .args(["--set", "pipeline.queue_mode=serial", "--set", "pipeline.max_workers=1"])
         .args(["--input"]).arg(input)
-        .args(["--output"]).arg(&out_md)
-        .output()
-        .map_err(|e| format!("无法启动 minicpmvocr：{e}"))?;
+        .args(["--output"]).arg(&out_md);
+    let out = run_command_cancellable("minicpmvocr", &mut cmd, job)?;
     if out.status.success() && out_md.is_file() {
+        if let Some(job) = job { crate::jobs::check(job)?; }
         return Ok((out_md, false));
     }
     let err = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let tail = err.lines().rev().take(5).collect::<Vec<_>>().join("\n");
     Err(format!("MiniCPM-OCR 解析失败：\n{tail}"))
+}
+
+fn run_command_cancellable(
+    label: &str,
+    cmd: &mut Command,
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<std::process::Output, String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动 {label}：{e}"))?;
+    let mut stdout = child.stdout.take().ok_or("无法捕获 stdout")?;
+    let mut stderr = child.stderr.take().ok_or("无法捕获 stderr")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        bytes
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
+        bytes
+    });
+    let status = loop {
+        if let Some(job) = job {
+            if let Err(error) = crate::jobs::check(job) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(error);
+            }
+        }
+        if let Some(status) = child.try_wait().map_err(|e| format!("等待 {label} 出错：{e}"))? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let stdout = stdout_reader.join().map_err(|_| format!("读取 {label} stdout 失败"))?;
+    let stderr = stderr_reader.join().map_err(|_| format!("读取 {label} stderr 失败"))?;
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 /// 按引擎分发解析：本地引擎走 venv CLI，OXR 走云端 API。
@@ -2640,12 +2711,13 @@ fn run_parse(
     oxr_key: &str,
     paddle_url: &str,
     paddle_token: &str,
+    job: Option<&crate::jobs::JobToken>,
 ) -> Result<(PathBuf, bool), String> {
     match engine {
-        ENGINE_OXR => Ok((run_oxr_parse(app, rel, input, work, oxr_url, oxr_key)?.0, false)),
-        ENGINE_PADDLE => Ok((run_paddle_parse(app, rel, input, work, paddle_url, paddle_token)?, false)),
-        ENGINE_MINICPM => run_minicpm_parse(venv, input, work),
-        _ => run_mineru_parse(venv, &engine_bin(venv, engine), input, work),
+        ENGINE_OXR => Ok((run_oxr_parse(app, rel, input, work, oxr_url, oxr_key, job)?.0, false)),
+        ENGINE_PADDLE => Ok((run_paddle_parse(app, rel, input, work, paddle_url, paddle_token, job)?, false)),
+        ENGINE_MINICPM => run_minicpm_parse(venv, input, work, job),
+        _ => run_mineru_parse(venv, &engine_bin(venv, engine), input, work, job),
     }
 }
 
@@ -2658,7 +2730,10 @@ fn run_paddle_parse(
     work: &Path,
     url: &str,
     token: &str,
+    job: Option<&crate::jobs::JobToken>,
 ) -> Result<PathBuf, String> {
+    if let Some(job) = job { crate::jobs::check(job)?; }
+    let cancel = job.map(crate::jobs::cancel_flag);
     let ext_ok = input
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase() == "pdf")
@@ -2709,10 +2784,11 @@ fn run_paddle_parse(
         &file_name,
         "application/pdf",
         3,
-        None,
+        cancel.as_ref().map(|flag| flag.as_ref()),
         &mut on_progress,
         &mut on_notice,
     )?;
+    if let Some(job) = job { crate::jobs::check(job)?; }
     let pages = paddle_pages_localized(&jsonl, work)?;
     let text = md_with_page_anchors(&pages);
     let md_path = work.join("fulltext.md");
@@ -2781,27 +2857,41 @@ pub struct PaddleOcrResult {
 }
 
 const PADDLE_CANCELLED_MESSAGE: &str = "已取消 PaddleOCR 识别：本地轮询与自动重试已停止；已提交的云端任务可能仍在服务端运行。";
-static PADDLE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+struct PaddleCancellation {
+    flag: Arc<AtomicBool>,
+    job_id: String,
+}
+
+static PADDLE_CANCELLATIONS: LazyLock<Mutex<HashMap<String, Vec<PaddleCancellation>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn paddle_task_key(root: &str, rel: &str) -> String {
     format!("{root}\n{rel}")
 }
 
-fn paddle_cancel_register(root: &str, rel: &str) -> Arc<AtomicBool> {
+fn paddle_cancel_register(root: &str, rel: &str, job: &crate::jobs::JobToken) -> Arc<AtomicBool> {
+    let flag = crate::jobs::cancel_flag(job);
     let mut tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let flag = tasks
+    tasks
         .entry(paddle_task_key(root, rel))
-        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-        .clone();
-    flag.store(false, Ordering::Release);
+        .or_default()
+        .push(PaddleCancellation {
+            flag: flag.clone(),
+            job_id: job.id.clone(),
+        });
     flag
 }
 
 fn paddle_cancel_unregister(root: &str, rel: &str, expected: &Arc<AtomicBool>) {
     let key = paddle_task_key(root, rel);
     let mut tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if tasks.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, expected)) {
+    let remove = if let Some(list) = tasks.get_mut(&key) {
+        list.retain(|cur| !Arc::ptr_eq(&cur.flag, expected));
+        list.is_empty()
+    } else {
+        false
+    };
+    if remove {
         tasks.remove(&key);
     }
 }
@@ -2809,13 +2899,22 @@ fn paddle_cancel_unregister(root: &str, rel: &str, expected: &Arc<AtomicBool>) {
 /// 只设置本地取消标记：不打断已经发出的单个 HTTP 请求，也不会假装撤销云端 job。
 #[tauri::command]
 pub fn paddle_ocr_cancel(root: String, rel: String) -> bool {
-    let tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(flag) = tasks.get(&paddle_task_key(&root, &rel)) {
-        flag.store(true, Ordering::Release);
-        true
-    } else {
-        false
+    let job_ids: Vec<String> = {
+        let tasks = PADDLE_CANCELLATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(list) = tasks.get(&paddle_task_key(&root, &rel)) else {
+            return false;
+        };
+        list.iter()
+            .map(|task| {
+                task.flag.store(true, Ordering::Release);
+                task.job_id.clone()
+            })
+            .collect()
+    };
+    for job_id in job_ids {
+        crate::jobs::cancel(&job_id);
     }
+    true
 }
 
 fn emit_paddle_convert(app: &AppHandle, root: &str, rel: &str, msg: &str) {
@@ -2829,9 +2928,13 @@ fn emit_paddle_convert(app: &AppHandle, root: &str, rel: &str, msg: &str) {
 pub async fn paddle_ocr(app: AppHandle, root: String, rel: String, url: String, token: String) -> Result<PaddleOcrResult, String> {
     let job = crate::jobs::begin(&root, "ocr", &rel, "paddle-image")?;
     crate::jobs::update(&job, "starting", 0, 0, "提交图像识别");
-    let cancel = paddle_cancel_register(&root, &rel);
+    let cancel = paddle_cancel_register(&root, &rel, &job);
+    let worker_job = job.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let result = paddle_ocr_work(Some(&app), &root, &rel, &url, &token, &cancel);
+        let result = (|| {
+            crate::jobs::start(&worker_job)?;
+            paddle_ocr_work(Some(&app), &root, &rel, &url, &token, &cancel)
+        })();
         paddle_cancel_unregister(&root, &rel, &cancel);
         result
     })
@@ -2843,7 +2946,11 @@ pub async fn paddle_ocr(app: AppHandle, root: String, rel: String, url: String, 
             Ok(v)
         }
         Ok(Err(e)) => {
-            crate::jobs::fail(&job, &e);
+            if crate::jobs::is_cancelled(&job) {
+                crate::jobs::cancel(&job.id);
+            } else {
+                crate::jobs::fail(&job, &e);
+            }
             Err(e)
         }
         Err(e) => {
@@ -3414,6 +3521,7 @@ fn paddle_one_image(
         &mut on_progress,
         &mut on_notice,
     )?;
+    paddle_check_cancel(Some(cancel)).map_err(|e| e.msg)?;
     let pages = paddle_pages_localized(&jsonl, out_dir)?;
     Ok((md_with_page_anchors(&pages), jsonl))
 }
@@ -3450,10 +3558,12 @@ pub async fn paddle_ocr_doc(
         .unwrap_or_else(|| "note.pdf".to_string());
     let job = crate::jobs::begin(&root, "ocr", &rel, "paddle-document")?;
     crate::jobs::update(&job, "starting", 0, 0, "提交文笔记整份识别");
-    let cancel = paddle_cancel_register(&root, &rel);
+    let cancel = paddle_cancel_register(&root, &rel, &job);
+    let worker_job = job.clone();
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let result: Result<PaddleOcrResult, String> = (|| {
+            crate::jobs::start(&worker_job)?;
             let bytes = fs::read(&pdf).map_err(|e| format!("读取笔记 PDF 失败：{e}"))?;
             emit_paddle_convert(&app, &root, &rel, "PaddleOCR 云端识别中…（正在提交，可取消本地等待）");
             let client = reqwest::blocking::Client::builder()
@@ -3483,9 +3593,11 @@ pub async fn paddle_ocr_doc(
                 &mut on_progress,
                 &mut on_notice,
             )?;
+            crate::jobs::check(&worker_job)?;
             // v0.10.58：子图（imgs/ 引用）从 JSON 提取落盘本地，md 引用改写到本地路径
             let out_dir = pdf.parent().map(|p| p.to_path_buf()).unwrap_or_default();
             let pages = paddle_pages_localized(&jsonl, &out_dir)?;
+            crate::jobs::check(&worker_job)?;
             Ok(PaddleOcrResult { md: md_with_page_anchors(&pages), json: jsonl })
         })();
         paddle_cancel_unregister(&root, &rel, &cancel);
@@ -3499,7 +3611,11 @@ pub async fn paddle_ocr_doc(
             Ok(v)
         }
         Ok(Err(e)) => {
-            crate::jobs::fail(&job, &e);
+            if crate::jobs::is_cancelled(&job) {
+                crate::jobs::cancel(&job.id);
+            } else {
+                crate::jobs::fail(&job, &e);
+            }
             Err(e)
         }
         Err(e) => {
@@ -6908,7 +7024,7 @@ fn image_ocr_work(
     let work = crate::proj_abs(root, ".research-hub")?.join("convert").join(format!("ocr-{stem}-{ts}"));
     fs::create_dir_all(&work).map_err(|e| format!("创建转换目录失败：{e}"))?;
 
-    let (out_md, flash_fallback) = run_parse(app, rel, engine, &engine_venv(engine), &img, &work, oxr_url, oxr_key, "", "")?;
+    let (out_md, flash_fallback) = run_parse(app, rel, engine, &engine_venv(engine), &img, &work, oxr_url, oxr_key, "", "", None)?;
     let fulltext = locate_mineru_outputs(&out_md, &work)
         .ok_or("识别完成但未找到输出 Markdown（MinerU 输出结构异常）")?;
     let raw_text = fs::read_to_string(&fulltext).map_err(|e| format!("读取识别结果失败：{e}"))?;
@@ -7120,7 +7236,9 @@ pub async fn pdf_convert(
     crate::jobs::update(&job, "converting", 0, 0, "OCR 转换中");
     let app2 = app.clone();
     let rel2 = rel.clone();
+    let worker_job = job.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
+        crate::jobs::start(&worker_job)?;
         pdf_convert_work(
             &app2,
             &root,
@@ -7130,6 +7248,7 @@ pub async fn pdf_convert(
             &oxr_key,
             &paddle_url,
             &paddle_token,
+            &worker_job,
         )
     })
     .await
@@ -7159,7 +7278,9 @@ fn pdf_convert_work(
     oxr_key: &str,
     paddle_url: &str,
     paddle_token: &str,
+    job: &crate::jobs::JobToken,
 ) -> Result<PdfConvertResult, String> {
+    crate::jobs::check(job)?;
     let engine_label = match engine {
         ENGINE_OXR => "SoMark OXR 云端",
         ENGINE_PADDLE => "PaddleOCR 云端",
@@ -7174,6 +7295,7 @@ fn pdf_convert_work(
         .unwrap_or_else(|| "paper".to_string());
     let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
     let work = crate::proj_abs(root, ".research-hub")?.join("convert").join(format!("{stem}-{ts}"));
+    crate::jobs::check(job)?;
     fs::create_dir_all(&work).map_err(|e| format!("创建转换目录失败：{e}"))?;
 
     let (out_md, flash_fallback) = run_parse(
@@ -7187,7 +7309,9 @@ fn pdf_convert_work(
         oxr_key,
         paddle_url,
         paddle_token,
+        Some(job),
     )?;
+    crate::jobs::check(job)?;
 
     emit_convert(app, rel, "整理转换产物…");
     let fulltext = locate_mineru_outputs(&out_md, &work)
@@ -7320,6 +7444,7 @@ fn pdf_convert_work(
     } else {
         text
     };
+    crate::jobs::check(job)?;
     fs::write(&md_path, &final_text).map_err(|e| format!("写入 Markdown 失败：{e}"))?;
 
     let mut images = 0usize;
@@ -7328,6 +7453,7 @@ fn pdf_convert_work(
         let dst = pdf_dir.join("images");
         fs::create_dir_all(&dst).map_err(|e| format!("创建 images 目录失败：{e}"))?;
         for e in fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
+            crate::jobs::check(job)?;
             let name = e.file_name();
             fs::copy(e.path(), dst.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
             images += 1;
@@ -7339,6 +7465,7 @@ fn pdf_convert_work(
         let dst = pdf_dir.join("imgs");
         fs::create_dir_all(&dst).map_err(|e| format!("创建 imgs 目录失败：{e}"))?;
         for e in fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
+            crate::jobs::check(job)?;
             let name = e.file_name();
             fs::copy(e.path(), dst.join(&name)).map_err(|e| format!("复制图片失败：{e}"))?;
             images += 1;
@@ -7348,6 +7475,7 @@ fn pdf_convert_work(
     // 引擎原始 JSON（OXR 响应体 / MinerU content_list）一并落盘，供 AI 质检对照。
     // v0.10.53 起点前缀隐藏（派生产物不 clutter 文件树；「显示隐藏文件」开关可见）
     let proj_root = crate::proj_abs(root, "")?;
+    crate::jobs::check(job)?;
     let engine_json_src = locate_json_output(&work);
     let json_rel = engine_json_src.clone().and_then(|src| {
         let dst = pdf_dir.join(format!(".{stem}.json"));
@@ -7372,6 +7500,7 @@ fn pdf_convert_work(
     // 供用户查验转换原貌；OXR 引擎在 work 里留了 fulltext.raw.md，其余引擎用 fulltext.md 原文
     let raw_src = fulltext.with_file_name("fulltext.raw.md");
     let raw_dst = pdf_dir.join(format!(".{stem}.raw.md"));
+    crate::jobs::check(job)?;
     if raw_src.is_file() {
         let _ = fs::copy(&raw_src, &raw_dst);
     } else {

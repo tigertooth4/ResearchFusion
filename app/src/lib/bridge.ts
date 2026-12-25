@@ -1501,7 +1501,7 @@ export interface JobSnapshot {
   kind: string;
   key: string;
   scope: string;
-  state: "running" | "done" | "failed" | "cancelled";
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
   phase: string;
   done: number;
   total: number;

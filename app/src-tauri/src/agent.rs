@@ -851,7 +851,7 @@ pub fn gather_context(
     }
 
     if !query.trim().is_empty() {
-        if let Ok(hits) = crate::search::index_search(root.to_string(), query.to_string(), 10) {
+        if let Ok(hits) = crate::search::index_search_work(root.to_string(), query.to_string(), 10) {
             for h in hits {
                 if sources.len() >= 10 {
                     break;
@@ -1330,6 +1330,7 @@ mod tests {
 
     #[test]
     fn gather_context_includes_current_window_and_caps_sources() {
+        let _guard = crate::jobs::test_lock().lock().unwrap();
         let dir = std::env::temp_dir().join(format!("rf-agent-gather-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("literature")).unwrap();
@@ -1338,7 +1339,7 @@ mod tests {
         fs::write(dir.join("literature/p-fusion.md"), paper).unwrap();
         fs::write(dir.join("notes/note.md"), "读 p 这篇论文：Schouten 括号 很关键").unwrap();
         let root = dir.to_string_lossy().into_owned();
-        crate::search::index_rebuild(root.clone()).unwrap();
+        crate::search::index_rebuild_work(root.clone()).unwrap();
         let g = gather_context(&root, "Schouten 括号", Some("literature/p-fusion.md"), Some(7)).unwrap();
         assert!(g.sources.len() <= 12, "{}", g.sources.len());
         assert!(g.sources.iter().any(|s| s.kind == "current"));

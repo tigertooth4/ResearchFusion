@@ -3460,14 +3460,16 @@ fn parse_fusion_bubbles(text: &str) -> Vec<(String, Option<String>, String, Opti
 }
 
 fn notes_autolink_work(root: &str, only: Option<&str>) -> Result<AutolinkReport, String> {
-    notes_autolink_work_mode(root, only, false)
+    notes_autolink_work_mode(root, only, false, None)
 }
 
 fn notes_autolink_work_mode(
     root: &str,
     only: Option<&str>,
     as_proposal: bool,
+    job: Option<&jobs::JobToken>,
 ) -> Result<AutolinkReport, String> {
+    if let Some(job) = job { jobs::check(job)?; }
     let metas = literature_metas(root)?;
     let base = proj_abs(root, "")?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -3509,6 +3511,7 @@ fn notes_autolink_work_mode(
     let mut note_targets: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     for (rel, path) in files {
+        if let Some(job) = job { jobs::check(job)?; }
         let Ok(text) = fs::read_to_string(&path) else { continue };
         // 归属文献：显式 @引用 优先（可能多篇），否则规则推断（唯一高置信）
         let mut explicit: Vec<String> = Vec::new();
@@ -3541,6 +3544,7 @@ fn notes_autolink_work_mode(
         let mut note_bubbles = 0usize;
         let mut no_fusion = false;
         for slug in &targets {
+            if let Some(job) = job { jobs::check(job)?; }
             let Some(meta) = metas.iter().find(|m| &m.slug == slug) else { continue };
             if meta.fusion_rel.is_none() {
                 no_fusion = true;
@@ -3574,6 +3578,7 @@ fn notes_autolink_work_mode(
     let mut changed_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut proposed_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (slug, mut bs) in agg {
+        if let Some(job) = job { jobs::check(job)?; }
         let Some(meta) = metas.iter().find(|m| m.slug == slug) else { continue };
         let Some(frel) = meta.fusion_rel.as_ref() else { continue };
         let paper_text = fs::read_to_string(base.join(&meta.main_rel)).unwrap_or_default();
@@ -3588,6 +3593,7 @@ fn notes_autolink_work_mode(
         let cur = fs::read_to_string(&p).map_err(|e| format!("读取融合稿失败 {frel}: {e}"))?;
         let (next, changed) = update_reading_block(&cur, &render_bubbles(&bs));
         if changed {
+            if let Some(job) = job { jobs::check(job)?; }
             if as_proposal {
                 // v0.13.0：AI 永不直接改文件；融合稿更新先进 `_research/proposals/` 待审。
                 let sources: Vec<refanchor::EvidenceRef> =
@@ -3629,7 +3635,7 @@ fn notes_autolink_work_mode(
 /// `literature/<slug>/<slug>-fusion.md` 的「读书笔记」自动块（标记包裹、只替换块内，
 /// 用户手写内容保留）；**笔记原文（OCR/结构化稿）不改动**。
 #[tauri::command]
-fn notes_autolink(
+async fn notes_autolink(
     root: String,
     rel: Option<String>,
     as_proposal: Option<bool>,
@@ -3638,16 +3644,30 @@ fn notes_autolink(
     let scope = rel.clone().unwrap_or_else(|| "all".into());
     let token = jobs::begin(&root, "autolink", &scope, "notes-autolink")?;
     jobs::update(&token, "linking", 0, 0, "正在扫描笔记并生成融合稿气泡…");
-    match notes_autolink_work_mode(&root, rel.as_deref(), as_proposal.unwrap_or(true)) {
-        Ok(r) => {
-            jobs::complete(&token);
-            Ok(r)
+    let worker_token = token.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            jobs::start(&worker_token)?;
+            notes_autolink_work_mode(
+                &root,
+                rel.as_deref(),
+                as_proposal.unwrap_or(true),
+                Some(&worker_token),
+            )
+        })();
+        match result {
+            Ok(report) => {
+                jobs::complete(&worker_token);
+                Ok(report)
+            }
+            Err(error) => {
+                jobs::fail(&worker_token, &error);
+                Err(error)
+            }
         }
-        Err(e) => {
-            jobs::fail(&token, &e);
-            Err(e)
-        }
-    }
+    })
+    .await
+    .map_err(|e| format!("自动链接任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -3728,7 +3748,9 @@ fn proof_audit_work(
         return Err("论文正文为空，无法做证明体检".into());
     }
     let token = jobs::begin(root, "proof-audit", rel, "proof-audit")?;
+    jobs::start(&token)?;
     jobs::update(&token, "auditing", 0, 0, "正在逐维度审查论文（Proof Audit）…");
+    jobs::check(&token)?;
     let messages = audit::build_messages(rel, &md, focus);
     let reply = match engine::openai_chat(base_url, api_key, model, messages, 32768) {
         Ok((content, _finish)) => content,
@@ -3737,12 +3759,14 @@ fn proof_audit_work(
             return Err(e);
         }
     };
+    jobs::check(&token)?;
     let source_items = audit::collect_sources(rel, &md);
     let sources: Vec<refanchor::EvidenceRef> = source_items.into_iter().map(|s| s.evidence).collect();
     let report = audit::finalize_report(&reply, &sources);
     let target_rel = audit::report_rel(rel);
     let target_abs = proj_abs(root, &target_rel)?;
     let before = fs::read_to_string(&target_abs).unwrap_or_default();
+    jobs::check(&token)?;
     match proposals::create_proposal(
         root,
         "proof-audit",
@@ -3798,7 +3822,9 @@ fn note_draft_work(
         return Err(format!("未知的研究笔记类型：{kind}"));
     }
     let token = jobs::begin(root, "note-draft", title, "note-draft")?;
+    jobs::start(&token)?;
     jobs::update(&token, "drafting", 0, 0, "正在检索库内证据并起草研究笔记…");
+    jobs::check(&token)?;
     let gathered = match agent::gather_context(root, title, None, None) {
         Ok(g) => g,
         Err(e) => {
@@ -3806,6 +3832,7 @@ fn note_draft_work(
             return Err(e);
         }
     };
+    jobs::check(&token)?;
     let pairs: Vec<(String, String)> = gathered
         .sources
         .iter()
@@ -3820,6 +3847,7 @@ fn note_draft_work(
             return Err(e);
         }
     };
+    jobs::check(&token)?;
     let linked_sources: Vec<(String, String)> = gathered
         .sources
         .iter()
@@ -3867,6 +3895,7 @@ fn note_draft_work(
     }
     let target_abs = proj_abs(root, &target_rel)?;
     let before = fs::read_to_string(&target_abs).unwrap_or_default();
+    jobs::check(&token)?;
     match proposals::create_proposal(
         root,
         kind,
@@ -5923,7 +5952,7 @@ mod tests {
         std::fs::write(&note_abs, note).unwrap();
         let root_s = root.to_str().unwrap();
 
-        let r = notes_autolink_work_mode(root_s, None, true).unwrap();
+        let r = notes_autolink_work_mode(root_s, None, true, None).unwrap();
         assert_eq!(r.proposals, 1, "应生成 1 个待审提案：{:?}", r.notes.iter().map(|n| &n.reason).collect::<Vec<_>>());
         assert!(r.notes[0].proposed);
         assert!(!r.notes[0].changed);
@@ -5945,7 +5974,7 @@ mod tests {
         assert_eq!(cards.len(), 2);
         assert!(cards.iter().all(|c| c.evidence.is_some()), "note_cards 应带 EvidenceRef");
         // 已接受后再次自动链接不再生成提案
-        let r2 = notes_autolink_work_mode(root_s, None, true).unwrap();
+        let r2 = notes_autolink_work_mode(root_s, None, true, None).unwrap();
         assert_eq!(r2.proposals, 0);
         let _ = std::fs::remove_dir_all(&root);
     }

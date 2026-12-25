@@ -31,9 +31,11 @@ export default function TaskCapsule({ root }: { root: string | null }) {
 
   if (!jobs.length) return null;
   const running = jobs.filter((j) => j.state === "running");
+  const queued = jobs.filter((j) => j.state === "queued");
+  const active = running.length + queued.length;
   const failed = jobs.filter((j) => j.state === "failed");
-  const label = running.length
-    ? `${running.length} 个任务运行中`
+  const label = active
+    ? `${active} 个任务进行中`
     : failed.length
       ? `${failed.length} 个任务失败`
       : "任务记录";
@@ -57,13 +59,13 @@ export default function TaskCapsule({ root }: { root: string | null }) {
       <button
         className="flex items-center gap-1 rounded-full px-2 text-[10px]"
         style={{
-          background: running.length ? "rgba(37,99,235,0.12)" : failed.length ? "rgba(220,38,38,0.12)" : "transparent",
-          color: running.length ? "#1d4ed8" : failed.length ? "#b91c1c" : "var(--ink-secondary)",
+          background: active ? "rgba(37,99,235,0.12)" : failed.length ? "rgba(220,38,38,0.12)" : "transparent",
+          color: active ? "#1d4ed8" : failed.length ? "#b91c1c" : "var(--ink-secondary)",
         }}
-        title="任务中心：统一查看任务状态、失败原因，可取消运行中任务"
+        title="任务中心：统一查看任务状态、失败原因，可取消排队中或运行中任务"
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={running.length ? "inline-block animate-spin" : "inline-block"}>⟳</span>
+        <span className={active ? "inline-block animate-spin" : "inline-block"}>⟳</span>
         {label}
       </button>
       {open && (
@@ -111,7 +113,7 @@ export default function TaskCapsule({ root }: { root: string | null }) {
                   原因：{j.errorReason}
                 </div>
               )}
-              {j.state === "running" && (
+              {(j.state === "running" || j.state === "queued") && (
                 <button
                   className="mt-1 rounded border px-1.5 py-0.5 text-[10px]"
                   style={{ borderColor: "var(--hairline)", color: "var(--accent)" }}

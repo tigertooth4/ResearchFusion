@@ -230,12 +230,21 @@ fn remote_dir_for(proj_name: &str) -> String {
     format!("ResearchFusion/{}", proj_name)
 }
 
-pub(crate) fn dav_sync_work(cfg: &DavConfig, root: &str) -> Result<SyncReport, String> {
+fn check_job(job: Option<&crate::jobs::JobToken>) -> Result<(), String> {
+    job.map(crate::jobs::check).unwrap_or(Ok(()))
+}
+
+pub(crate) fn dav_sync_work(
+    cfg: &DavConfig,
+    root: &str,
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<SyncReport, String> {
     cfg.ok()?;
+    check_job(job)?;
     let root_path = crate::proj_abs(root, ".")?;
     // v0.10.71：详细诊断日志写到项目根 .webdav.log（已排除同步）；失败也留痕
     let log_path = root_path.join(".webdav.log");
-    match dav_sync_run(cfg, &root_path, &log_path) {
+    match dav_sync_run(cfg, &root_path, &log_path, job) {
         Ok(r) => Ok(r),
         Err(e) => {
             dav_log(&log_path, &format!("!! 同步失败：{e}"));
@@ -244,7 +253,13 @@ pub(crate) fn dav_sync_work(cfg: &DavConfig, root: &str) -> Result<SyncReport, S
     }
 }
 
-fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<SyncReport, String> {
+fn dav_sync_run(
+    cfg: &DavConfig,
+    root_path: &Path,
+    log_path: &Path,
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<SyncReport, String> {
+    check_job(job)?;
     dav_log(
         log_path,
         &format!("==== WebDAV 同步 @ {} ====", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")),
@@ -268,6 +283,7 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
     {
         let mut acc = String::new();
         for seg in remote_dir.split('/') {
+            check_job(job)?;
             if seg.is_empty() { continue; }
             if !acc.is_empty() { acc.push('/'); }
             acc.push_str(seg);
@@ -293,6 +309,7 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
     let local_dirs = collect_local_dirs(&root_path)?;
     dav_log(log_path, &format!("本地目录 {} 个（含空目录），逐项确保远端存在…", local_dirs.len()));
     for d in &local_dirs {
+        check_job(job)?;
         // 逐级建（父级先建；mkcol 幂等，201=新建 405=已存在）
         let mut acc = String::new();
         let mut failed = false;
@@ -325,6 +342,7 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
     }
 
     for item in &items {
+        check_job(job)?;
         let rel = &item.rel;
         let lpath = root_path.join(rel);
         match item.action {
@@ -351,6 +369,7 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
             SyncAction::Pull => {
                 let bytes = dav.get(&format!("{remote_dir}/{rel}"))
                     .map_err(|e| format!("拉取失败 {rel}: {e}"))?;
+                check_job(job)?;
                 if let Some(parent) = lpath.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| format!("建本地目录失败：{e}"))?;
                 }
@@ -366,9 +385,11 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
                     format!("{}-{}.conflict", lpath.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ts)
                 };
                 let conflict_path = lpath.with_file_name(conflict_name);
+                check_job(job)?;
                 std::fs::copy(&lpath, &conflict_path).map_err(|e| format!("留冲突副本失败：{e}"))?;
                 let bytes = dav.get(&format!("{remote_dir}/{rel}"))
                     .map_err(|e| format!("拉取失败 {rel}: {e}"))?;
+                check_job(job)?;
                 std::fs::write(&lpath, bytes).map_err(|e| format!("写本地文件失败 {rel}: {e}"))?;
                 dav_log(log_path, &format!("  ⚡ 冲突 {rel}：本地副本存为 {}", conflict_path.display()));
                 report.conflicts.push(rel.clone());
@@ -393,6 +414,7 @@ fn dav_sync_run(cfg: &DavConfig, root_path: &Path, log_path: &Path) -> Result<Sy
             state.files.insert(rel.clone(), FileState { local_mtime_ms: lm, local_size: ls, remote_mtime_ms: rm, remote_size: rs });
         }
     }
+    check_job(job)?;
     save_state(&root_path, &state)?;
     dav_log(
         log_path,
@@ -952,7 +974,18 @@ pub(crate) fn apply_check_work_holds(
     mode: &str,
     hold_paths: &[String],
 ) -> Result<SyncApplyReport, String> {
+    apply_check_work_holds_cancellable(cfg, root, mode, hold_paths, None)
+}
+
+pub(crate) fn apply_check_work_holds_cancellable(
+    cfg: &DavConfig,
+    root: &str,
+    mode: &str,
+    hold_paths: &[String],
+    job: Option<&crate::jobs::JobToken>,
+) -> Result<SyncApplyReport, String> {
     cfg.ok()?;
+    check_job(job)?;
     let (push, pull, auto) = match mode {
         "push" => (true, false, false),
         "pull" => (false, true, false),
@@ -963,6 +996,7 @@ pub(crate) fn apply_check_work_holds(
     let log_path = root_path.join(".webdav.log");
     let dav = DavClient::new(cfg)?.with_log(&log_path);
     let checked = check_work(cfg, root)?;
+    check_job(job)?;
     let check = checked.report;
     let mut report = SyncApplyReport {
         mode: mode.into(),
@@ -1011,12 +1045,14 @@ pub(crate) fn apply_check_work_holds(
         Vec::new()
     };
     if !push_files.is_empty() || !pull_files.is_empty() {
+        check_job(job)?;
         ensure_remote_path(&dav, &check.remote_dir)?;
     }
 
     // 写前复核：检查之后本地或远端又有变化时，跳过该文件而不是覆盖/上传旧内容。
     let local_now = collect_local(&root_path)?;
     let remote_now = collect_remote_allow_missing(&dav, &check.remote_dir, true)?;
+    check_job(job)?;
     let mut ok_push = Vec::new();
     let mut ok_pull = Vec::new();
     push_files.retain(|rel| {
@@ -1043,8 +1079,10 @@ pub(crate) fn apply_check_work_holds(
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
     let trash_base = format!(".researchfusion/trash/{stamp}-{}", std::process::id());
     let tmp_dir = root_path.join(".researchfusion/tmp");
+    check_job(job)?;
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
     for rel in &push_files {
+        check_job(job)?;
         let result = (|| -> Result<(), String> {
             let bytes = std::fs::read(root_path.join(rel))
                 .map_err(|e| format!("读本地文件失败 {rel}: {e}"))?;
@@ -1063,6 +1101,7 @@ pub(crate) fn apply_check_work_holds(
                 }
             }
             ensure_remote_parent(&dav, &check.remote_dir, rel)?;
+            check_job(job)?;
             dav.put(&format!("{}/{rel}", check.remote_dir), &bytes)
                 .map_err(|e| format!("上传失败 {rel}: {e}"))?;
             dav_log(&log_path, &format!("  ↑ 检查同步上传 {rel}"));
@@ -1077,11 +1116,19 @@ pub(crate) fn apply_check_work_holds(
         }
     }
     for rel in &pull_files {
+        check_job(job)?;
         let result = (|| -> Result<(), String> {
             let bytes = dav.get(&format!("{}/{rel}", check.remote_dir))
                 .map_err(|e| format!("拉取失败 {rel}: {e}"))?;
+            check_job(job)?;
             let target = root_path.join(rel);
-            // 覆盖本地前移入回收站
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("建本地目录失败：{e}"))?;
+            }
+            // 先写临时文件，确认未取消后才移走旧文件，避免取消留下缺失的目标文件。
+            let tmp = tmp_dir.join(format!("{}-{}", std::process::id(), rel.replace('/', "_")));
+            std::fs::write(&tmp, &bytes).map_err(|e| format!("写临时文件失败 {rel}: {e}"))?;
+            check_job(job)?;
             if target.is_file() {
                 let dest_rel = format!("{trash_base}/{rel}");
                 let dest = root_path.join(&dest_rel);
@@ -1093,12 +1140,6 @@ pub(crate) fn apply_check_work_holds(
                     .map_err(|e| format!("备份本地文件失败 {rel}: {e}"))?;
                 report.backed_up.push(format!("本地 {rel} → {dest_rel}"));
             }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("建本地目录失败：{e}"))?;
-            }
-            // 原子落盘：先写 .researchfusion/tmp，再同盘 rename 覆盖
-            let tmp = tmp_dir.join(format!("{}-{}", std::process::id(), rel.replace('/', "_")));
-            std::fs::write(&tmp, &bytes).map_err(|e| format!("写临时文件失败 {rel}: {e}"))?;
             std::fs::rename(&tmp, &target).map_err(|e| format!("写本地文件失败 {rel}: {e}"))?;
             dav_log(&log_path, &format!("  ↓ 检查同步拉取 {rel}"));
             Ok(())
@@ -1153,6 +1194,7 @@ pub(crate) fn apply_check_work_holds(
     }
     report.skipped_changed.sort();
     report.skipped_changed.dedup();
+    check_job(job)?;
     save_state(&root_path, &state)?;
     Ok(report)
 }
@@ -1500,7 +1542,11 @@ pub async fn dav_sync(
     // v0.13.3：同步也是长任务，写入统一 TaskRegistry（同一项目并发同步/60s 冷却由此兜底）。
     let job = crate::jobs::begin(&root, "sync", &root, "dav-sync")?;
     crate::jobs::update(&job, "syncing", 0, 0, "WebDAV 同步中");
-    let outcome = tauri::async_runtime::spawn_blocking(move || dav_sync_work(&cfg, &root))
+    let worker_job = job.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        crate::jobs::start(&worker_job)?;
+        dav_sync_work(&cfg, &root, Some(&worker_job))
+    })
         .await
         .map_err(|e| format!("同步任务异常：{e}"));
     match outcome {
@@ -1565,7 +1611,11 @@ pub async fn dav_sync_apply(
     let holds = hold_paths.unwrap_or_default();
     let job = crate::jobs::begin(&root, "sync", &root, "dav-sync-apply")?;
     crate::jobs::update(&job, "applying", 0, 0, "执行同步决定");
-    let outcome = tauri::async_runtime::spawn_blocking(move || apply_check_work_holds(&cfg, &root, &mode, &holds))
+    let worker_job = job.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        crate::jobs::start(&worker_job)?;
+        apply_check_work_holds_cancellable(&cfg, &root, &mode, &holds, Some(&worker_job))
+    })
         .await
         .map_err(|e| format!("同步执行任务异常：{e}"));
     match outcome {
