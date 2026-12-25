@@ -64,6 +64,18 @@ export default function StatusBar({
     };
   }, [project]);
 
+  // v0.13.5：统一阅读工具栏的「研究」菜单 → 打开对应面板。
+  useEffect(() => {
+    const onOpenResearch = (ev: Event) => {
+      const kind = (ev as CustomEvent<{ kind?: string }>).detail?.kind;
+      if (kind === "paths") setPathOpen(true);
+      else if (kind === "matrix") setMatrixOpen(true);
+      else if (kind === "board") setBoardOpen(true);
+    };
+    window.addEventListener("rf-open-research", onOpenResearch);
+    return () => window.removeEventListener("rf-open-research", onOpenResearch);
+  }, []);
+
   return (
     <>
     <footer

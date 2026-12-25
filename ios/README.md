@@ -1,8 +1,35 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.2**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.6**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.2（2026-12-24）
+## 当前版本：v0.9.6（2026-12-25）
+
+### iPad 顶部三个圆形按钮统一为 44pt（v0.9.6）
+
+- 实测发现系统工具栏会把 `PadSidebarToolbar` 的侧栏开关撑到至少 44×44，单独放大其内容到 40 反而得到 52×44 的胶囊。最终把 `BrandMark` 的 RF 图标和 `padLibrarySidebar` 的「更多」圆形菜单按钮都统一到 44×44，侧栏开关恢复 30×30 内容框，由系统渲染为 44×44，三者实测同为 88×88 像素；均与 44pt 高度一致。另去掉 `padLibrarySidebar` 自绘顶栏顶部 12pt padding，三个圆心实测都在 y=107.5px，处于同一水平线。
+- 验证：iPhone/iPad 设备构建成功；已安装到 iPad 并确认版本 0.9.6。
+
+## 早前版本：v0.9.5（2026-12-25）
+
+### 隐藏 iPad 项目左栏的系统侧栏按钮（v0.9.5）
+
+- `ios/ResearchFusion/Views/HomeView.swift` 的 `padFileTreeSidebar` 补 `.toolbar(removing: .sidebarToggle)`；打开项目后的左侧文件树不再显示系统隐藏侧栏按钮，只保留顶部的自绘按钮。
+- 验证：`xcodebuild` 设备构建 **BUILD SUCCEEDED**，版本 0.9.5。
+
+## 早前版本：v0.9.4（2026-12-25）
+
+### iPad 选区工具条图标化（v0.9.4）
+
+- `ios/ReaderSrc/mobile-entry.ts` 的 `showSelectionToolbar()` 将 11 个操作和关闭按钮全部改为内联 SVG 图标（与桌面端同款线性风格）：划线 / 加笔记 / 问 AI / 复制引用 / 看原页 / 拷贝 / 查询 / 翻译 / 搜索 / 分享 / 朗读 / 关闭；`aria-label`、`title` 和 `data-action` 保留完整含义与动作标识。按钮统一 36×36，可自动换行。
+- 验证：`node ios/ReaderSrc/build.mjs` 重建 Reader bundle；`tsc --noEmit` 通过；Playwright 在 1024×768 阅读样例中实测工具条 465×46，12 个按钮均含 1 个 SVG，无 pageerror。`xcodebuild` 设备构建 **BUILD SUCCEEDED**，已安装到 iPad，版本确认为 0.9.4。
+
+### iPad 选区工具条：替换系统编辑菜单并整合原生能力
+
+- **去重菜单**：阅读器改用 `ReaderWebView` 子类并重写 `canPerformAction` 返回 `false`，屏蔽与自定义 HTML 选区工具条重叠且拦截触摸的 iOS 原生编辑菜单。
+- **整合原生能力**：选区工具条在「划线 / 加笔记 / 问 AI / 复制引用 / 看原页」之外新增「拷贝 / 查询 / 翻译 / 搜索 / 分享 / 朗读」。拷贝经 JS clipboard；查询使用系统词典；翻译使用系统 Translation 框架（iPadOS 18+，按选中文字是否含汉字选择中/英目标语言）；搜索用 Safari 打开 Google；分享用系统分享面板；朗读用 AVSpeechSynthesizer。工具条支持自动换行。
+- **验证**：`node ios/ReaderSrc/build.mjs`、`app` 下 `tsc --noEmit`、iOS 模拟器与 iPad 设备构建均通过；v0.9.3 已安装到 iPad。
+
+## 早前版本：v0.9.2（2026-12-24）
 
 ### PaperRead 借鉴 Phase 2：iPad 研究台 / 原页灯箱
 

@@ -350,7 +350,9 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
   z-index: 120;
   display: flex;
   align-items: center;
-  gap: 1px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
   max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--line);
@@ -361,7 +363,12 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
   white-space: nowrap;
 }
 .rf-mobile-sel-toolbar button {
-  padding: 7px 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border: none;
   border-radius: 9px;
   background: transparent;
@@ -373,10 +380,7 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
 .rf-mobile-sel-toolbar button:disabled { opacity: .45; }
 .rf-mobile-sel-toolbar .rf-mobile-sel-close {
   margin-left: 1px;
-  padding: 4px 7px;
   color: var(--muted);
-  font-size: 18px;
-  line-height: 1;
 }
 .rf-mobile-note-prompt {
   position: fixed;

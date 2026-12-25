@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import TablerIcon from "./TablerIcon";
+import { tablerValue } from "../lib/projectAppearance";
 
 /** 阅读器/文本编辑器选区快照：坐标是视口坐标（来自 Range.getBoundingClientRect）。 */
 export interface SelectionInfo {
@@ -61,7 +63,8 @@ export default function SelectionToolbar({
     };
   }, [onClose]);
 
-  const W = 290;
+  const buttonCount = onViewOriginal ? 5 : 4;
+  const W = buttonCount * 30 + 10;
   const H = 38;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
@@ -117,25 +120,28 @@ export default function SelectionToolbar({
     >
       <button
         type="button"
-        className="rf-seltb-btn"
+        className="rf-seltb-btn rf-seltb-icon"
+        aria-label="划线高亮"
         disabled={!!busy}
         title="按当前颜色加入高亮"
         onClick={() => void run("highlight", onHighlight)}
       >
-        {busy === "highlight" ? "…" : "划线"}
+        {busy === "highlight" ? "…" : <TablerIcon icon={tablerValue("highlight")} size={17} />}
       </button>
       <button
         type="button"
-        className="rf-seltb-btn"
+        className="rf-seltb-btn rf-seltb-icon"
+        aria-label="加笔记"
         disabled={!!busy}
         title="直接向阅读笔记追加引用块与评注"
         onClick={() => void run("note", onAddNote)}
       >
-        {busy === "note" ? "…" : "加笔记"}
+        {busy === "note" ? "…" : <TablerIcon icon={tablerValue("pencil-plus")} size={17} />}
       </button>
       <button
         type="button"
-        className="rf-seltb-btn"
+        className="rf-seltb-btn rf-seltb-icon"
+        aria-label="问 AI"
         disabled={!!busy}
         title="打开 AI 对话并带上当前段落上下文"
         onClick={() => {
@@ -143,31 +149,37 @@ export default function SelectionToolbar({
           onClose();
         }}
       >
-        问 AI
+        <TablerIcon icon={tablerValue("sparkles")} size={17} />
       </button>
       <button
         type="button"
-        className="rf-seltb-btn"
-          disabled={!!busy}
-          title="复制「引文 (slug#anchor)」"
-          onClick={async () => {
-            try {
-              await copyToClipboard(citeLine(sel.quote, sel.slug, sel.anchor));
-              setCopied(true);
-              setMsg("✓ 已复制");
-              window.setTimeout(onClose, 700);
-            } catch (e) {
-              setCopied(false);
-              setMsg(`复制失败：${e instanceof Error ? e.message : String(e)}`);
-            }
-          }}
+        className="rf-seltb-btn rf-seltb-icon"
+        aria-label="复制引用"
+        disabled={!!busy}
+        title="复制「引文 (slug#anchor)」"
+        onClick={async () => {
+          try {
+            await copyToClipboard(citeLine(sel.quote, sel.slug, sel.anchor));
+            setCopied(true);
+            setMsg("✓ 已复制");
+            window.setTimeout(onClose, 700);
+          } catch (e) {
+            setCopied(false);
+            setMsg(`复制失败：${e instanceof Error ? e.message : String(e)}`);
+          }
+        }}
       >
-        {copied ? "✓ 已复制" : "复制引用"}
+        {copied ? (
+          <TablerIcon icon={tablerValue("check")} size={17} />
+        ) : (
+          <TablerIcon icon={tablerValue("copy")} size={17} />
+        )}
       </button>
       {onViewOriginal && (
         <button
           type="button"
-          className="rf-seltb-btn"
+          className="rf-seltb-btn rf-seltb-icon"
+          aria-label="看原页"
           disabled={!!busy}
           title="翻到原页并滚动到锚点"
           onClick={() => {
@@ -175,7 +187,7 @@ export default function SelectionToolbar({
             onClose();
           }}
         >
-          看原页
+          <TablerIcon icon={tablerValue("file-stack")} size={17} />
         </button>
       )}
       {msg && (

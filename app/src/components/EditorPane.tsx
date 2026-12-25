@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { Decoration, EditorView, ViewPlugin, keymap, drawSelection, highlightActiveLine } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import { EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { search, searchKeymap } from "@codemirror/search";
+import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
+import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
@@ -36,11 +36,13 @@ import type { FusionNote } from "../lib/types";
 import FusionView from "./FusionView";
 import FlipCompare from "./FlipCompare";
 import PaperReader from "./PaperReader";
+import ReaderToolbar from "./ReaderToolbar";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
 import { EDITOR_THEME_CSS } from "../lib/themeCss";
+import { PAPER_FOLD_KEY, paperFoldKeyOf as foldKeyOf, usePaperChrome } from "../lib/paperChrome";
 import type { FsItem, ImportResult, ProjectMeta, ZoteroItem } from "../lib/types";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -2193,6 +2195,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   atCtx.onError = onError;
   const [tabs, setTabs] = useState<Tab[]>([{ rel: "project.md", dirty: false }]);
   const [active, setActive] = useState("project.md");
+  // v0.13.5：阅读外观状态不再由 PaperReader 内部独占；编辑/连续/分页共用同一份 chrome。
+  const paperChrome = usePaperChrome(project.root, active, appDark);
   /** 最近激活过的热标签（最多 MAX_HOT_TABS）；超过时其余干净的标签显示为休眠并保留快照。 */
   const [hotTabs, setHotTabs] = useState<string[]>(["project.md"]);
   /** 非活动标签的轻量快照。正文始终只在当前 CodeMirror/渲染视图里，后台不保留整篇 DOM。 */
@@ -2233,6 +2237,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const [findQuery, setFindQuery] = useState("");
   const [findRep, setFindRep] = useState("");
   const [findCount, setFindCount] = useState(0);
+  const [, setFindTick] = useState(0);
   const findIdxRef = useRef(0);
   const findQueryRef = useRef("");
   const findOpenRef = useRef(false);
@@ -2533,12 +2538,27 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     const cur = view.state.doc.toString();
     const fm = cur.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
     const full = fm ? fm[0].replace(/\s*$/, "\n\n") + bodyMd.replace(/^\s+/, "") : bodyMd;
+    // 没有实际变化时不能 dispatch：全量替换会清空 CodeMirror 的 redo 栈。
+    if (full === cur) return;
     view.dispatch({ changes: { from: 0, to: cur.length, insert: full } });
   }, []);
 
-  /** v0.11.49：剥掉全部查找高亮（unwrap span，保留文本），回写源码前必须执行 */
+  /** 当前可查找的渲染视图根节点：预览、连续阅读、分页阅读共用同一套查找条。 */
+  const activeFindRoot = useCallback((): HTMLElement | null => {
+    if (previewOnRef.current) return previewBodyRef.current;
+    if (readModeRef.current) return readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll") ?? null;
+    if (notionOnRef.current) return paneRef.current?.querySelector<HTMLElement>(".notion-page-scroll") ?? null;
+    return null;
+  }, []);
+
+  /** 剥掉所有渲染面上的查找高亮（unwrap span，保留文本） */
   const clearFindHits = useCallback(() => {
-    previewBodyRef.current?.querySelectorAll(".md-find-hit").forEach((el) => {
+    const roots: (ParentNode | null)[] = [
+      previewBodyRef.current,
+      readWrapRef.current?.querySelector(".paper-scroll") ?? null,
+      paneRef.current?.querySelector(".notion-page-scroll") ?? null,
+    ];
+    for (const root of roots) root?.querySelectorAll(".md-find-hit").forEach((el) => {
       const parent = el.parentNode;
       if (!parent) return;
       while (el.firstChild) parent.insertBefore(el.firstChild, el);
@@ -2549,7 +2569,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   /** v0.11.49：在渲染面 DOM 上做大小写不敏感查找，命中包 .md-find-hit span；返回命中数 */
   const runFind = useCallback(
     (q: string): number => {
-      const root = previewBodyRef.current;
+      const root = activeFindRoot();
       clearFindHits();
       findQueryRef.current = q;
       if (!root || !q) {
@@ -2561,61 +2581,48 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       let n: Node | null;
       while ((n = walker.nextNode())) {
         const t = n as Text;
-        if (t.data.length === 0 || t.parentElement?.closest(".md-page-anchor")) continue;
+        if (t.data.length === 0 || t.parentElement?.closest(".md-page-anchor, .md-find-hit, script, style")) continue;
         nodes.push(t);
       }
-      const starts: number[] = [];
-      let acc = 0;
-      for (const t of nodes) {
-        starts.push(acc);
-        acc += t.data.length;
-      }
-      if (acc === 0) {
-        setFindCount(0);
-        return 0;
-      }
-      const full = nodes.map((t) => t.data).join("");
-      const lower = full.toLowerCase();
       const needle = q.toLowerCase();
-      const locate = (off: number): [Node, number] => {
-        let lo = 0,
-          hi = starts.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (starts[mid] <= off) lo = mid;
-          else hi = mid - 1;
-        }
-        return [nodes[lo], off - starts[lo]];
-      };
       let hits = 0;
-      let from = 0;
-      while (hits < 2000) {
-        const i = lower.indexOf(needle, from);
-        if (i < 0) break;
-        const range = document.createRange();
-        const [sn, so] = locate(i);
-        const [en, eo] = locate(i + q.length);
-        try {
-          range.setStart(sn, so);
-          range.setEnd(en, eo);
+      for (const t of nodes) {
+        if (hits >= 2000) break;
+        const text = t.data;
+        const lower = text.toLowerCase();
+        const positions: number[] = [];
+        let from = 0;
+        while (hits + positions.length < 2000) {
+          const i = lower.indexOf(needle, from);
+          if (i < 0) break;
+          positions.push(i);
+          from = i + Math.max(q.length, 1);
+        }
+        if (!positions.length) continue;
+        // 同一文本节点里可能有多个命中；逐个生成 span，不能边包边用旧节点偏移量。
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        for (const i of positions) {
+          if (i > last) frag.appendChild(document.createTextNode(text.slice(last, i)));
           const span = document.createElement("span");
           span.className = "md-find-hit";
-          range.surroundContents(span);
-        } catch {
-          // 极端边界（节点在包裹过程中变动）跳过该命中
+          span.textContent = text.slice(i, i + q.length);
+          frag.appendChild(span);
+          last = i + q.length;
         }
-        from = i + Math.max(q.length, 1);
-        hits++;
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        t.parentNode?.replaceChild(frag, t);
+        hits += positions.length;
       }
       setFindCount(hits);
       return hits;
     },
-    [clearFindHits],
+    [activeFindRoot, clearFindHits],
   );
 
   const findHits = useCallback(
-    () => Array.from(previewBodyRef.current?.querySelectorAll(".md-find-hit") ?? []),
-    [],
+    () => Array.from(activeFindRoot()?.querySelectorAll<HTMLElement>(".md-find-hit") ?? []),
+    [activeFindRoot],
   );
 
   /** 跳到第 idx 个命中（越界取模循环），加 .md-find-cur 并滚到视口中部 */
@@ -2626,6 +2633,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       const i = ((idx % hs.length) + hs.length) % hs.length;
       findIdxRef.current = i;
       hs.forEach((h, j) => h.classList.toggle("md-find-cur", j === i));
+      setFindTick((n) => n + 1);
       hs[i].scrollIntoView({ block: "center", behavior: "smooth" });
     },
     [findHits],
@@ -2805,20 +2813,211 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     findOpenRef.current = false;
     setFindOpen(false);
     setFindCount(0);
-    previewBodyRef.current?.focus();
+    if (previewOnRef.current) previewBodyRef.current?.focus();
   }, [clearFindHits]);
 
-  /** ⌘F：源码模式交给 CM search 面板；渲染编辑模式开内置查找条 */
+  /** ⌘F：源码模式交给 CM search 面板；预览/连续阅读/分页阅读共用内置查找条 */
   const openFindBar = useCallback(() => {
-    if (!previewOnRef.current || !previewBodyRef.current) return;
+    if (!activeFindRoot()) return;
     findOpenRef.current = true;
     setFindOpen(true);
     requestAnimationFrame(() => {
       findInputRef.current?.focus();
       findInputRef.current?.select();
-      if (findQueryRef.current) runFind(findQueryRef.current);
+      if (findQueryRef.current) {
+        const c = runFind(findQueryRef.current);
+        findIdxRef.current = 0;
+        if (c > 0) gotoFindHit(0);
+      }
     });
-  }, [runFind]);
+  }, [activeFindRoot, gotoFindHit, runFind]);
+
+  // 切换标签或切换视图后，旧 DOM 里的高亮已随卸载消失；关闭查找条，避免状态跨视图残留。
+  useEffect(() => {
+    if (findOpenRef.current) closeFindBar();
+  }, [active, previewOn, readMode, notionOn, closeFindBar]);
+
+  /**
+   * v0.13.9：撤销/重做统一走 CodeMirror 的 history。渲染编辑的输入平时是 DOM，
+   * 先 flush 回 CM（形成一步历史），再 undo/redo，并把结果立即投回渲染面。
+   */
+  const historyStep = useCallback(
+    (isRedo: boolean): boolean => {
+      const view = viewRef.current;
+      if (!view) return false;
+      if (previewOnRef.current) {
+        if (previewEditTimer.current) {
+          clearTimeout(previewEditTimer.current);
+          previewEditTimer.current = null;
+        }
+        syncPreviewToDoc();
+      }
+      const changed = isRedo ? redo(view) : undo(view);
+      if (!changed) return false;
+      const text = view.state.doc.toString();
+      setFmDoc(text);
+      if (previewOnRef.current) {
+        if (previewTimer.current) {
+          clearTimeout(previewTimer.current);
+          previewTimer.current = null;
+        }
+        const next = renderPreviewDoc(text);
+        setPreviewDoc(next);
+        // 输入期间 previewDoc 处于旧状态（焦点在渲染面时故意不重渲染，以免打断光标）。
+        // 撤销可能正好回到那版旧 HTML，此时 React 比较字符串相等而不会替换被 DOM 改过的节点；
+        // 因此显式写回一次，并重新注水图片/高亮。
+        const body = previewBodyRef.current;
+        if (body) {
+          if (body.innerHTML !== next.bodyHtml) body.innerHTML = next.bodyHtml;
+          void hydrateImages(body, project.root, active).then(async () => {
+            applyHighlights(body, await loadHighlights(project.root, active));
+          });
+        }
+        requestAnimationFrame(() => previewBodyRef.current?.focus());
+      }
+      if (notionOnRef.current) setNotionMd(text);
+      if (readModeRef.current || compareOnRef.current) setReadMd(text);
+      return true;
+    },
+    [syncPreviewToDoc, project.root, active],
+  );
+
+  /** 复制纯文本；无选区或剪贴板不可用时给出明确反馈。 */
+  const copySelectedText = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!text) return false;
+      try {
+        await navigator.clipboard.writeText(text);
+        onInfo?.("已复制选中文字");
+        return true;
+      } catch {
+        onError?.("复制失败：剪贴板不可用");
+        return false;
+      }
+    },
+    [onInfo, onError],
+  );
+
+  /**
+   * v0.13.9：页面「⋯」里的通用编辑命令。
+   * - 源码模式：CodeMirror 的 history / selection
+   * - 渲染编辑：DOM 选区 + 统一 CM history；粘贴经 insertText 走同一 input 管线
+   * - 纯阅读：仅撤销/重做（同步当前阅读稿）、复制与全选；其余提示切到可编辑模式
+   */
+  const runEditCommand = useCallback(
+    async (cmd: "find" | "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll") => {
+      setPageMenu(null);
+      const view = viewRef.current;
+      if (!view) return;
+      if (cmd === "find") {
+        if (previewOnRef.current) {
+          openFindBar();
+          return;
+        }
+        if (!notionOnRef.current && !readModeRef.current && !compareOnRef.current && !fusionActive) {
+          openSearchPanel(view);
+          return;
+        }
+        onInfo?.("请切换到渲染编辑或源码模式后查找替换");
+        return;
+      }
+      if (cmd === "undo" || cmd === "redo") {
+        historyStep(cmd === "redo");
+        return;
+      }
+      const inCode = !previewOnRef.current && !notionOnRef.current && !readModeRef.current && !compareOnRef.current && !fusionActive;
+      if (inCode) {
+        const main = view.state.selection.main;
+        const selected = view.state.sliceDoc(main.from, main.to);
+        if (cmd === "copy") {
+          await copySelectedText(selected);
+          view.focus();
+        } else if (cmd === "cut") {
+          if (selected && (await copySelectedText(selected))) {
+            view.dispatch({ changes: { from: main.from, to: main.to, insert: "" }, selection: { anchor: main.from } });
+          }
+          view.focus();
+        } else if (cmd === "paste") {
+          try {
+            const text = await navigator.clipboard.readText();
+            if (text) view.dispatch(view.state.replaceSelection(text));
+          } catch {
+            onError?.("无法读取剪贴板，请使用 ⌘V 粘贴");
+          }
+          view.focus();
+        } else if (cmd === "selectAll") {
+          view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+          view.focus();
+        }
+        return;
+      }
+      if (!previewOnRef.current) {
+        if (cmd === "copy") await copySelectedText(window.getSelection()?.toString() ?? "");
+        else if (cmd === "selectAll") {
+          const scroller = scrollElOf(readModeRef.current ? "read" : compareOnRef.current ? "compare" : "preview");
+          if (scroller) {
+            const range = document.createRange();
+            range.selectNodeContents(scroller);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          }
+        } else {
+          onInfo?.("请切换到渲染编辑或源码模式后使用剪切、粘贴或替换");
+        }
+        return;
+      }
+      const body = previewBodyRef.current;
+      if (!body) return;
+      if (cmd === "selectAll") {
+        body.focus();
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        return;
+      }
+      const sel = window.getSelection();
+      const inside = !!sel && sel.rangeCount > 0 && !!sel.anchorNode && body.contains(sel.anchorNode);
+      const selected = inside ? sel!.toString() : "";
+      if (cmd === "copy") {
+        await copySelectedText(selected);
+        body.focus();
+      } else if (cmd === "cut") {
+        if (selected && (await copySelectedText(selected))) {
+          sel?.deleteFromDocument();
+          handlePreviewInput();
+        }
+        body.focus();
+      } else if (cmd === "paste") {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text) {
+            body.focus();
+            if (!document.execCommand("insertText", false, text)) {
+              // 部分 WKWebView 没有 execCommand：直接操作当前 Range，再交给 input 管线同步。
+              const range = window.getSelection()?.getRangeAt(0);
+              if (range) {
+                range.deleteContents();
+                const node = document.createTextNode(text);
+                range.insertNode(node);
+                range.setStartAfter(node);
+                range.collapse(true);
+                window.getSelection()?.removeAllRanges();
+                window.getSelection()?.addRange(range);
+              }
+            }
+            handlePreviewInput();
+          }
+        } catch {
+          onError?.("无法读取剪贴板，请使用 ⌘V 粘贴");
+        }
+        body.focus();
+      }
+    },
+    [copySelectedText, fusionActive, handlePreviewInput, historyStep, onError, onInfo, openFindBar, scrollElOf],
+  );
 
   /** 当前光标处是否处于 @补全 语境；是则返回弹窗负载（含视口坐标）。函数声明提升，供前置 keydown 处理器安全引用 */
   function atMatchAtCaret(): Omit<AtPopupState, "open" | "mode" | "index" | "selected"> | null {
@@ -3365,6 +3564,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
+      const inCm = (document.activeElement as HTMLElement | null)?.closest?.(".cm-editor");
       if (k === "s") {
         e.preventDefault();
         const rel = activeRef.current;
@@ -3373,22 +3573,30 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         });
         return;
       }
-      const inCm = (document.activeElement as HTMLElement | null)?.closest?.(".cm-editor");
+      if (k === "z" || k === "y") {
+        const ae = document.activeElement as HTMLElement | null;
+        const inPreview = previewOnRef.current && (ae === previewBodyRef.current || ae === document.body || ae === previewBodyRef.current?.parentElement);
+        if (!inCm && inPreview) {
+          e.preventDefault();
+          historyStep(k === "y" || e.shiftKey);
+          return;
+        }
+      }
       if (k === "f" && !e.shiftKey && !inCm) {
-        if (previewOnRef.current && previewBodyRef.current) {
+        if (activeFindRoot()) {
           e.preventDefault();
           openFindBar();
         }
         return;
       }
-      if (k === "g" && findOpenRef.current && previewBodyRef.current) {
+      if (k === "g" && findOpenRef.current && activeFindRoot()) {
         e.preventDefault();
         findNext(!!e.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [saveTab, onSnapshot, openFindBar, findNext]);
+  }, [saveTab, onSnapshot, openFindBar, findNext, historyStep, activeFindRoot]);
 
   const activeTab = tabs.find((t) => t.rel === active);
   // 媒体标签（图片/PDF）以覆盖层呈现；编辑器宿主始终保持挂载——
@@ -3396,6 +3604,88 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const isMediaTab =
     !!activeTab && (isImageRel(activeTab.rel) || isPdfRel(activeTab.rel));
   const hostHidden = notionOn || previewOn || fusionActive || isMediaTab || readMode || compareOn;
+  // —— v0.13.5：统一阅读工具栏（照 iPad 顶栏）——
+  const readingActive = notionOn || readMode || compareOn;
+  const defaultReading =
+    isPaperRel(active) || /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/.test(contentRef.current)
+      ? "paged"
+      : "continuous";
+  const paperPageTotal = useMemo(() => {
+    let max = 0;
+    for (const m of readMd.matchAll(/<!--\s*page\s+\d+\s+of\s+(\d+)\s*-->/g)) {
+      max = Math.max(max, parseInt(m[1], 10));
+    }
+    return max || 1;
+  }, [readMd]);
+  const paperHasPages = useMemo(() => /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/i.test(readMd), [readMd]);
+
+  /** 工具栏页码跳转：直接滚到 PaperReader 的对应页。 */
+  const gotoPaperPage = (n: number) => {
+    const sc = readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll");
+    if (!sc || !Number.isFinite(n) || n < 1 || n > paperPageTotal) return;
+    sc.querySelector<HTMLElement>(`.paper-page[data-page-no="${n}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    paperChrome.setPageInput("");
+  };
+
+  /** 工具栏折叠全部：与 PaperReader 原来的折叠键/存储格式保持一致。 */
+  const foldAllPaper = (fold: boolean) => {
+    const sc = readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll");
+    if (!sc) return;
+    const set = new Set<string>();
+    for (const cand of Array.from(sc.querySelectorAll<HTMLElement>(".pb-block[data-foldable], .fold-sec, .fold-code"))) {
+      cand.classList.toggle("is-folded", fold);
+      if (fold) set.add(foldKeyOf(cand));
+    }
+    try {
+      localStorage.setItem(PAPER_FOLD_KEY(active), JSON.stringify([...set]));
+    } catch {
+      /* localStorage 不可用时仍只做本次渲染内存态 */
+    }
+    paperChrome.setAllFolded(fold);
+  };
+
+  /** 工具栏「重建分页」：原 PaperReader 顶部按钮迁到统一工具栏（条件仍是原文没有分页锚点）。 */
+  const rebuildPaperPages = () => {
+    void (async () => {
+      try {
+        const pages = await rebuildPageMarks(project.root, active);
+        if (pages > 0) {
+          const text = await projRead(project.root, active);
+          setDoc(active, text); // 磁盘与编辑器一致（命令已写盘），干净的标签不切脏
+          setReadMd(text);
+        }
+      } catch (err) {
+        onError(`重建分页失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+  };
+
+  /** 工具栏「补全信息」：旧 PaperReader 同名按钮；只对只读文献稿启用。 */
+  const completeReadFrontMatter = () => {
+    if (!isReadOnlyRel(active)) return;
+    void (async () => {
+      try {
+        const stem = active.replace(/\.md$/i, "");
+        const jsonText = await projRead(project.root, `${stem}.json`);
+        const cur = viewRef.current?.state.doc.toString() ?? "";
+        const r = completeFrontMatter(cur, jsonText);
+        if (!r) {
+          onError("未找到可用的引擎 JSON——仅支持 OXR 结构的 <stem>.json（v0.10.19 起转换产物长期保留）");
+          return;
+        }
+        if (!r.added.length) {
+          onInfo?.("front matter 已完整（title / authors / arxiv 都在），未做改动");
+          return;
+        }
+        await projWrite(project.root, active, r.text);
+        setDoc(active, r.text);
+        setReadMd(r.text);
+        onInfo?.(`已补全 front matter 字段：${r.added.join("、")}`);
+      } catch (err) {
+        onError(`补全 front matter 失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+  };
 
   // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
   // 与 PaperReader 的 DOM 选区不同：源码模式以 CodeMirror 的 state.selection 为准，原生选区只用来判断
@@ -3633,10 +3923,91 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     tag.textContent = css;
   }, [eth.id, ethPalette.id]);
 
+  // ⌘F 查找条：预览模式带替换；连续阅读/分页阅读只查找、不替换（只读视图）。
+  const mdFindBar = findOpen ? (
+    <div className="md-find-bar">
+      <input
+        ref={findInputRef}
+        value={findQuery}
+        placeholder="查找…"
+        onChange={(e) => {
+          setFindQuery(e.target.value);
+          const c = runFind(e.target.value);
+          findIdxRef.current = 0;
+          if (c > 0) gotoFindHit(0);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            if (!findHits().length) {
+              const c = runFind(findQuery);
+              if (c > 0) gotoFindHit(0);
+            } else findNext(!!e.shiftKey);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            closeFindBar();
+          } else if (e.key === "Tab" && previewOn) {
+            e.preventDefault();
+            document.querySelector<HTMLInputElement>(".md-find-rep")?.focus();
+          }
+        }}
+      />
+      <span className="md-find-count">
+        {findCount > 0 ? `${findIdxRef.current + 1}/${findCount}` : findQuery ? "0/0" : ""}
+      </span>
+      <button
+        className="md-find-btn"
+        title="上一个（⇧⌘G）"
+        onClick={() => findNext(true)}
+      >
+        ↑
+      </button>
+      <button
+        className="md-find-btn"
+        title="下一个（⌘G / ↩）"
+        onClick={() => findNext(false)}
+      >
+        ↓
+      </button>
+      {previewOn && (
+        <>
+          <input
+            className="md-find-rep"
+            value={findRep}
+            placeholder="替换为…"
+            onChange={(e) => setFindRep(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                closeFindBar();
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                replaceFindHit();
+              }
+            }}
+          />
+          <button className="md-find-btn" onClick={replaceFindHit} disabled={!findCount}>
+            替换
+          </button>
+          <button className="md-find-btn" onClick={replaceFindAll} disabled={!findCount}>
+            全部
+          </button>
+        </>
+      )}
+      <button
+        className="md-find-btn"
+        title="关闭（Esc）"
+        onClick={closeFindBar}
+      >
+        ✕
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div
       ref={paneRef}
-      className="flex min-h-0 flex-1 flex-col"
+      className="notion-editor-pane flex min-h-0 flex-1 flex-col"
       data-eth={eth.id}
       data-ethp={ethPalette.id}
       style={{
@@ -3687,6 +4058,52 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           </span>
         </div>
       </div>
+
+      {!isMediaTab && (
+        <ReaderToolbar
+          chrome={paperChrome}
+          readingActive={readingActive}
+          readMode={readMode}
+          pageCount={paperPageTotal}
+          outlineActive={readMode ? paperChrome.outlineOpen : outlineOpen}
+          canResearch={isTauri}
+          showOcr={isTauri && !!ocrDir}
+          ocrColor={ocrStatusColor(ocrState?.status ?? null)}
+          ocrTitle={ocrState ? `OCR 质检：${OCR_STATUS_LABEL[ocrState.status]}（点击查看）` : "OCR 质检：尚无报告（点击查看）"}
+          onToggleOutline={() => {
+            if (readMode) paperChrome.setOutlineOpen((v) => !v);
+            else toggleOutline();
+          }}
+          onFoldAll={() => foldAllPaper(!paperChrome.allFolded)}
+          canRebuildPages={readMode && !paperHasPages}
+          canCompleteFm={readMode && isReadOnlyRel(active)}
+          onRebuildPages={rebuildPaperPages}
+          onCompleteFm={completeReadFrontMatter}
+          onRead={() => {
+            if (!readingActive) activateView(defaultReading);
+          }}
+          onEdit={() => {
+            if (readingActive) activateView("preview");
+          }}
+          onPaged={() => activateView("paged")}
+          onContinuous={() => activateView("continuous")}
+          onGotoPage={gotoPaperPage}
+          onOpenResearch={(kind) =>
+            window.dispatchEvent(new CustomEvent("rf-open-research", { detail: { kind } }))
+          }
+          onProofAudit={(focus) =>
+            window.dispatchEvent(new CustomEvent("rf-proof-audit", { detail: { focus } }))
+          }
+          onOpenPageMenu={(anchor) => {
+            const rect = anchor.getBoundingClientRect();
+            setPageMenu({ x: rect.right - 216, y: rect.bottom + 4 });
+          }}
+          onOpenOcr={(anchor) => {
+            const rect = anchor.getBoundingClientRect();
+            setOcrPanel({ x: rect.right - 300, y: rect.bottom + 4 });
+          }}
+        />
+      )}
 
       <div className="notion-pathbar">
         {/* v0.11.70：面包屑可点层级——点按弹出该层目录文件下拉，可点选打开（目录逐层下钻） */}
@@ -3772,68 +4189,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             </div>,
             document.body,
           )}
-        <div className="flex items-center gap-1">
-          {!isMediaTab && (() => {
-            const readingActive = notionOn || readMode || compareOn;
-            const defaultReading = isPaperRel(active) || /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/.test(contentRef.current) ? "paged" : "continuous";
-            return (
-              <div className="notion-view-controls">
-                <button
-                  type="button"
-                  className="notion-context-switch"
-                  title={readingActive ? (readMode ? "切换到连续阅读" : "切换到分页阅读") : (previewOn ? "切换到代码编辑" : "切换到渲染编辑")}
-                  aria-label={readingActive ? (readMode ? "切换到连续阅读" : "切换到分页阅读") : (previewOn ? "切换到代码编辑" : "切换到渲染编辑")}
-                  onClick={() => activateView(readingActive ? (readMode ? "continuous" : "paged") : (previewOn ? "code" : "preview"))}
-                >
-                  {readingActive ? (readMode ? "连续" : "分页") : (previewOn ? "代码" : "渲染")}
-                </button>
-                <div className="notion-mode-capsule" role="group" aria-label="编辑与阅读模式">
-                  <button
-                    type="button"
-                    className={!readingActive ? "is-active" : ""}
-                    aria-pressed={!readingActive}
-                    onClick={() => { if (readingActive) activateView("preview"); }}
-                  >编辑</button>
-                  <button
-                    type="button"
-                    className={readingActive ? "is-active" : ""}
-                    aria-pressed={readingActive}
-                    onClick={() => { if (!readingActive) activateView(defaultReading); }}
-                  >阅读</button>
-                </div>
-              </div>
-            );
-          })()}
-          <button
-            className="notion-page-menu-button"
-            aria-label="页面操作"
-            title="页面操作"
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setPageMenu({ x: rect.right - 216, y: rect.bottom + 4 });
-            }}
-          >⋯</button>
-          {isTauri && ocrDir && !isMediaTab && (
-            <button
-              type="button"
-              className="notion-context-switch flex items-center gap-1.5"
-              aria-label="OCR 质检"
-              title={ocrState ? `OCR 质检：${OCR_STATUS_LABEL[ocrState.status]}（点击查看）` : "OCR 质检：尚无报告（点击查看）"}
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setOcrPanel({ x: rect.right - 300, y: rect.bottom + 4 });
-              }}
-            >
-              <span
-                className="inline-block h-1.5 w-1.5 rounded-full"
-                style={{ background: ocrStatusColor(ocrState?.status ?? null) }}
-                aria-hidden
-              />
-              OCR
-            </button>
-          )}
-        </div>
-        {outlineOpen && !isMediaTab && (
+        {outlineOpen && !isMediaTab && !readMode && (
           <div className="notion-menu notion-outline-menu">
             <p className="notion-menu-label">页面大纲</p>
             {outline.length === 0 && <p className="notion-menu-label">本文档没有标题</p>}
@@ -3882,8 +4238,11 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           </div>
         )}
         {!isMediaTab && notionOn && (
-          <div className="notion-page-scroll">
-            <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} onOpenFile={(rel) => onOpenFile?.(rel)} onInfo={onInfo} onError={onError} lookupCite={lookupCite} pullCiteItem={pullCiteItem} onChange={applyFrontMatterChange} />
+          <div className="flex h-full min-h-0 flex-col">
+            {mdFindBar}
+            <div className="notion-page-scroll min-h-0 flex-1">
+              <NotionPage key={active} md={notionMd} rel={active} root={project.root} project={project} refreshTree={refreshTree} onEdit={(tab) => onEditProjectAppearance?.(tab)} onOpenFile={(rel) => onOpenFile?.(rel)} onInfo={onInfo} onError={onError} lookupCite={lookupCite} pullCiteItem={pullCiteItem} onChange={applyFrontMatterChange} />
+            </div>
           </div>
         )}
         {!isMediaTab && compareOn && activeTab && isNoteRel(activeTab.rel) && (
@@ -3894,61 +4253,22 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         {!isMediaTab && readMode && (
           /* v0.11.55：md-notebody-scope 让 PaperReader 分页阅读版正文同样跟随
              「手写笔记字体」（--note-font 为空时规则计算期无效，回退 --paper-font） */
-          <div ref={readWrapRef} className="h-full md-notebody-scope">
-          <PaperReader
-            md={readMd}
-            root={project.root}
-            rel={active}
-            refreshTree={refreshTree}
-            fontSize={editorFontSize}
-            appDark={appDark}
-            onChange={applyFrontMatterChange}
-            onOpenNote={(noteRel) => onOpenFile?.(noteRel)}
-            lookupCite={lookupCite}
-            pullCiteItem={pullCiteItem}
-            onCompleteFm={
-              isReadOnlyRel(active)
-                ? () => {
-                    void (async () => {
-                      try {
-                        const stem = active.replace(/\.md$/i, "");
-                        const jsonText = await projRead(project.root, `${stem}.json`);
-                        const cur = viewRef.current?.state.doc.toString() ?? "";
-                        const r = completeFrontMatter(cur, jsonText);
-                        if (!r) {
-                          onError("未找到可用的引擎 JSON——仅支持 OXR 结构的 <stem>.json（v0.10.19 起转换产物长期保留）");
-                          return;
-                        }
-                        if (!r.added.length) {
-                          onInfo?.("front matter 已完整（title / authors / arxiv 都在），未做改动");
-                          return;
-                        }
-                        await projWrite(project.root, active, r.text);
-                        setDoc(active, r.text);
-                        setReadMd(r.text);
-                        onInfo?.(`已补全 front matter 字段：${r.added.join("、")}`);
-                      } catch (err) {
-                        onError(`补全 front matter 失败：${err instanceof Error ? err.message : String(err)}`);
-                      }
-                    })();
-                  }
-                : undefined
-            }
-            onRebuildPages={() => {
-              void (async () => {
-                try {
-                  const pages = await rebuildPageMarks(project.root, active);
-                  if (pages > 0) {
-                    const text = await projRead(project.root, active);
-                    setDoc(active, text); // 磁盘与编辑器一致（命令已写盘），干净的标签不切脏
-                    setReadMd(text);
-                  }
-                } catch (err) {
-                  onError(`重建分页失败：${err instanceof Error ? err.message : String(err)}`);
-                }
-              })();
-            }}
-          />
+          <div ref={readWrapRef} className="flex h-full min-h-0 flex-col md-notebody-scope">
+            {mdFindBar}
+            <div className="min-h-0 flex-1">
+              <PaperReader
+                md={readMd}
+                root={project.root}
+                rel={active}
+                chrome={paperChrome}
+                refreshTree={refreshTree}
+                fontSize={editorFontSize}
+                onChange={applyFrontMatterChange}
+                onOpenNote={(noteRel) => onOpenFile?.(noteRel)}
+                lookupCite={lookupCite}
+                pullCiteItem={pullCiteItem}
+              />
+            </div>
           </div>
         )}
         {!isMediaTab && fusionActive && (
@@ -3965,81 +4285,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         )}
         {!isMediaTab && previewOn && (
           <div className="flex h-full min-h-0 flex-col">
-            {findOpen && (
-              <div className="md-find-bar">
-                <input
-                  ref={findInputRef}
-                  value={findQuery}
-                  placeholder="查找…"
-                  onChange={(e) => {
-                    setFindQuery(e.target.value);
-                    const c = runFind(e.target.value);
-                    findIdxRef.current = 0;
-                    if (c > 0) gotoFindHit(0);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      if (!findHits().length) {
-                        const c = runFind(findQuery);
-                        if (c > 0) gotoFindHit(0);
-                      } else findNext(!!e.shiftKey);
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      closeFindBar();
-                    } else if (e.key === "Tab") {
-                      e.preventDefault();
-                      document.querySelector<HTMLInputElement>(".md-find-rep")?.focus();
-                    }
-                  }}
-                />
-                <span className="md-find-count">
-                  {findCount > 0 ? `${findIdxRef.current + 1}/${findCount}` : findQuery ? "0/0" : ""}
-                </span>
-                <button
-                  className="md-find-btn"
-                  title="上一个（⇧⌘G）"
-                  onClick={() => findNext(true)}
-                >
-                  ↑
-                </button>
-                <button
-                  className="md-find-btn"
-                  title="下一个（⌘G / ↩）"
-                  onClick={() => findNext(false)}
-                >
-                  ↓
-                </button>
-                <input
-                  className="md-find-rep"
-                  value={findRep}
-                  placeholder="替换为…"
-                  onChange={(e) => setFindRep(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      closeFindBar();
-                    } else if (e.key === "Enter") {
-                      e.preventDefault();
-                      replaceFindHit();
-                    }
-                  }}
-                />
-                <button className="md-find-btn" onClick={replaceFindHit} disabled={!findCount}>
-                  替换
-                </button>
-                <button className="md-find-btn" onClick={replaceFindAll} disabled={!findCount}>
-                  全部
-                </button>
-                <button
-                  className="md-find-btn"
-                  title="关闭（Esc）"
-                  onClick={closeFindBar}
-                >
-                  ✕
-                </button>
-              </div>
-            )}
+            {mdFindBar}
             <div
               ref={previewScrollRef}
               className="min-h-0 flex-1 overflow-y-auto px-6 py-4"
@@ -4289,7 +4535,33 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         document.body,
       )}
       {pageMenu && (
-        <div className="notion-menu notion-page-menu fixed z-[75] w-56 py-1" style={{ left: pageMenu.x, top: pageMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
+        <div
+          className="notion-menu notion-page-menu fixed z-[75] max-h-[calc(100vh-80px)] w-56 overflow-y-auto py-1"
+          style={{ left: pageMenu.x, top: pageMenu.y }}
+          role="menu"
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <p className="notion-menu-label">编辑</p>
+          {([
+            ["find", "查找 / 替换", "⌘F"],
+            ["undo", "撤销", "⌘Z"],
+            ["redo", "重做", "⇧⌘Z"],
+            ["cut", "剪切", "⌘X"],
+            ["copy", "复制", "⌘C"],
+            ["paste", "粘贴", "⌘V"],
+            ["selectAll", "全选", "⌘A"],
+          ] as const).map(([cmd, label, shortcut]) => (
+            <button
+              key={cmd}
+              className="notion-menu-item flex items-center justify-between gap-3"
+              onClick={() => void runEditCommand(cmd)}
+            >
+              <span>{label}</span>
+              <span className="text-[11px] opacity-45">{shortcut}</span>
+            </button>
+          ))}
+          <div className="my-1 border-t border-[var(--border)]" />
           <p className="notion-menu-label">查看方式</p>
           <button className="notion-menu-item" onClick={() => { activateView("continuous"); setPageMenu(null); }}>连续阅读 {notionOn ? "✓" : ""}</button>
           {showCodeMode && <button className="notion-menu-item" onClick={() => { activateView("code"); setPageMenu(null); }}>代码 {!notionOn && !previewOn && !readMode && !compareOn ? "✓" : ""}</button>}

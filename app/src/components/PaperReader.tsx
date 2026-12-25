@@ -9,10 +9,11 @@ import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
 import { noteCards, noteCompareAssets, paragraphNoteAdd, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
-import { PdfPageBack } from "./FlipCompare";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import NoteDrawer from "./NoteDrawer";
 import OriginalPageLightbox from "./OriginalPageLightbox";
+import OriginalPageView from "./OriginalPageView";
+import { paperFoldKeyOf as foldKeyOf, PAPER_FOLD_KEY as FOLD_KEY, type PaperChrome } from "../lib/paperChrome";
 
 // —— v0.10.97 标签页浏览位置记忆（会话内）：切标签页后回到上次浏览位置 ——
 // key = 项目根 + 文档相对路径；value = 滚动位置占全文高度的比例。
@@ -73,14 +74,8 @@ interface Props {
   md: string;
   root: string; // 项目根（图片注水用）
   rel: string; // 当前 md 项目相对路径
-  /** 重建分页锚点（EditorPane 注入：调 Rust 命令并把新文本灌回编辑器） */
-  onRebuildPages?: () => void;
-  /** 用同目录引擎 JSON 补全 front matter（缺 authors/arxiv 的旧转存稿；EditorPane 注入） */
-  onCompleteFm?: () => void;
   /** 正文字号基准（px，来自设置；阅读页内 A−/A＋ 在此基础上微调） */
   fontSize?: number;
-  /** v0.10.43：应用是否深色外观——阅读模式跟随主题（深色→夜间纸面），手动点 纸/护/夜 后不再跟随 */
-  appDark?: boolean;
   /** Notion 属性区编辑后写回当前 Markdown（仍由 EditorPane 的保存链落盘）。 */
   onChange?: (markdown: string) => void;
   /** v0.10.55：被引卡片点击 → 打开手写笔记（EditorPane 注入 onOpenFile） */
@@ -91,6 +86,8 @@ interface Props {
   pullCiteItem?: (slug: string, item: ZoteroItem) => Promise<string | null>;
   /** v0.12.40：项目文件树刷新计数——note 里的链接更新后同步刷新并排气泡 */
   refreshTree?: number;
+  /** v0.13.5：外观/工具栏状态已提升至 EditorPane；PaperReader 消费同一份 chrome。 */
+  chrome: PaperChrome;
 }
 
 // —— v0.10.55 被引卡片栏：把笔记锚点标注到 DOM 并计算右側卡片位置 ——
@@ -168,21 +165,6 @@ function selectionContextFromDom(startEl: Element): string {
     .slice(0, 6000);
 }
 
-type Theme = "paper" | "sepia" | "night";
-
-const FOLD_KEY = (rel: string) => `rh.paper.fold.${rel}`;
-// v0.10.45 阅读模式页面缩放（整页等比，字号数值不变）——全局偏好，所有文档共享
-const ZOOM_KEY = "rh.paper.zoom";
-
-function loadZoom(): number {
-  try {
-    const v = parseFloat(localStorage.getItem(ZOOM_KEY) ?? "");
-    return v >= 0.5 && v <= 3 ? v : 1;
-  } catch {
-    return 1;
-  }
-}
-
 function loadFoldSet(rel: string): Set<string> {
   try {
     return new Set(JSON.parse(localStorage.getItem(FOLD_KEY(rel)) ?? "[]"));
@@ -191,48 +173,15 @@ function loadFoldSet(rel: string): Set<string> {
   }
 }
 
-/** 稳定的折叠键：区块用 id；章节用标题文本+同级序号；代码块用页码+页内序号 */
-function foldKeyOf(el: Element): string {
-  if (el.classList.contains("pb-block")) return `blk:${el.id}`;
-  if (el.classList.contains("fold-sec")) {
-    const h = el.firstElementChild;
-    const txt = h?.textContent?.trim().slice(0, 40) ?? "?";
-    const lvl = el.getAttribute("data-lvl") ?? "0";
-    let idx = 0;
-    let sib = el.previousElementSibling;
-    while (sib) {
-      if (sib.classList?.contains("fold-sec") && sib.getAttribute("data-lvl") === lvl) idx++;
-      sib = sib.previousElementSibling;
-    }
-    return `sec:${lvl}:${idx}:${txt}`;
-  }
-  if (el.classList.contains("fold-code")) {
-    const page = el.closest("[data-page-no]")?.getAttribute("data-page-no") ?? "?";
-    let idx = 0;
-    let sib = el.previousElementSibling;
-    while (sib) {
-      if (sib.classList?.contains("fold-code")) idx++;
-      sib = sib.previousElementSibling;
-    }
-    return `code:${page}:${idx}`;
-  }
-  return "";
-}
-
-export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteFm, fontSize, appDark, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree }: Props) {
+export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree, chrome }: Props) {
   const doc: PaperDoc = useMemo(() => renderPaper(md), [md]);
+  const { theme, fontScale, pageZoom, applyZoom, outlineOpen, splitOn, noteDrawerOpen, setNoteDrawerOpen } = chrome;
+  const pageZoomRef = useRef(pageZoom);
+  pageZoomRef.current = pageZoom;
   /** v0.12.40：手动的「刷新」只重新读取 note 气泡，不重排/重读论文正文。 */
   const [noteReload, setNoteReload] = useState(0);
   /** v0.13.0 Phase 1：正文选区浮动工具条（选区视口坐标快照）。 */
   const [selToolbar, setSelToolbar] = useState<SelectionInfo | null>(null);
-  /** v0.13.0 Phase 1（2.2）：右侧笔记抽屉（待回答 / 待审提案 / 锚点漂移 / 全部）。 */
-  const [noteDrawerOpen, setNoteDrawerOpen] = useState(false);
-  /** v0.13.1 Phase 2（2.3）：PDF 原页灯箱；page 为 PDF 页，quote 用于匹配版面框。 */
-  const [originalPage, setOriginalPage] = useState<{ page: number; quote?: string } | null>(null);
-  useEffect(() => {
-    setNoteDrawerOpen(false);
-    setOriginalPage(null);
-  }, [root, rel]);
   const [symbols, setSymbols] = useState<PaperSymbols>(doc.symbols);
   // v0.10.68：@slug 悬停详情查找表（项目文献候选；root 变化时刷新）
   const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(mentionCacheMap ?? new Map());
@@ -243,34 +192,6 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     }
     ensureMentionMap(root, setMentionMap);
   }, [root]);
-  // v0.10.43：阅读模式跟随应用深浅主题（用户决策：markdown 区域都跟随主题）——
-  // 深色→夜间纸面，浅色→纸白；手动点过 纸/护/夜 则以手动为准
-  const [theme, setTheme] = useState<Theme>(appDark ? "night" : "paper");
-  const themeManualRef = useRef(false);
-  useEffect(() => {
-    if (themeManualRef.current) return;
-    setTheme(appDark ? "night" : "paper");
-  }, [appDark]);
-  const [fontScale, setFontScale] = useState(1);
-  // v0.10.45 页面缩放（用户决策：字体等比例缩放、字号不变——用 CSS zoom 整体重排放大，
-  // 与 A−/A＋ 的字号微调是两个独立维度；⌘/Ctrl+滚轮亦可）
-  const [pageZoom, setPageZoom] = useState(loadZoom);
-  const pageZoomRef = useRef(pageZoom);
-  pageZoomRef.current = pageZoom;
-  const applyZoom = useCallback((z: number) => {
-    const c = Math.max(0.5, Math.min(3, z));
-    setPageZoom(c);
-    try {
-      localStorage.setItem(ZOOM_KEY, String(c));
-    } catch {
-      /* 隐私模式下写失败无碍 */
-    }
-  }, []);
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [pageInput, setPageInput] = useState("");
-  // v0.11.34：全折/全展合并为单个切换按钮（图标形状随当前态切换）；换文档时复位
-  const [allFolded, setAllFolded] = useState(false);
-  useEffect(() => setAllFolded(false), [rel]);
   const pageRefs = useRef<(HTMLDivElement | null)[]>([]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -281,6 +202,10 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [pdfError, setPdfError] = useState(false);
   const [assetError, setAssetError] = useState(false);
+  /** v0.13.6：选区「看原页」→ 翻到该页的 PDF 面；quote 只在对应页生效。 */
+  const [originalFocus, setOriginalFocus] = useState<{ page: number; quote: string } | null>(null);
+  /** 翻面卡片「全屏」→ 同款 OriginalPageView 的全屏外壳。 */
+  const [expandedOriginal, setExpandedOriginal] = useState<{ page: number; quote?: string } | null>(null);
   useEffect(() => {
     let dead = false;
     setFlippedPages(new Set());
@@ -288,6 +213,8 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     setPdfDoc(null);
     setPdfError(false);
     setAssetError(false);
+    setOriginalFocus(null);
+    setExpandedOriginal(null);
     void noteCompareAssets(root, rel)
       .then((assets) => { if (!dead) setPdfRel(assets.pdf); })
       .catch(() => { if (!dead) setAssetError(true); });
@@ -329,6 +256,7 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
       else next.add(pageNo);
       return next;
     });
+    setOriginalFocus((prev) => (prev?.page === pageNo ? null : prev));
   }, []);
 
   // v0.10.64：缩放滚动锚点（视口中心比例制）——CSS zoom 重排后 scrollTop 原值对应的
@@ -481,7 +409,6 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
   const railRef = useRef<HTMLDivElement>(null);
 
   // —— v0.12.29 并排联动视图：左论文 / 右笔记气泡，滚动联动 + 锚点连线 ——
-  const [splitOn, setSplitOn] = useState(false);
   const [activeGroup, setActiveGroup] = useState(0);
   const [hoverGroup, setHoverGroup] = useState<number | null>(null);
   const [splitLink, setSplitLink] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -762,31 +689,25 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     if (pn && Number.isFinite(pn)) {
       setSelToolbar(null);
       setNoteDrawerOpen(false);
-      setOriginalPage({ page: pn, quote: snap.quote });
+      setOriginalFocus({ page: pn, quote: snap.quote });
+      setFlippedPages((prev) => {
+        if (prev.has(pn)) return prev;
+        const next = new Set(prev);
+        next.add(pn);
+        return next;
+      });
+      const pageEl = scrollerRef.current?.querySelector<HTMLElement>(
+        `.paper-page[data-page-no="${pn}"]`,
+      );
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          pageEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+      });
       return;
     }
     anchorElOf(snap.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
     if (pn && Number.isFinite(pn) && !flippedPages.has(pn)) togglePageFlip(pn);
-  };
-
-  /** 工具栏「原页」：读取当前视口里的页面，打开该页 PDF 原稿（无选区 quote 时只显示整页）。 */
-  const openCurrentPageOriginal = () => {
-    const sc = scrollerRef.current;
-    if (!sc) return;
-    const r = sc.getBoundingClientRect();
-    const probeY = r.top + Math.min(r.height * 0.35, 220);
-    const pages = Array.from(sc.querySelectorAll<HTMLElement>(".paper-page[data-page-no]"));
-    let found: HTMLElement | null = null;
-    for (const p of pages) {
-      const pr = p.getBoundingClientRect();
-      if (pr.top <= probeY && pr.bottom >= probeY) {
-        found = p;
-        break;
-      }
-    }
-    if (!found) found = pages[0] ?? null;
-    const pn = parseInt(found?.getAttribute("data-page-no") ?? "", 10);
-    if (Number.isFinite(pn)) setOriginalPage({ page: pn });
   };
 
   // 左栏滚动 → 判定当前所在锚点组（视口上方 140px 内最靠下的锚点）
@@ -1110,16 +1031,6 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     }
   }, [card]);
 
-  // —— 页码跳转 ——
-  const gotoPage = useCallback(
-    (n: number) => {
-      const el = pageRefs.current[doc.pages.findIndex((p) => p.no === n)];
-      el?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setPageInput("");
-    },
-    [doc],
-  );
-
   // 锚点跳转后目标高亮
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -1139,147 +1050,8 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
     return () => scroller.removeEventListener("click", onClick);
   }, [doc]);
 
-  const foldAll = useCallback((fold: boolean) => {
-    const els = pageRefs.current.filter(Boolean) as HTMLElement[];
-    const set = new Set<string>();
-    for (const el of els) {
-      for (const cand of Array.from(el.querySelectorAll<HTMLElement>(".pb-block[data-foldable], .fold-sec, .fold-code"))) {
-        cand.classList.toggle("is-folded", fold);
-        if (fold) set.add(foldKeyOf(cand));
-      }
-    }
-    localStorage.setItem(FOLD_KEY(rel), JSON.stringify([...set]));
-  }, [rel]);
-
   return (
     <div className={`paper-reader theme-${theme}`} style={{ fontSize: `${(fontSize ?? 15) * fontScale}px` }}>
-      {/* —— 阅读工具栏 —— */}
-      <div className="paper-toolbar">
-        <div className="flex items-center gap-1">
-          <input
-            className="paper-page-input"
-            placeholder="页码"
-            value={pageInput}
-            onChange={(e) => {
-              const v = e.target.value.replace(/\D/g, "");
-              setPageInput(v);
-              const n = parseInt(v, 10);
-              if (n >= 1 && n <= (doc.pages[doc.pages.length - 1]?.no ?? 1)) gotoPage(n);
-            }}
-            title="输入页码跳转"
-          />
-          <span className="paper-page-total">/ {doc.pages[doc.pages.length - 1]?.no ?? 1}</span>
-          <button className="pt-btn" onClick={() => setOutlineOpen((v) => !v)} title="大纲导航">
-            ☰ 大纲
-          </button>
-          <button
-            className={`pt-btn${splitOn ? " is-on" : ""}`}
-            onClick={() => setSplitOn((v) => !v)}
-            title="并排联动：左侧论文、右侧我的笔记气泡，滚动同步 + 锚点连线"
-          >
-            并排
-          </button>
-          <button
-            className={`pt-btn${noteDrawerOpen ? " is-on" : ""}`}
-            onClick={() => setNoteDrawerOpen((v) => !v)}
-            title="笔记抽屉：待回答的问题、待审 AI 提案、锚点漂移与全部本文笔记"
-            aria-expanded={noteDrawerOpen}
-          >
-            笔记
-          </button>
-          <button
-            className="pt-btn"
-            onClick={openCurrentPageOriginal}
-            title="查看当前页 PDF 原稿（滚轮缩放、拖动平移；选段后可在工具条直接看原页并框选）"
-          >
-            原页
-          </button>
-          {/* v0.11.34：全折/全展合并为一个切换按钮——展开态显示「向中收拢」图标（点击全折），
-              折叠态显示「向外展开」图标（点击全展），悬停提示随状态切换 */}
-          <button
-            className="pt-btn flex items-center"
-            onClick={() => {
-              const next = !allFolded;
-              foldAll(next);
-              setAllFolded(next);
-            }}
-            title={allFolded ? "展开全部区块与章节" : "折叠全部区块与章节"}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              {allFolded ? (
-                <>
-                  <path d="M4 6.5 8 3.5l4 3" />
-                  <path d="M4 9.5 8 12.5l4-3" />
-                </>
-              ) : (
-                <>
-                  <path d="M4 3.5 8 6.5l4-3" />
-                  <path d="M4 12.5 8 9.5l4 3" />
-                </>
-              )}
-            </svg>
-          </button>
-          {onRebuildPages && !doc.hasPages && (
-            <button className="pt-btn" onClick={onRebuildPages} title="用同目录引擎 JSON 重建 <!-- page N of M --> 分页锚点">
-              重建分页
-            </button>
-          )}
-          {onCompleteFm && (
-            <button
-              className="pt-btn"
-              onClick={onCompleteFm}
-              title="用同目录引擎 JSON（<stem>.json，OXR 结构）补全缺失的 front matter 字段（authors / arXiv 等），已有字段不覆盖"
-            >
-              补全信息
-            </button>
-          )}
-        </div>
-        <div className="flex items-center gap-1">
-          {/* v0.10.45 页面缩放：整页等比（字号数值不变），与 A−/A＋ 字号微调互补 */}
-          <button
-            className="pt-btn"
-            onClick={() => applyZoom(pageZoom / 1.2)}
-            title="页面缩小（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）"
-          >
-            －
-          </button>
-          <button
-            className="pt-btn"
-            style={{ minWidth: 44 }}
-            onClick={() => applyZoom(1)}
-            title={`页面缩放 ${Math.round(pageZoom * 100)}%（点击恢复 100%）`}
-          >
-            {Math.round(pageZoom * 100)}%
-          </button>
-          <button
-            className="pt-btn"
-            onClick={() => applyZoom(pageZoom * 1.2)}
-            title="页面放大（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）"
-          >
-            ＋
-          </button>
-          <span style={{ width: 6 }} />
-          <button className="pt-btn" onClick={() => setFontScale((s) => Math.max(0.8, +(s - 0.1).toFixed(2)))} title="缩小字号（重排，仅字号变）">
-            A−
-          </button>
-          <button className="pt-btn" onClick={() => setFontScale((s) => Math.min(1.8, +(s + 0.1).toFixed(2)))} title="放大字号（重排，仅字号变）">
-            A＋
-          </button>
-          {(["paper", "sepia", "night"] as Theme[]).map((t) => (
-            <button
-              key={t}
-              className={`pt-btn${theme === t ? " is-on" : ""}`}
-              onClick={() => {
-                themeManualRef.current = true;
-                setTheme(t);
-              }}
-              title={t === "paper" ? "纸白" : t === "sepia" ? "护眼" : "夜间"}
-            >
-              {t === "paper" ? "纸" : t === "sepia" ? "护" : "夜"}
-            </button>
-          ))}
-        </div>
-      </div>
 
       <div className="paper-split-wrap flex min-h-0 flex-1" ref={splitWrapRef}>
         {/* —— 大纲抽屉 —— */}
@@ -1373,9 +1145,23 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
                       <div className="paper-page-foot"><span>— {p.no} —</span></div>
                     </div>
                     <div className="paper-flip-face paper-flip-back" aria-hidden={!isFlipped}>
-                      <div className="paper-flip-back-label">PDF 原稿 · 第 {p.no} 页</div>
                       {pdfDoc && p.no <= pdfDoc.numPages ? (
-                        <PdfPageBack doc={pdfDoc} pageNo={p.no} active={isFlipped} />
+                        <OriginalPageView
+                          root={root}
+                          rel={rel}
+                          page={p.no}
+                          quote={originalFocus?.page === p.no ? originalFocus.quote : undefined}
+                          focusToken={originalFocus?.page === p.no ? originalFocus : null}
+                          doc={pdfDoc}
+                          active={isFlipped}
+                          variant="card"
+                          onExpand={() =>
+                            setExpandedOriginal({
+                              page: p.no,
+                              quote: originalFocus?.page === p.no ? originalFocus.quote : undefined,
+                            })
+                          }
+                        />
                       ) : (
                         <div className="flip-back-message">
                           {assetError
@@ -1528,14 +1314,15 @@ export default function PaperReader({ md, root, rel, onRebuildPages, onCompleteF
         />
       )}
 
-      {originalPage && (
+      {expandedOriginal && (
         <OriginalPageLightbox
           root={root}
           rel={rel}
-          page={originalPage.page}
-          quote={originalPage.quote}
-          pdfRel={pdfRel}
-          onClose={() => setOriginalPage(null)}
+          page={expandedOriginal.page}
+          quote={expandedOriginal.quote}
+          doc={pdfDoc}
+          focusToken={expandedOriginal}
+          onClose={() => setExpandedOriginal(null)}
         />
       )}
 

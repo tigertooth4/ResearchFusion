@@ -938,6 +938,10 @@ function askMobileNoteComment(sel: MobileSelection): Promise<string | null> {
 
 async function copySelectionCite(sel: MobileSelection): Promise<void> {
   const text = `${sel.quote} (${sel.slug}#${sel.anchor})`;
+  await copyText(text, "已复制引文");
+}
+
+async function copyText(text: string, toast: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -950,7 +954,27 @@ async function copySelectionCite(sel: MobileSelection): Promise<void> {
     document.execCommand("copy");
     area.remove();
   }
-  showMobileToast("已复制引文");
+  showMobileToast(toast);
+}
+
+/** 与桌面 Tabler 线性图标同款；iPad 选区工具条只保留图标，`title`/`aria-label` 保留完整含义。 */
+const SELECTION_ICON_PATHS: Record<string, string> = {
+  highlight: '<path d="M3 19h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M12.5 5.5l4 4"/><path d="M4.5 13.5l4 4"/><path d="M21 15v4h-8l4 -4l4 0"/>',
+  note: '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/><path d="M16 19h6"/><path d="M19 16v6"/>',
+  ai: '<path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/>',
+  copy: '<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/>',
+  copyText: '<path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2"/><path d="M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2"/>',
+  lookup: '<path d="M19 4v16h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12"/><path d="M19 16h-12a2 2 0 0 0 -2 2"/><path d="M9 8h6"/>',
+  searchWeb: '<path d="M21 12a9 9 0 1 0 -9 9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h7.9"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a16.984 16.984 0 0 1 2.574 8.62"/><path d="M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M20.2 20.2l1.8 1.8"/>',
+  translate: '<path d="M9 6.371c0 4.418 -2.239 6.629 -5 6.629"/><path d="M4 6.371h7"/><path d="M5 9c0 2.144 2.252 3.908 6 4"/><path d="M12 20l4 -9l4 9"/><path d="M19.1 18h-6.2"/><path d="M6.694 3l.793 .582"/>',
+  share: '<path d="M3 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M15 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M8.7 10.7l6.6 -3.4"/><path d="M8.7 13.3l6.6 3.4"/>',
+  speak: '<path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/>',
+  original: '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M5 12v-7a2 2 0 0 1 2 -2h7l5 5v4"/><path d="M5 21h14"/><path d="M5 18h14"/><path d="M5 15h14"/>',
+  close: '<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>',
+};
+
+function selectionIconSvg(kind: string): string {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SELECTION_ICON_PATHS[kind] ?? ""}</svg>`;
 }
 
 function showSelectionToolbar(): void {
@@ -963,18 +987,26 @@ function showSelectionToolbar(): void {
   bar.id = "rf-mobile-sel-toolbar";
   bar.className = "rf-mobile-sel-toolbar";
   bar.setAttribute("role", "toolbar");
-  const labels: [string, string][] = [
-    ["highlight", "划线"],
-    ["note", "加笔记"],
-    ["ai", "问 AI"],
-    ["copy", "复制引用"],
-    ["original", "看原页"],
+  const labels: [string, string, string][] = [
+    ["highlight", "划线", "highlight"],
+    ["note", "加笔记", "note"],
+    ["ai", "问 AI", "ai"],
+    ["copy", "复制引用", "copy"],
+    ["original", "看原页", "original"],
+    ["copyText", "拷贝", "copyText"],
+    ["lookup", "查询", "lookup"],
+    ["translate", "翻译", "translate"],
+    ["searchWeb", "搜索", "searchWeb"],
+    ["share", "分享", "share"],
+    ["speak", "朗读", "speak"],
   ];
-  for (const [action, label] of labels) {
+  for (const [action, label, icon] of labels) {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.action = action;
-    button.textContent = label;
+    button.innerHTML = selectionIconSvg(icon);
+    button.setAttribute("aria-label", label);
+    button.title = label;
     button.addEventListener("pointerdown", (event) => event.preventDefault());
     button.addEventListener("click", (event) => {
       event.preventDefault();
@@ -986,8 +1018,9 @@ function showSelectionToolbar(): void {
   const close = document.createElement("button");
   close.type = "button";
   close.className = "rf-mobile-sel-close";
-  close.textContent = "×";
+  close.innerHTML = selectionIconSvg("close");
   close.setAttribute("aria-label", "关闭选区工具条");
+  close.title = "关闭";
   close.addEventListener("pointerdown", (event) => event.preventDefault());
   close.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1078,6 +1111,22 @@ async function runSelectionAction(action: string, sel: MobileSelection, button: 
     await copySelectionCite(sel);
     removeSelectionToolbar();
     window.getSelection()?.removeAllRanges();
+    return;
+  }
+  if (action === "copyText") {
+    await copyText(sel.quote, "已复制选区文字");
+    removeSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+    return;
+  }
+  if (action === "lookup" || action === "translate" || action === "searchWeb" || action === "share" || action === "speak") {
+    try {
+      await readerAction<void>(action, { quote: sel.quote });
+      removeSelectionToolbar();
+      window.getSelection()?.removeAllRanges();
+    } catch (error) {
+      showMobileToast(`${action === "lookup" ? "查询" : action === "translate" ? "翻译" : action === "searchWeb" ? "搜索" : action === "share" ? "分享" : "朗读"}失败：${readerErrorText(error)}`);
+    }
     return;
   }
   if (action === "original") {

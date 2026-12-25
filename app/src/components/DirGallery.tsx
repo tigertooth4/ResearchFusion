@@ -292,6 +292,15 @@ export default function DirGallery(props: Props) {
   // v0.13.0：PaperRead 借鉴 Phase 1 —— 新笔记按类型生成固定章节骨架
   const [noteKinds, setNoteKinds] = useState<NoteTemplate[]>([]);
   const [noteKind, setNoteKind] = useState("concept");
+  // v0.13.4：Tauri 的 WKWebView 不弹 window.prompt，新建笔记/文件改为应用内输入框。
+  const [createDraft, setCreateDraft] = useState<{
+    mode: "template" | "blank";
+    templateKind?: string;
+    templateLabel?: string;
+    name: string;
+    busy: boolean;
+    error?: string;
+  } | null>(null);
   useEffect(() => {
     let dead = false;
     noteTemplates()
@@ -903,6 +912,38 @@ export default function DirGallery(props: Props) {
     </button>
   );
 
+  const submitCreateDraft = async () => {
+    if (!createDraft || createDraft.busy) return;
+    const clean = createDraft.name
+      .trim()
+      .replace(/[\\/:*?"<>|]/g, " ")
+      .replace(/\.md$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) {
+      setCreateDraft({ ...createDraft, error: "请输入名称" });
+      return;
+    }
+    const fname = `${clean}.md`;
+    const rel = dirRel ? `${dirRel}/${fname}` : fname;
+    setCreateDraft({ ...createDraft, busy: true, error: undefined });
+    try {
+      const body =
+        createDraft.mode === "template"
+          ? await noteTemplateSkeleton(createDraft.templateKind ?? "concept", clean)
+          : "";
+      await projWrite(root, rel, body);
+      await stampImportedMetadata(root, rel, kindForRel(rel), false);
+      setCreateDraft(null);
+      onMutate();
+      onOpenFile(rel);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setCreateDraft({ ...createDraft, busy: false, error: msg });
+      onError(`${createDraft.mode === "template" ? "新建模板笔记失败" : "新建失败"}：${msg}`);
+    }
+  };
+
   return (
     <div className="relative flex h-full min-h-0 flex-col" aria-label="Bundle 陈列">
       {/* 工具条：左内边距 40px，让位绝对定位的侧栏展开/收起按钮（与 .notion-tabs 同口径） */}
@@ -959,11 +1000,11 @@ export default function DirGallery(props: Props) {
           </button>
         )}
         <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>{baseNodes.length} 项</span>
-        <div className="flex items-center rounded-md border p-0.5" style={{ borderColor: "var(--hairline)" }}>
+        <div className="dir-gallery-viewswitch shrink-0" style={{ borderColor: "var(--hairline)" }}>
           {(["list", "cards"] as const).map((v) => (
             <button
               key={v}
-              className="rounded px-2 py-0.5 text-[11px]"
+              className="dir-gallery-viewswitch-btn"
               style={view === v ? { background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent)" } : { color: "var(--ink-secondary)" }}
               onClick={() => persistView({ view: v })}
               title={v === "list" ? "列表显示" : "卡片显示"}
@@ -989,8 +1030,7 @@ export default function DirGallery(props: Props) {
           </button>
         )}
         <button
-          className="rounded-md border px-2 py-0.5 text-[11px]"
-          style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+          className="dir-gallery-tool shrink-0"
           onClick={() => void importFilesIntoDir(root, dirRel, pdfEngine, hooks)}
           title="把 PDF/图像文件导入此目录（自动渲染为 Markdown）"
         >
@@ -999,8 +1039,7 @@ export default function DirGallery(props: Props) {
         {noteKinds.length > 0 && (
           <>
             <select
-              className="rounded-md border px-1 py-0.5 text-[11px]"
-              style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+              className="dir-gallery-tool shrink-0"
               value={noteKind}
               onChange={(e) => setNoteKind(e.target.value)}
               title="选择新笔记的类型：会生成对应章节骨架（type 写入 frontmatter）"
@@ -1013,25 +1052,16 @@ export default function DirGallery(props: Props) {
               ))}
             </select>
             <button
-              className="rounded-md border px-2 py-0.5 text-[11px]"
-              style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+              className="dir-gallery-tool shrink-0"
               onClick={() => {
                 const t = noteKinds.find((x) => x.kind === noteKind) ?? noteKinds[0];
-                const title = window.prompt(`新建「${t.label}」笔记标题（也是文件名）：`, "");
-                if (!title?.trim()) return;
-                const fname = title.trim().replace(/[\\/:*?"<>|]/g, " ").trim() + ".md";
-                const rel = dirRel ? `${dirRel}/${fname}` : fname;
-                void (async () => {
-                  try {
-                    const body = await noteTemplateSkeleton(t.kind, title.trim());
-                    await projWrite(root, rel, body);
-                    await stampImportedMetadata(root, rel, kindForRel(rel), false);
-                    onMutate();
-                    onOpenFile(rel);
-                  } catch (e) {
-                    onError(`新建模板笔记失败：${e instanceof Error ? e.message : String(e)}`);
-                  }
-                })();
+                setCreateDraft({
+                  mode: "template",
+                  templateKind: t.kind,
+                  templateLabel: t.label,
+                  name: "",
+                  busy: false,
+                });
               }}
               title={`按「${noteKinds.find((x) => x.kind === noteKind)?.label ?? ""}」章节骨架创建研究笔记`}
             >
@@ -1040,23 +1070,8 @@ export default function DirGallery(props: Props) {
           </>
         )}
         <button
-          className="rounded-md border px-2 py-0.5 text-[11px]"
-          style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
-          onClick={() => {
-            const name = window.prompt("新建 Markdown 文件名（如 想法.md）：", "");
-            if (!name?.trim()) return;
-            const rel = dirRel ? `${dirRel}/${name.trim()}` : name.trim();
-            void (async () => {
-              try {
-                await projWrite(root, rel, "");
-                await stampImportedMetadata(root, rel, kindForRel(rel), false);
-                onMutate();
-                onOpenFile(rel);
-              } catch (e) {
-                onError(`新建失败：${e instanceof Error ? e.message : String(e)}`);
-              }
-            })();
-          }}
+          className="dir-gallery-tool shrink-0"
+          onClick={() => setCreateDraft({ mode: "blank", name: "", busy: false })}
           title="在此目录新建 Markdown 文件"
         >
           新建文件
@@ -1382,6 +1397,75 @@ export default function DirGallery(props: Props) {
             </div>
           </div>
         </aside>
+      )}
+
+      {createDraft && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !createDraft.busy) setCreateDraft(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !createDraft.busy) {
+              e.stopPropagation();
+              setCreateDraft(null);
+            }
+          }}
+        >
+          <form
+            className="w-full max-w-[420px] rounded-xl border p-4 shadow-2xl"
+            style={{ borderColor: "var(--hairline)", background: "var(--bg-card)" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={createDraft.mode === "template" ? "新建模板笔记" : "新建 Markdown 文件"}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitCreateDraft();
+            }}
+          >
+            <p className="text-[14px] font-semibold" style={{ color: "var(--ink)" }}>
+              {createDraft.mode === "template"
+                ? `新建「${createDraft.templateLabel ?? "研究"}」笔记`
+                : "新建 Markdown 文件"}
+            </p>
+            <p className="mt-1 text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+              位置：{dirRel || "项目根目录"}；名称也是文件名，自动补 .md。
+            </p>
+            <input
+              autoFocus
+              className="mt-3 w-full rounded-md border px-2 py-1.5 text-[13px] outline-none focus:ring-1"
+              style={{ borderColor: "var(--hairline)", background: "var(--bg)", color: "var(--ink)" }}
+              value={createDraft.name}
+              disabled={createDraft.busy}
+              placeholder={createDraft.mode === "template" ? "例如：Schouten 括号的局部性" : "例如：想法.md"}
+              onChange={(e) => setCreateDraft({ ...createDraft, name: e.target.value, error: undefined })}
+            />
+            {createDraft.error && (
+              <p role="alert" className="mt-2 text-[11px]" style={{ color: "#c2410c" }}>
+                {createDraft.error}
+              </p>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border px-3 py-1 text-[12px]"
+                style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+                disabled={createDraft.busy}
+                onClick={() => setCreateDraft(null)}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="rounded-md px-3 py-1 text-[12px] font-medium"
+                style={{ background: "var(--accent)", color: "var(--bg)" }}
+                disabled={createDraft.busy}
+              >
+                {createDraft.busy ? "创建中…" : "创建"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

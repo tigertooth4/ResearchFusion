@@ -352,7 +352,7 @@ struct PadSidebarToolbar: ViewModifier {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: control.action) {
                         Image(systemName: control.collapsed ? "sidebar.left" : "sidebar.right")
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.system(size: 17, weight: .medium))
                             .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
                     }
@@ -914,6 +914,8 @@ struct HomeView: View {
                 }
             )
         }
+        // 文件树侧栏同样不需要系统默认的收起按钮：详情列已有我们自己的 PadSidebarToolbar。
+        .toolbar(removing: .sidebarToggle)
         .background(Color(uiColor: .secondarySystemBackground))
     }
 
@@ -967,8 +969,8 @@ struct HomeView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .bold))
-                        .frame(width: 30, height: 30)
+                        .font(.system(size: 16, weight: .bold))
+                        .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .menuOrder(.fixed)
@@ -977,7 +979,10 @@ struct HomeView: View {
             }
             .padding(.leading, 14)
             .padding(.trailing, 37) // 与「全部项目」分区头的加号对齐
-            .padding(.vertical, 12)
+            // 详情列导航栏的 44pt 侧栏按钮已占满导航栏高度（中心在安全区上方约 64pt）。
+            // 这里不能留顶部 12pt，否则 RF / 更多两圆比右侧按钮低 12pt，三者没有水平对齐。
+            .padding(.top, 0)
+            .padding(.bottom, 12)
             // v0.8.1：筛选框从系统 searchable（会顶到 RF 行上方）改为自绘，
             // 顺序为 RF 行 → 筛选框 → 分区列表（用户定案）。
             HStack(spacing: 7) {
@@ -1848,7 +1853,7 @@ private struct BrandMark: View {
         Text("RF")
             .font(.system(size: 15, weight: .heavy, design: .rounded))
             .foregroundStyle(.white)
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
             .background(
                 LinearGradient(
                     colors: [

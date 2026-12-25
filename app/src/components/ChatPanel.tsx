@@ -355,7 +355,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   };
 
   /** v0.13.0（PaperRead 借鉴 Phase 1）：证明体检 → AI 提案箱。 */
-  const runProofAudit = async () => {
+  const runProofAudit = async (focusOverride?: string) => {
     if (busy || !projectOpen) return;
     const doc = getActiveDoc?.();
     if (!doc) {
@@ -372,8 +372,7 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
       setStatus("请先在设置中配置 LLM（Base URL / API Key / 模型）");
       return;
     }
-    const focus = window.prompt("证明体检的特别焦点（可留空，例如：定理 2.3 的证明第 3 步）", "");
-    if (focus === null) return;
+    const focus = focusOverride ?? "";
     setBusy(true);
     setStatus(`正在做证明体检：${doc.name}…`);
     try {
@@ -386,6 +385,16 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
       setBusy(false);
     }
   };
+
+  // v0.13.5：统一阅读工具栏的「体检」已用应用内对话框收集焦点，这里只负责执行。
+  useEffect(() => {
+    const onProofAudit = (ev: Event) => {
+      const focus = (ev as CustomEvent<{ focus?: string }>).detail?.focus;
+      void runProofAudit(typeof focus === "string" ? focus : undefined);
+    };
+    window.addEventListener("rf-proof-audit", onProofAudit);
+    return () => window.removeEventListener("rf-proof-audit", onProofAudit);
+  }, [runProofAudit]);
 
   /** v0.13.1（PaperRead 借鉴 M1）：按六类模板 AI 起草研究笔记 → AI 提案箱。 */
   const runNoteDraft = async () => {

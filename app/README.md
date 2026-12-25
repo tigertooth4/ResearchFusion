@@ -3,13 +3,62 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.2，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.6，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.3（2026-12-25）
+## 当前版本：v0.13.10（2026-12-25）
+
+### 画廊工具条同高 / 阅读模式查找 / iPad 左栏系统按钮（v0.13.10 / iOS v0.9.5）
+
+- 桌面目录画廊顶栏统一为 28px 高：列表/卡片分段控件外层 `.dir-gallery-viewswitch`（28px，内层按钮 22px）、导入文件/模板笔记/新建文件 `.dir-gallery-tool`（28px），不再各用一套 padding/border class。
+- 阅读模式也支持 Cmd+F 查找：`EditorPane.tsx` 的查找栏抽成 `mdFindBar`，连续阅读和分页阅读共用同一个查找层（只保留查找、计数、上下跳、Cmd+G/Esc，不显示替换输入框）；切换 view/标签时清除高亮；重写 `runFind` 按每个文本节点用 DocumentFragment 包裹每个真实命中（校验计数），`gotoFindHit` 触发计数重渲染，打开已有查询时立即重新高亮。
+- iPad：`HomeView.swift` 的 `padFileTreeSidebar` 加 `.toolbar(removing: .sidebarToggle)`，打开项目后左栏不再出现系统隐藏侧栏按钮。
+- 验证：Playwright 连续/分页阅读 Cmd+F、计数与上下跳、多命中与 Cmd+G、切换视图清空高亮、preview 查找/替换均通过；`tsc --noEmit`、`npm run build`（2.07s）、`npm run test:math` 全过；`cargo test -- --test-threads=1` 405 passed / 0 failed / 4 ignored；`npm run tauri build` 成功（30.19 MiB）；iPad `xcodebuild` 设备构建 **BUILD SUCCEEDED**。
+
+## 当前版本：v0.13.9（2026-12-25）
+
+### Markdown 基本编辑命令（v0.13.9）
+
+- 渲染编辑页面的「页面操作」菜单新增「编辑」组：查找 / 替换（⌘F）、撤销（⌘Z）、重做（⇧⌘Z）、剪切（⌘X）、复制（⌘C）、粘贴（⌘V）、全选（⌘A）；菜单打开与点击时保持选区，操作后恢复编辑区焦点。
+- 源码模式：查找 / 替换打开 CodeMirror 搜索面板；撤销 / 重做统一走 CodeMirror 历史（菜单、⌘Z、⇧⌘Z / ⌘Y）；复制、剪切、粘贴、全选直接操作 CM selection / 文档。
+- 渲染编辑：⌘Z / ⇧⌘Z 与页面菜单统一走 CodeMirror 历史；修复预览编辑用 DOM 输入后 undo 不重绘，以及预览 → CM 的全量同步破坏 redo 栈；只读视图保留复制 / 全选并提示切到可编辑模式。
+- 验证：`tsc --noEmit`、`npm run build`（2.15s）、`npm run test:math` 全过；Playwright 17 项渲染编辑 + 13 项源码编辑断言全过；`cargo test -- --test-threads=1` 405 passed / 0 failed / 4 ignored。`npm run tauri build` 成功并替换桌面 app 为 v0.13.9。
+
+## 当前版本：v0.13.8（2026-12-25）
+
+### 阅读选区工具条图标化（v0.13.8）
+
+- `SelectionToolbar.tsx` 的 5 个按钮改为与全站一致的 Tabler 线性图标：划线高亮 / 加笔记 / 问 AI / 复制引用 / 看原页；`title` 与 `aria-label` 保留完整中文含义，复制成功后图标切换为对勾。按钮统一 28×28，工具条由 290×42 收窄至 160×38（无「看原页」时 130）。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1`（405 passed / 4 ignored）全过；Playwright 实测 5 个按钮均为单 SVG 图标、28×28、无页面错误，复制引用仍写入剪贴板并显示「✓ 已复制」。`npm run tauri build` 成功（30.19 MiB），已替换 `/Applications/ResearchFusion.app` 并重启为 v0.13.8（PID 10303）。
+
+### 翻牌原页高度修复（v0.13.7）
+
+- 修复桌面阅读器页面缩放不是 100% 时，翻到 PDF 原页后页面二次缩小、显得高度过低的问题。`.paper-scroll` 带 CSS `zoom: pageZoom`，`OriginalPageView` 原来用 `getBoundingClientRect().width` 计算可用宽度，得到的是已经乘过 zoom 的宽度，再把 stage 放在同一个 zoom 里就缩了第二次；现改用 `clientWidth`（布局像素，不受 CSS zoom 影响）并扣除 padding。
+- 验证：Playwright 在页面缩放 83% / 100% / 120% / 144% 下依次翻面，stage 可见宽与 `.opv-scroll` 宽对齐（552.5 / 552.7、664 / 664、798 / 797.6、957.6 / 957.9 px；修前 83% 时 stage 仅 460px）。`tsc --noEmit`、`npm run build`、`npm run test:math` 全部通过；`cargo test -- --test-threads=1` → 405 passed / 0 failed / 4 ignored；`npm run tauri build` 成功（1m55s，30.19 MiB），`/Applications/ResearchFusion.app` 已替换并启动为 v0.13.7（PID 85815）。
+
+### 原页查看并入翻牌卡片（v0.13.6）
+
+- 移除 `ReaderToolbar` 的「原页」按钮和 `paperChrome.originalPage` 状态；md 阅读模式下每页右上角的翻牌成为原页唯一入口，选区工具条「看原页」也不再到旧灯箱。
+- 新增 `OriginalPageView.tsx`：翻面与全屏共用同一个查看器（PaperReader 已加载的 `PDFDocumentProxy` 高 DPI 渲染、50%–300% 缩放、拖动/滚轮平移、`layout.json` / `.rfocr.provider.jsonl` 坐标框匹配与居中、无坐标降级提示）。卡片内放大到 >100% 时锁定视口高度并在卡片内平移；全屏由 `OriginalPageLightbox.tsx` 外壳复用同一组件（Esc / 背景 / 关闭）。
+- 选区「看原页」直接翻到目标页并带入选段，通过版面坐标居中框选；翻回 Markdown 时清理对应页的选区原页状态。删除已失效的旧 `.op-lb-*` 样式。
+- 验证：`tsc --noEmit`、`npm run build`（2.31s）、`npm run test:math` 通过；Playwright 实测无「原页」工具栏按钮，翻面显示「PDF 原稿 · 第 1 页」，放大至 132%（stage 877px、scroll 视口 664px、锁高 858px），全屏打开 / Esc 关闭，选区「看原页」直接翻到目标页，均无 pageerror。`cargo test -- --test-threads=1` → 405 passed / 0 failed / 4 ignored；`npm run tauri build` 成功（30.19 MiB），`/Applications/ResearchFusion.app` 已替换为 0.13.6 并启动（PID 83144）。
+
+
+### 桌面统一阅读工具栏（v0.13.5）
+
+- 照 iPad 阅读顶栏把桌面阅读控件收拢成一条：PaperReader 原来的 `.paper-toolbar` 与 `notion-pathbar` 里重复的视图按钮合并为 `EditorPane` 内的 `ReaderToolbar`（`ReaderToolbar.tsx`），并新增 `usePaperChrome` 把主题、字号、页面缩放、大纲、页码、折叠、并排/笔记抽屉/原页灯箱状态从 PaperReader 提升到 EditorPane，工具栏和阅读体共享同一份真源。工具栏固定于标签栏下方：左起「目录 / 笔记 / 研究 / 体检 / 原页 / 并排 / 重建分页 / 补全信息」→ 编辑/阅读 → 页面/连续 → 缩放/全折 → 字号 → 纸/护/夜 → 页码/更多；长屏单行，较窄窗口用容器查询压缩间距并自动折成两行，不横向滚动。前一版重构中一度漏掉的「重建分页」「补全信息」已恢复为工具栏按钮。
+- 「体检」改为工具栏内的应用内对话（填写特别焦点后 `rf-proof-audit` → App 展开 AI 面板、ChatPanel 运行 `proofAudit`），不再依赖 WKWebView 里不可用的 `window.prompt`。研究菜单通过 `rf-open-research` 通知 StatusBar 打开阅读路径 / 对照矩阵 / 研究看板窗口。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`（2.67s）与 `npm run test:math` 全过；`cargo test -- --test-threads=1` → 405 passed / 0 failed / 4 ignored；Playwright 1440 宽单行 38px（内容无横向溢出），1000 与 760 宽自动两行 63px，无 pageerror。`npm run tauri build` 成功（30.19 MiB），`/Applications/ResearchFusion.app` 已替换为 0.13.5 并已重启加载新界面。
+
+### 目录画廊新建笔记修复（v0.13.4）
+
+- Tauri 的 WKWebView 不支持 `window.prompt`，导致目录画廊的「+ 模板笔记」和「新建文件」点击后无输入框可用。两处改为应用内 `role="dialog"` 表单（自动聚焦、Enter 创建、Esc/遮罩取消、错误就地显示）；保留模板选择与 frontmatter 补齐逻辑，并自动去掉重复的 `.md` 后缀。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；浏览器演示实点「新建文件」→ 填写名称 → 创建 → 新标签打开，无 pageerror。另构建 v0.13.4 桌面 app。
+
+### PaperRead 借鉴收尾：证据落盘、统一任务与混合检索（v0.13.3）
 
 ### PaperRead 借鉴收尾：证据落盘、统一任务与混合检索（v0.13.3）
 

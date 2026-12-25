@@ -264,6 +264,49 @@ body {
   cursor: default;
 }
 
+/* 目录画廊顶栏：和同排 28px 的图标按钮保持同一高度（列表/卡片分组、导入/模板/新建及类型下拉） */
+.dir-gallery-tool {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-control);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dir-gallery-tool:hover {
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+
+.dir-gallery-viewswitch {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-control);
+}
+
+.dir-gallery-viewswitch-btn {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .native-field {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-control);
@@ -880,7 +923,6 @@ strong[data-hl-label] {
 .fusion-note-body { font-size: 0.92em; color: var(--ink); }
 .fusion-note-body p { margin: 0.35em 0; }
 
-
 /* ===== 论文阅读模式（resomark 风格分页排版） ===== */
 
 .paper-reader {
@@ -1162,9 +1204,8 @@ strong[data-hl-label] {
   border: 1px solid var(--paper-hairline);
   background: var(--paper-card);
 }
-.paper-flip-back .flip-pdf-page { min-height: 0; flex: 1; padding: 28px 0 4px; }
-.paper-flip-back .flip-pdf-page canvas { max-height: 100%; object-fit: contain; }
-.paper-flip-back-label { position: absolute; z-index: 2; top: 7px; left: 10px; color: var(--paper-ink-2); font-size: 10px; }
+.paper-flip-back > .opv { flex: 1 1 auto; min-height: 0; }
+.paper-flip-back > .opv > .opv-bar { padding-right: 50px; }
 .paper-flip-back-foot { flex: none; margin: 0 0 8px; padding-top: 6px; }
 .paper-flip-toggle {
   position: absolute;
@@ -1883,7 +1924,6 @@ a.xref { text-decoration: none; }
 .chat-md th, .chat-md td { border: 1px solid var(--hairline); padding: 3px 8px; }
 .chat-md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 
-
 /* Notion workspace */
 .notion-app {
   display: grid;
@@ -2426,6 +2466,14 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
   color: var(--accent, #8a6d3b);
 }
 .rf-seltb-btn:disabled { opacity: 0.55; cursor: default; }
+.rf-seltb-btn.rf-seltb-icon {
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
 
 /* —— v0.13.0 Phase 1（2.2）：阅读器右侧笔记抽屉 —— */
 .paper-reader { position: relative; }
@@ -2609,7 +2657,127 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 }
 .note-drawer-proposal { border-style: dashed; }
 
-/* —— v0.13.1 Phase 2（2.3）：PDF 原页灯箱（滚轮缩放 / 拖动平移 / layout 框选） —— */
+/* —— v0.13.6：原页查看并入翻页卡片；全屏只是同款 OriginalPageView 的壳 —— */
+.opv {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+.opv-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--paper-hairline, rgba(120, 100, 60, 0.18));
+  background: var(--paper-card, #fbf8f1);
+  color: var(--paper-ink-2, #6c5c44);
+  font-family: var(--ui-font, system-ui, sans-serif);
+  font-size: 11px;
+  line-height: 1.2;
+}
+.opv-title {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.opv-notice {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--paper-ink-2, #7a5b22);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.opv-spacer { flex: 1 1 auto; }
+.opv-btn {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--paper-hairline, rgba(120, 100, 60, 0.24));
+  border-radius: 6px;
+  background: var(--paper-card, #fffdf8);
+  color: var(--paper-ink, #3d3220);
+  font: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.opv-btn:hover { background: var(--paper-block-bg, #f0e8d7); }
+.opv-zoom {
+  min-width: 34px;
+  color: var(--paper-ink-2, #675741);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.opv-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+  background: color-mix(in srgb, var(--paper-block-bg, #dcd5c7) 72%, var(--paper-card, #fff));
+  cursor: grab;
+  touch-action: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.opv-scroll:active { cursor: grabbing; }
+.opv-stage {
+  position: relative;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 8px 30px rgba(40, 31, 18, 0.25);
+}
+.opv-canvas { display: block; width: 100%; height: auto; background: #fff; }
+.opv-overlay { position: absolute; inset: 0; pointer-events: none; }
+.opv-box {
+  position: absolute;
+  border: 2px solid #b45309;
+  border-radius: 3px;
+  background: rgba(250, 204, 21, 0.26);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55) inset;
+}
+.opv-message {
+  padding: 40px 16px;
+  color: var(--paper-ink-2, #5f5038);
+  font-family: var(--ui-font, system-ui, sans-serif);
+  font-size: 13px;
+  text-align: center;
+}
+.opv-on-canvas {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(255, 253, 248, 0.94);
+  box-shadow: 0 4px 18px rgba(40, 31, 18, 0.22);
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+}
+.op-lightbox .opv { flex: 1 1 auto; min-height: 0; }
+.op-lightbox .opv-bar {
+  padding: 8px 22px;
+  border-bottom: 1px solid rgba(82, 66, 36, 0.18);
+  background: #fbf8f1;
+  color: #675741;
+  font-size: 12px;
+}
+.op-lightbox .opv-scroll { padding: 22px; background: #dcd5c7; }
+.op-lightbox .opv-btn {
+  border-color: rgba(82, 66, 36, 0.22);
+  background: #fffdf8;
+  color: #3d3220;
+}
+.op-lightbox .opv-btn:hover { background: #f0e8d7; }
+.op-lightbox .opv-notice { color: #7a5b22; }
+.op-lightbox .opv-message { color: #5f5038; }
+
+/* —— v0.13.1 Phase 2（2.3）：原页全屏外壳（内容由 OriginalPageView 渲染） —— */
 .op-lightbox {
   position: fixed;
   inset: 0;
@@ -2646,14 +2814,6 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
   font-weight: 650;
   white-space: nowrap;
 }
-.op-lb-notice {
-  min-width: 0;
-  overflow: hidden;
-  color: #7a5b22;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .op-lb-spacer { flex: 1 1 auto; }
 .op-lb-btn {
   height: 26px;
@@ -2669,67 +2829,6 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 }
 .op-lb-btn:hover { background: #f0e8d7; }
 .op-lb-close { margin-left: 4px; }
-.op-lb-zoom {
-  width: 42px;
-  color: #675741;
-  font-size: 11px;
-  text-align: center;
-}
-.op-lb-scroll {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  padding: 22px;
-  background: #dcd5c7;
-  cursor: grab;
-  touch-action: none;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-.op-lb-scroll:active { cursor: grabbing; }
-.op-lb-stage {
-  position: relative;
-  margin: 0 auto;
-  background: #fff;
-  box-shadow: 0 8px 30px rgba(40, 31, 18, 0.25);
-}
-.op-lb-canvas {
-  display: block;
-  width: 100%;
-  height: auto;
-  background: #fff;
-}
-.op-lb-overlay {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.op-lb-box {
-  position: absolute;
-  border: 2px solid #b45309;
-  border-radius: 3px;
-  background: rgba(250, 204, 21, 0.26);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55) inset;
-}
-.op-lb-message {
-  padding: 40px 16px;
-  color: #5f5038;
-  font-family: var(--ui-font, system-ui, sans-serif);
-  font-size: 13px;
-  text-align: center;
-}
-.op-lb-on-canvas {
-  position: absolute;
-  top: 40%;
-  left: 50%;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: rgba(255, 253, 248, 0.94);
-  box-shadow: 0 4px 18px rgba(40, 31, 18, 0.22);
-  transform: translate(-50%, -50%);
-  white-space: nowrap;
-}
 .op-lb-foot {
   padding: 7px 12px;
   border-top: 1px solid rgba(82, 66, 36, 0.16);
@@ -2742,8 +2841,6 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 @media (max-width: 720px) {
   .op-lightbox { padding: 0; }
   .op-lb-window { width: 100vw; height: 100vh; border-radius: 0; }
-  .op-lb-notice { display: none; }
-  .op-lb-scroll { padding: 12px; }
 }
 
 /* v0.13.2 Phase 2（3.2）：主题对照矩阵 — 受管 7 列表格 */
@@ -2853,4 +2950,70 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.5;
+}
+
+/* ————————————————————————————————————————————————————————
+   v0.13.5：桌面统一阅读工具栏（照 iPad 顶栏收拢）
+   布局：左功能组 → 编辑/阅读 → 页面/连续 → 缩放 → 字号 → 主题 → 页码/更多。
+   窄容器自动折行，绝不横向滚动；旧 .paper-toolbar 保留给其他使用点，但 PaperReader 已不渲染它。
+   ———————————————————————————————————————————————————————— */
+.notion-editor-pane { container-type: inline-size; container-name: notion-editor-pane; }
+.reader-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  min-height: 38px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--ink-secondary);
+  font-size: 11px;
+}
+.reader-toolbar-group { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; }
+.reader-toolbar-sep { width: 1px; height: 16px; flex: 0 0 auto; background: var(--border); }
+.reader-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background-color .16s ease, color .16s ease, border-color .16s ease;
+}
+.reader-tb-btn:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
+.reader-tb-btn.is-on {
+  border-color: color-mix(in oklab, var(--accent) 38%, transparent);
+  background: color-mix(in oklab, var(--accent) 11%, transparent);
+  color: var(--accent);
+}
+.reader-tb-square { width: 27px; padding: 0; }
+.reader-tb-zoomval { min-width: 46px; padding: 0 4px; font-variant-numeric: tabular-nums; font-size: 10px; }
+.reader-tb-menu-wrap { position: relative; }
+.reader-tb-menu { position: absolute; z-index: 50; top: 29px; left: 0; min-width: 126px; padding: 4px 0; }
+.reader-toolbar-tail { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto; white-space: nowrap; }
+.reader-tb-pager { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.reader-tb-page-input { width: 42px; height: 24px; border-color: var(--border); border-radius: 6px; background: transparent; color: var(--ink); font-size: 11px; }
+.reader-tb-page-input:focus { border-color: var(--accent); }
+.reader-toolbar .paper-page-total { margin-right: 0; color: var(--ink-tertiary); font-size: 10px; }
+.reader-tb-ocr { gap: 5px; padding: 0 6px; }
+.reader-tb-ocr-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; }
+.reader-tb-more { font-size: 16px; line-height: 1; }
+.reader-tb-btn:focus-visible, .reader-tb-page-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@container notion-editor-pane (max-width: 1030px) {
+  .reader-toolbar { gap: 3px 4px; padding: 4px 8px; }
+  .reader-toolbar-group { gap: 3px; }
+  .reader-tb-btn { padding: 0 5px; font-size: 10.5px; }
+  .reader-tb-square { width: 25px; }
+  .reader-tb-zoomval { min-width: 42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-tb-btn { transition: none; }
 }

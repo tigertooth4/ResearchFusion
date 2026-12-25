@@ -2,6 +2,88 @@ import SwiftUI
 import WebKit
 import PDFKit
 import UniformTypeIdentifiers
+import AVFoundation
+import Translation
+
+/// v0.9.3：iPad 阅读器已经有自己的 HTML 选区工具条（划线 / 加笔记 / 问 AI / 复制引用 / 原页）。
+/// WKWebView 默认还会在选区上弹系统编辑菜单（拷贝 / 查找 / 翻译），两者位置重叠且系统菜单
+/// 在原生层拦截触摸，导致自定义按钮点不中。阅读器页面没有输入框，这里直接屏蔽系统编辑菜单。
+final class ReaderWebView: WKWebView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        false
+    }
+}
+
+/// v0.9.3：把系统选文菜单的「翻译」接进自定义选区工具条。
+@available(iOS 18.0, *)
+private struct ReaderTranslationView: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var translated = ""
+    @State private var errorText: String?
+    @State private var configuration: TranslationSession.Configuration?
+
+    private var targetLanguage: Locale.Language {
+        let containsHan = text.range(of: "\\p{Han}", options: .regularExpression) != nil
+        return Locale.Language(identifier: containsHan ? "en" : "zh-Hans")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(text)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    if let errorText {
+                        ContentUnavailableView(
+                            "无法翻译",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text(errorText)
+                        )
+                    } else if translated.isEmpty {
+                        ProgressView("正在翻译…")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("首次使用某个语言对时，系统会请求下载翻译语言包。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(translated)
+                            .font(.body)
+                            .textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = translated
+                        } label: {
+                            Label("拷贝译文", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle(targetLanguage.languageCode?.identifier == "en" ? "翻译为英文" : "翻译为中文")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .task {
+            configuration = TranslationSession.Configuration(source: nil, target: targetLanguage)
+        }
+        .translationTask(configuration) { session in
+            do {
+                try await session.prepareTranslation()
+                let response = try await session.translate(text)
+                translated = response.targetText
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+}
 
 /// 应用启动时预热 WebKit 内容进程，避免首次打开 Markdown 时等待进程冷启动。
 @MainActor
@@ -13,7 +95,7 @@ enum ReaderWebRuntime {
         guard let reader = Bundle.main.resourceURL?.appendingPathComponent("Reader", isDirectory: true) else { return }
         let configuration = WKWebViewConfiguration()
         configuration.suppressesIncrementalRendering = true
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+        let webView = ReaderWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
         webView.isHidden = true
         webView.loadFileURL(reader.appendingPathComponent("reader.html"), allowingReadAccessTo: reader)
         warmWebView = webView
@@ -107,7 +189,7 @@ struct MarkdownReaderView: UIViewRepresentable {
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: true
         ))
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = ReaderWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -170,6 +252,7 @@ struct MarkdownReaderView: UIViewRepresentable {
         private var isLoaded = false
         private var isRendering = false
         private var needsRender = true
+        private let speechSynthesizer = AVSpeechSynthesizer()
         /// v0.6.0：@引文点击回调（宿主层处理本地打开 / Zotero 拉取）
         var onCite: ((String) -> Void)?
 
@@ -425,9 +508,103 @@ struct MarkdownReaderView: UIViewRepresentable {
                     userInfo: info
                 )
                 replyHandler(nil, nil)
+            case "lookup":
+                guard let term = readerSelectionText(body) else {
+                    replyHandler("选区为空，无法查询。", nil)
+                    return
+                }
+                guard UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: term) else {
+                    replyHandler("系统词典中没有找到所选词条。", nil)
+                    return
+                }
+                let lookup = UIReferenceLibraryViewController(term: term)
+                guard presentReaderController(lookup) else {
+                    replyHandler("当前无法显示系统词典。", nil)
+                    return
+                }
+                replyHandler(nil, nil)
+            case "translate":
+                guard let term = readerSelectionText(body) else {
+                    replyHandler("选区为空，无法翻译。", nil)
+                    return
+                }
+                guard #available(iOS 18.0, *) else {
+                    replyHandler("系统翻译需要 iPadOS 18 或更新版本。", nil)
+                    return
+                }
+                let host = UIHostingController(rootView: ReaderTranslationView(text: term))
+                host.modalPresentationStyle = .formSheet
+                if let sheet = host.sheetPresentationController {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.prefersGrabberVisible = true
+                }
+                guard presentReaderController(host) else {
+                    replyHandler("当前无法显示系统翻译。", nil)
+                    return
+                }
+                replyHandler(nil, nil)
+            case "searchWeb":
+                guard let term = readerSelectionText(body),
+                      var components = URLComponents(string: "https://www.google.com/search") else {
+                    replyHandler("选区为空，无法搜索。", nil)
+                    return
+                }
+                components.queryItems = [URLQueryItem(name: "q", value: term)]
+                guard let url = components.url else {
+                    replyHandler("无法生成搜索链接。", nil)
+                    return
+                }
+                UIApplication.shared.open(url)
+                replyHandler(nil, nil)
+            case "share":
+                guard let term = readerSelectionText(body), let presenter = readerController() else {
+                    replyHandler("当前无法打开分享面板。", nil)
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: [term], applicationActivities: nil)
+                if let popover = activity.popoverPresentationController {
+                    popover.sourceView = presenter.view
+                    popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+                presenter.present(activity, animated: true)
+                replyHandler(nil, nil)
+            case "speak":
+                guard let term = readerSelectionText(body) else {
+                    replyHandler("选区为空，无法朗读。", nil)
+                    return
+                }
+                if speechSynthesizer.isSpeaking {
+                    speechSynthesizer.stopSpeaking(at: .immediate)
+                }
+                let utterance = AVSpeechUtterance(string: term)
+                utterance.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first ?? "en-US")
+                speechSynthesizer.speak(utterance)
+                replyHandler(nil, nil)
             default:
                 replyHandler("未知的阅读器动作：\(action)", nil)
             }
+        }
+
+        private func readerSelectionText(_ body: [String: Any]) -> String? {
+            let text = (body["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+
+        /// 阅读器所在的 SwiftUI 宿主最上层控制器，避开已有 sheet。
+        private func readerController() -> UIViewController? {
+            guard let root = webView?.window?.rootViewController else { return nil }
+            var controller = root
+            while let presented = controller.presentedViewController {
+                controller = presented
+            }
+            return controller
+        }
+
+        private func presentReaderController(_ controller: UIViewController) -> Bool {
+            guard let presenter = readerController() else { return false }
+            presenter.present(controller, animated: true)
+            return true
         }
 
         private static func renderPDFPageDataURL(url: URL, pageNumber: Int) -> String {

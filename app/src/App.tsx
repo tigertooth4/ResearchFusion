@@ -172,6 +172,15 @@ export default function App() {
     window.addEventListener("rf-ask-ai", onAskAi);
     return () => window.removeEventListener("rf-ask-ai", onAskAi);
   }, []);
+  /** v0.13.5：统一工具栏「体检」→ 展开 AI 面板（ChatPanel 监听同一事件运行体检）。 */
+  useEffect(() => {
+    const onProofAudit = () => {
+      setChatCollapsed(false);
+      setChatFocusSignal((n) => n + 1);
+    };
+    window.addEventListener("rf-proof-audit", onProofAudit);
+    return () => window.removeEventListener("rf-proof-audit", onProofAudit);
+  }, []);
   /** v0.13.0 Phase 1（2.2）：笔记抽屉里的 AI 提案条目 → 打开全局提案箱审阅。 */
   useEffect(() => {
     const onOpenProposals = () => setProposalOpen(true);
