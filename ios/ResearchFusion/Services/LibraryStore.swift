@@ -134,6 +134,13 @@ final class LibraryStore: ObservableObject {
                 }
                 if touched { saveRecentPages() }
             }
+            // v0.13.13：启动时把旧的 `_research/` 迁到隐藏的 `.research/`（幂等）；
+            // 失败不阻塞启动，阅读路径读取仍会回退旧路径。
+            for project in projects {
+                if let root = try? repository.rootURL(for: project) {
+                    _ = CoreService.migrateResearchDirectory(rootPath: root.path)
+                }
+            }
         } catch {
             fatalError("无法建立 ResearchFusion 文档库：\(error.localizedDescription)")
         }

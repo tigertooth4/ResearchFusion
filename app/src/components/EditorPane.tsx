@@ -1767,7 +1767,7 @@ function PdfViewer({
             title="实际大小（100%）"
             onClick={() => zoomTo(1)}
           >
-            {fitW ? "适应宽度" : `${Math.round(zoom * 100)}%`}
+            100%
           </button>
           <button
             className={tbBtn}
@@ -2223,6 +2223,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   // v0.10.64：@ 文献补全弹窗（共享 store 订阅——源码模式的检测/按键在 CM 扩展层跑，不经 React）
   const atPopup = useSyncExternalStore(subscribeAtPopup, getAtPopup);
   const [pageInfo, setPageInfo] = useState<{ n: number; total: number } | null>(null);
+  /** 分页阅读（readMode）里 PaperReader 当前可见的页；底部翻页器在阅读模式用这个，而不是隐藏源码光标所在页。 */
+  const [readPage, setReadPage] = useState(1);
   // 大纲导航：标题列表 + 展开态（仅展开时随输入增量重算）
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -3618,14 +3620,60 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     return max || 1;
   }, [readMd]);
   const paperHasPages = useMemo(() => /<!--\s*page\s+\d+\s+of\s+\d+\s*-->/i.test(readMd), [readMd]);
+  const bottomPageInfo = readMode
+    ? paperHasPages
+      ? { n: Math.min(Math.max(readPage, 1), paperPageTotal), total: paperPageTotal }
+      : null
+    : pageInfo;
 
   /** 工具栏页码跳转：直接滚到 PaperReader 的对应页。 */
   const gotoPaperPage = (n: number) => {
     const sc = readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll");
     if (!sc || !Number.isFinite(n) || n < 1 || n > paperPageTotal) return;
     sc.querySelector<HTMLElement>(`.paper-page[data-page-no="${n}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setReadPage(n);
     paperChrome.setPageInput("");
   };
+
+  // 分页阅读时，pageInfo 不会随 PaperReader 滚动更新（它只看隐藏的 CodeMirror 光标）。
+  // 用可见页的几何位置维护底部页码，底部左右箭头才能针对当前正在看的页翻页。
+  useEffect(() => {
+    if (!readMode) return;
+    const sc = readWrapRef.current?.querySelector<HTMLElement>(".paper-scroll");
+    if (!sc) return;
+    let raf = 0;
+    const pick = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const pages = Array.from(sc.querySelectorAll<HTMLElement>(".paper-page[data-page-no]"));
+        if (!pages.length) return;
+        let n = Number(pages[0].dataset.pageNo) || 1;
+        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4) {
+          // 最后一页通常不够高，滚到底时页顶到不了顶部；到底就读作末页，
+          // 否则页码跳转末页后会被中途的页抢回前一页。
+          n = Number(pages[pages.length - 1].dataset.pageNo) || n;
+        } else {
+          // 页顶越过滚动区上缘（留一点容差）即算进入该页；滚动到页首后
+          // 页码就稳定显示输入的页，而不会被上一页的页面中心判成上一页。
+          const line = sc.getBoundingClientRect().top + Math.min(96, sc.clientHeight * 0.2);
+          for (const page of pages) {
+            const rect = page.getBoundingClientRect();
+            if (rect.top > line) break;
+            n = Number(page.dataset.pageNo) || n;
+          }
+        }
+        setReadPage((cur) => (cur === n ? cur : n));
+      });
+    };
+    pick();
+    sc.addEventListener("scroll", pick, { passive: true });
+    window.addEventListener("resize", pick);
+    return () => {
+      sc.removeEventListener("scroll", pick);
+      window.removeEventListener("resize", pick);
+      cancelAnimationFrame(raf);
+    };
+  }, [readMode, active, readMd, paperPageTotal]);
 
   /** 工具栏折叠全部：与 PaperReader 原来的折叠键/存储格式保持一致。 */
   const foldAllPaper = (fold: boolean) => {
@@ -4402,18 +4450,30 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             </div>
           </div>
         )}
-        {!isMediaTab && pageInfo && (
+        {!isMediaTab && bottomPageInfo && (
           <div
             className="card absolute bottom-3 right-3 flex items-center gap-0.5 px-1.5 py-0.5 text-[11px]"
             style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
           >
-            <button className="btn-ghost px-1" title="上一页锚点" onClick={() => gotoPage(-1)}>
+            <button
+              className="btn-ghost px-1 disabled:opacity-40"
+              title="上一页"
+              aria-label="上一页"
+              disabled={bottomPageInfo.n <= 1}
+              onClick={() => (readMode ? gotoPaperPage(bottomPageInfo.n - 1) : gotoPage(-1))}
+            >
               ◀
             </button>
             <span>
-              第 {pageInfo.n} / {pageInfo.total} 页
+              第 {bottomPageInfo.n} / {bottomPageInfo.total} 页
             </span>
-            <button className="btn-ghost px-1" title="下一页锚点" onClick={() => gotoPage(1)}>
+            <button
+              className="btn-ghost px-1 disabled:opacity-40"
+              title="下一页"
+              aria-label="下一页"
+              disabled={bottomPageInfo.n >= bottomPageInfo.total}
+              onClick={() => (readMode ? gotoPaperPage(bottomPageInfo.n + 1) : gotoPage(1))}
+            >
               ▶
             </button>
           </div>

@@ -1457,10 +1457,14 @@ private struct ResearchHubView: View {
         literature = m2LoadLiterature(root: rootURL)
         topics = m2LoadMatrices(root: rootURL)
         if topics.isEmpty { topicIndex = 0 } else { topicIndex = min(topicIndex, topics.count - 1) }
-        let pathURL = rootURL.appendingPathComponent("_research/reading-path.json")
         var saved: M2ReadingPathDecoded?
-        if let data = try? Data(contentsOf: pathURL) {
-            saved = try? JSONDecoder().decode(M2ReadingPathDecoded.self, from: data)
+        // v0.13.13：新路径优先；尚未迁移的旧项目回退读 `_research/`。
+        for rel in [".research/reading-path.json", "_research/reading-path.json"] {
+            if let data = try? Data(contentsOf: rootURL.appendingPathComponent(rel)),
+               let decoded = try? JSONDecoder().decode(M2ReadingPathDecoded.self, from: data) {
+                saved = decoded
+                break
+            }
         }
         let normalized = m2NormalizeReadingPath(saved, literature)
         pathOrder = normalized.0
@@ -1513,7 +1517,7 @@ private struct ResearchHubView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("阅读路径只写 _research/reading-path.json。候选边来自正文 @slug 扫描，采纳后才算确定。")
+                    Text("阅读路径只写 .research/reading-path.json。候选边来自正文 @slug 扫描，采纳后才算确定。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     M2ReadingGraphView(nodes: literature, order: pathOrder, edges: pathEdges)
@@ -1579,7 +1583,7 @@ private struct ResearchHubView: View {
     }
 
     private func saveReading() {
-        let url = rootURL.appendingPathComponent("_research/reading-path.json")
+        let url = rootURL.appendingPathComponent(".research/reading-path.json")
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -1589,7 +1593,7 @@ private struct ResearchHubView: View {
             var data = try encoder.encode(M2ReadingPathPayload(order: pathOrder, edges: pathEdges))
             data.append(0x0a)
             try data.write(to: url, options: .atomic)
-            message = "已保存 _research/reading-path.json"
+            message = "已保存 .research/reading-path.json"
         } catch {
             message = "保存失败：\(error.localizedDescription)"
         }

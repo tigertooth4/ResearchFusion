@@ -6,7 +6,7 @@ fn main() {
     // 提供无事件适配，网络、文件与审批逻辑保持原样。
     let modules = [
         "search", "dav", "davsync", "zotweb", "agent", "engine", "imaging", "templates", "terms",
-        "refanchor", "proposals", "jobs", "audit",
+        "refanchor", "proposals", "jobs", "audit", "research_dir", "ocr_quality",
     ];
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for module in modules {

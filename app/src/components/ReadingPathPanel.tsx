@@ -15,7 +15,7 @@ import {
   type ReadingNode,
 } from "../lib/readingPath";
 
-/** v0.13.2（Phase 2 / 3.3）：阅读路径与先修依赖图。数据只写 `_research/reading-path.json`，frontmatter 仍为文献真源。 */
+/** v0.13.2（Phase 2 / 3.3）：阅读路径与先修依赖图。数据只写 `.research/reading-path.json`，frontmatter 仍为文献真源。 */
 export default function ReadingPathPanel({ root, onClose }: { root: string; onClose: () => void }) {
   const [nodes, setNodes] = useState<ReadingNode[]>([]);
   const [candidates, setCandidates] = useState<ReadingEdge[]>([]);
@@ -60,7 +60,9 @@ export default function ReadingPathPanel({ root, onClose }: { root: string; onCl
         ns = ns.map((n) => ({ ...n, title: titleFromMarkdown(bodies[n.slug] ?? "", n.title) }));
         const cs = buildReadingCandidates(ns, bodies);
         let saved: unknown = null;
-        try { saved = JSON.parse(await projRead(root, "_research/reading-path.json")); } catch { /* 首次没有该文件 */ }
+        try { saved = JSON.parse(await projRead(root, ".research/reading-path.json")); } catch {
+          try { saved = JSON.parse(await projRead(root, "_research/reading-path.json")); } catch { /* 尚未迁移的旧项目，读旧路径兜底 */ }
+        }
         const base = normalizeReadingPath(saved, ns);
         if (dead) return;
         setNodes(ns);
@@ -101,8 +103,8 @@ export default function ReadingPathPanel({ root, onClose }: { root: string; onCl
 
   const save = async () => {
     try {
-      await projWrite(root, "_research/reading-path.json", readingPathJSON(order, edges));
-      setNotice("已保存到 _research/reading-path.json");
+      await projWrite(root, ".research/reading-path.json", readingPathJSON(order, edges));
+      setNotice("已保存到 .research/reading-path.json");
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -277,7 +279,7 @@ export default function ReadingPathPanel({ root, onClose }: { root: string; onCl
           </div>
         )}
         <div style={{ padding: "8px 18px 10px", borderTop: "1px solid var(--hairline)", fontSize: 10, color: "var(--ink-tertiary)" }}>
-          边：{READING_EDGE_KINDS.map((k) => READING_EDGE_LABELS[k]).join(" / ")} · 数据写入 `_research/reading-path.json`；引用自动扫描仅生成候选
+          边：{READING_EDGE_KINDS.map((k) => READING_EDGE_LABELS[k]).join(" / ")} · 数据写入 `.research/reading-path.json`；引用自动扫描仅生成候选
           {!isTauri && " · 浏览器演示模式不会读盘"}
         </div>
       </div>

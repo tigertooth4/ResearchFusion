@@ -6,6 +6,7 @@ import ResearchFusionCore
 /// WebDAV、Zotero、SoMark 与 AI 均直接调用桌面 Rust work 函数的 C ABI 包装。
 enum CoreService {
     private struct ErrorEnvelope: Decodable { let error: String? }
+    private struct MigrateResearchDirResponse: Decodable { let migrated: Bool }
 
     private static func encode<T: Encodable>(_ value: T) throws -> String {
         let data = try JSONEncoder().encode(value)
@@ -705,6 +706,18 @@ enum CoreService {
             throw CoreServiceError.unavailable
             #endif
         }.value
+    }
+
+    /// v0.13.13：启动时把项目内旧 `_research/` 迁到 `.research/`（与桌面共享 Rust 实现）。
+    static func migrateResearchDirectory(rootPath: String) -> Bool {
+        #if canImport(ResearchFusionCore)
+        return (try? rootPath.withCString { pointer -> Bool in
+            let response: MigrateResearchDirResponse = try decode(rf_migrate_research_dir_json(pointer))
+            return response.migrated
+        }) ?? false
+        #else
+        return false
+        #endif
     }
 
     static func readerHighlights(rootPath: String, rel: String) async throws -> [ReaderHighlight] {

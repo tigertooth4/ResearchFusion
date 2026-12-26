@@ -31,6 +31,7 @@ import {
   noteScanFinish,
   notesAutolink,
   listProposals,
+  migrateResearchDir,
   notesNormalize,
   noteStructure,
   renameNoteByHeading,
@@ -139,6 +140,20 @@ export default function App() {
   /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
   const [previewTheme, setPreviewTheme] = useState<{ theme: string; palette: string | null } | null>(null);
   const [refreshTree, setRefreshTree] = useState(0);
+
+  /** v0.13.13：打开项目时把旧的 `_research/` 迁到隐藏的 `.research/`（幂等，保留新目录内容）。 */
+  useEffect(() => {
+    if (!activeRoot || !isTauri) return;
+    let dead = false;
+    migrateResearchDir(activeRoot)
+      .then((migrated) => {
+        if (!dead && migrated) setRefreshTree((n) => n + 1);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, [activeRoot]);
 
   /** v0.13.0：状态栏 AI 提案待审数量（active 项目；读取失败不影响主流程）。 */
   useEffect(() => {
@@ -977,13 +992,32 @@ export default function App() {
     );
   };
   useEffect(() => {
+    // OCR 完成后，转换稿还会被块标签回填、环境识别、引用对账等步骤多次改写。
+    // 这些写盘动作完成后，把 `<slug>.md` 的全文同步回 `<slug>-fusion.md`。
+    // 串行执行，避免并发的两次迁移用旧内容覆盖刚写入的结果。
+    let fusionSync: Promise<void> = Promise.resolve();
+    const syncConvertedFusion = (root: string): Promise<void> => {
+      const next = fusionSync
+        .catch(() => {})
+        .then(async () => {
+          const changed = await migrateLiteratureFusion(root);
+          if (changed) bumpTree();
+        });
+      fusionSync = next.catch(() => {});
+      return fusionSync;
+    };
     return onPdfConverted(async (e) => {
+      // pdf_convert 写入转换稿后立即同步一次；后续定型步骤写盘后再各调用一次。
+      void syncConvertedFusion(e.root);
       // v0.11.73：转换完成的稿子自动补定理块标签（机械、幂等；原文编号优先，无编号 auto-N）
       void blocksLabelBackfill(e.root, e.mdPath)
         .then((st) => {
           if (st.labeled > 0) bumpTree(); // 标签写盘，树与块索引失效重扫
+          void syncConvertedFusion(e.root);
         })
-        .catch(() => {});
+        .catch(() => {
+          void syncConvertedFusion(e.root);
+        });
       // v0.12.9：健康报告同时产出结构化数据与 Markdown 摘要；覆盖审计只提示疑似缺失。
       const runHealth = async () => {
         const health = await pdfHealth(e.root, e.mdPath, e.rel);
@@ -1025,6 +1059,7 @@ export default function App() {
             setInfo(`引用对账跳过：${errText(err)}`);
             void debugLogAppend(e.root, e.mdPath, "引用对账失败", errText(err)).catch(() => {});
           }
+          await syncConvertedFusion(e.root);
         })();
         return;
       }
@@ -1052,6 +1087,7 @@ export default function App() {
         } finally {
           auditPatch({ phase: null });
         }
+        await syncConvertedFusion(e.root);
         try {
           const md = await projRead(e.root, e.mdPath);
           const json = e.jsonRel ? await projRead(e.root, e.jsonRel) : "";
@@ -1085,6 +1121,7 @@ export default function App() {
             setInfo(`引用对账跳过：${errText(err)}`);
             void debugLogAppend(e.root, e.mdPath, "引用对账失败", errText(err)).catch(() => {});
           }
+          await syncConvertedFusion(e.root);
         })();
       })();
     });

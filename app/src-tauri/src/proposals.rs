@@ -1,4 +1,4 @@
-//! v0.13.0 PaperRead 借鉴 Phase 0：AI 提案箱（L2 受管目录 `_research/proposals/`）。
+//! v0.13.0 PaperRead 借鉴 Phase 0：AI 提案箱（L2 受管目录 `.research/proposals/`）。
 //!
 //! AI 永不直接改用户文件：先落 `pending` 提案（before/after/diff/base_hash），
 //! 审阅通过时在锁内复核 hash → 备份 → 二次复核 → tmp + rename 原子写回；
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub const PROPOSAL_DIR: &str = "_research/proposals";
+pub const PROPOSAL_DIR: &str = ".research/proposals";
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

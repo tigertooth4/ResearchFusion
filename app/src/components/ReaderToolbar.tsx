@@ -249,8 +249,6 @@ export default function ReaderToolbar({
                 onChange={(e) => {
                   const v = e.target.value.replace(/\D/g, "");
                   chrome.setPageInput(v);
-                  const n = parseInt(v, 10);
-                  if (n >= 1 && n <= pageCount) onGotoPage(n);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {

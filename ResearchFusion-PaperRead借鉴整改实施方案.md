@@ -31,7 +31,7 @@ PaperRead 最值得借鉴的不是翻译或贴纸，而是它把「AI 产出必�
 | 层 | 内容 | 位置 | 三端同步 |
 |---|---|---|---|
 | L1 便携元数据（随内容走） | EvidenceRef、受管矩阵 `rf:topic-matrix`、研究提案状态（frontmatter `type/status`）、AI 引用 `[S#]` 回链 | 内嵌 Markdown（`rf-note` 注释、frontmatter、受管块） | 是（沿用 git + WebDAV 现有语义） |
-| L2 跨端需保留、可丢失但要可重建 | 审稿提案（proposals）、阅读路径（reading-path）、layout 块坐标 | 建议放内容树内受管目录（如 `_research/`）并纳入 WebDAV 白名单，或内嵌 frontmatter；**Phase 0 必须先定案，默认改走内容树受管块** | 是（默认）；否则单端 |
+| L2 跨端需保留、可丢失但要可重建 | 审稿提案（proposals）、阅读路径（reading-path）、layout 块坐标 | 建议放内容树内受管目录（如 `.research/`）并纳入 WebDAV 白名单，或内嵌 frontmatter；**Phase 0 必须先定案，默认改走内容树受管块** | 是（默认）；否则单端 |
 | L3 本机派生状态（不同步） | `index.db`（FTS）、`trash/`、`tmp/`、`.proposal-review.lock`、`jobs.json`（本地运行态）、解析缓存 | `.researchfusion/` | 否（可重建） |
 
 - 本文档内所有「存 `.researchfusion/`」的表述，除 L3 外一律按上表改为「L1 内嵌」或「L2 受管目录」，并在 §四数据流统一。
@@ -106,7 +106,7 @@ PaperRead 最值得借鉴的不是翻译或贴纸，而是它把「AI 产出必�
 
 **现状**：`notes_autolink` 已把「读书笔记」块以受管 `rf-notes:auto` 方式写回（不覆盖用户手写）；AI 校对已有 `ProofreadDialog.tsx`（左原稿 / 右修正稿、`diffLines` 差异视图、确认后覆盖），且写前在 `App.tsx` 先 `gitSnapshot(...,"AI 校对覆盖")`。缺的是统一提案数据结构、`base_hash` 冲突校验与自动备份，且 autolink 等 AI 改写路径不走该 diff 确认。
 
-**目标**：AI 永不直接改用户文件；一切 AI 产物先落 L2 受管目录 `_research/proposals/<id>.json`（随内容跨端同步），审阅通过且目标文件未变时才原子写回。
+**目标**：AI 永不直接改用户文件；一切 AI 产物先落 L2 受管目录 `.research/proposals/<id>.json`（随内容跨端同步），审阅通过且目标文件未变时才原子写回。
 
 **数据模型**（对齐 PaperRead `proposals.py`）：
 
@@ -129,7 +129,7 @@ PaperRead 最值得借鉴的不是翻译或贴纸，而是它把「AI 产出必�
 
 **关键流程**（照抄 PaperRead `decide()` 的纪律）：
 
-1. 生成：`create_proposal(...)` → 写 L2 受管目录 `_research/proposals/<id>.json`，状态 `pending`，UI 显示 diff；
+1. 生成：`create_proposal(...)` → 写 L2 受管目录 `.research/proposals/<id>.json`，状态 `pending`，UI 显示 diff；
 2. 接受：`decide(id, accept=true)` → 目录锁（`.researchfusion/.proposal-review.lock`，超时 15s）→ 读当前文件算 hash → 与 `base_hash` 不符即置 `conflict` 并展示 `latest_diff`；一致则先备份到 `.researchfusion/trash`，再二次 hash 复核，通过后 tmp + rename 原子替换；
 3. 拒绝：置 `rejected`，保留提案供追溯；
 4. 接受后：重建索引/刷新树（沿用现有 `bumpTree` 信号）。
@@ -444,7 +444,7 @@ PaperRead 最值得借鉴的不是翻译或贴纸，而是它把「AI 产出必�
 **方案**：
 
 - 边类型：`前置（prerequisite）/ 推进（extends）/ 对立（contradicts）/ 对照（compares）`；
-- 节点：literature 条目（bundle 级别）；数据存 L2 受管目录 `_research/reading-path.json`（随内容同步）+ 现有 @引用自动生成候选边；
+- 节点：literature 条目（bundle 级别）；数据存 L2 受管目录 `.research/reading-path.json`（随内容同步）+ 现有 @引用自动生成候选边；
 - UI：桌面 SVG 图（可拖拽/折叠）；iPad 列表 + 简单图；点击节点打开对应文献并定位。
 
 **验收标准**：自动生成候选边后用户可增删改；路径可排序；图与列表两态同步。
@@ -542,4 +542,4 @@ PaperRead 最值得借鉴的不是翻译或贴纸，而是它把「AI 产出必�
 - tasks.py：https://github.com/YuriyLin/PaperRead/blob/main/easyread/research/tasks.py
 
 > 本方案为草案（v0.3），Phase 0 动工前请先评审以下三个待定案事项：
-> ① 元数据分层（§0「元数据分层与三端同步策略」）：L2 数据（提案 / 阅读路径 / layout）最终放内容树受管目录 `_research/` 还是内嵌 frontmatter，并同步 WebDAV 白名单；② 任务注册表真源定在 Rust 还是 TS；③ iPad 原页灯箱采用 WebView 还是 PDFKit。
+> ① 元数据分层（§0「元数据分层与三端同步策略」）：L2 数据（提案 / 阅读路径 / layout）最终放内容树受管目录 `.research/` 还是内嵌 frontmatter，并同步 WebDAV 白名单；② 任务注册表真源定在 Rust 还是 TS；③ iPad 原页灯箱采用 WebView 还是 PDFKit。

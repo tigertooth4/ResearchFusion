@@ -3,11 +3,36 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.6，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.7，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
+
+## 当前版本：v0.13.13（2026-12-26）
+
+### 隐藏 L2 目录：`_research/` → `.research/`（v0.13.13 / iOS v0.9.7）
+
+- 项目内的 L2 研究元数据（AI 提案 `proposals/`、阅读路径 `reading-path.json`）从 `_research/` 迁到隐藏的 `.research/`。桌面文件树本来就跳过 dot 目录，iPad 的 `ProjectRepository.scanDirectory` 也使用 `.skipsHiddenFiles`；目录仍在 git 和 WebDAV 同步范围内（没有放进设备本地的 `.researchfusion/`）。
+- 打开项目时自动迁移（幂等）：桌面 `App.tsx` 调 Tauri `research_dir_migrate`（`app/src-tauri/src/research_dir.rs::migrate_legacy_research`），iPad `LibraryStore.init` 调共享 Rust FFI `rf_migrate_research_dir_json`。只有旧目录时直接重命名；新旧并存时递归合并，`_research` 独有的文件补进 `.research`、同名同内容删除旧副本、同名不同内容把旧文件保留到 `.research/.legacy-conflicts/`（不覆盖 `.research` 已有内容）。阅读路径优先读 `.research`，旧项目读取回退 `_research`。
+- 同步调整所有 `_research/` 写入（桌面 `ReadingPathPanel.tsx`、`proposals.rs::PROPOSAL_DIR`、设置文案与设计文档）和 `TopicMatrixPanel` 的过滤；`ResearchFusionCore` 共享 `research_dir.rs` 并补上 iOS 端 `ocr_quality` 共享模块所需的 `lopdf` 依赖，使 iOS 核重新可编译。
+- 验证：桌面 `cargo test -- --test-threads=1` 407 passed / 0 failed / 4 ignored；`tsc --noEmit`；`npm run build`（2.76s）；`npm run test:math` 全过；iOS `ResearchFusionCore` cargo test 316 passed / 0 failed / 4 ignored；`zsh ios/scripts/build-rust.sh` 生成 XCFramework 成功；`xcodebuild` Debug 设备构建 **BUILD SUCCEEDED**；桌面 `npm run tauri build` 成功（30.20 MiB），已替换 `/Applications/ResearchFusion.app` 为 v0.13.13，iOS 0.9.7 签名设备包也构建成功。
+
+## 往期版本：v0.13.12（2026-12-26）
+
+### OCR 完成后自动同步融合稿（v0.13.12）
+
+- PDF 转 Markdown 完成后自动同步：`App.tsx` 的 `onPdfConverted` 在转换成功、块标签回填、环境识别、引用对账等写盘步骤之后，把最新 `<slug>.md` 正文同步到 `literature/<slug>/<slug>-fusion.md` 的 `## 全文`。迁移经串行队列执行，避免并发的旧读覆盖新结果；沿用原有判定，只替换占位或带页锚的机器生成全文，不改 `## 读书笔记`。
+- 验证：Playwright 浏览器 demo 写入 fusion 骨架 + 带页锚的转换稿并触发 `emitPdfConverted` 后，占位全文变为 OCR 正文；改写 md 后再触发，fusion 更新为 UPDATED、旧文消失，pageerror=[]。`tsc --noEmit`、`npm run build`（2.11s）、`npm run test:math` 全过；`cargo test -- --test-threads=1` 405 passed / 0 failed / 4 ignored；桌面 `npm run tauri build` 成功（30.19 MiB），已替换 `/Applications/ResearchFusion.app` 为 v0.13.12。
+
+## 当前版本：v0.13.11（2026-12-26）
+
+### PDF 顶栏与阅读模式页码修复（v0.13.11）
+
+- PDF 浏览顶栏只有一个「适应宽度」：百分比按钮固定显示 `100%`（实际大小）。
+- 阅读模式顶部页码框可以输入多位页码，不再每输入一位就跳转并清空；Enter 或「跳转」才执行跳页。
+- 分页阅读底部的 ◀ / ▶ 现在按 `.paper-page[data-page-no]` 当前可见页计算页码，并真正滚动到上一页 / 下一页；首尾自动禁用，滚动到底视为末页，滚动与窗口尺寸变化时同步更新。
+- 验证：Playwright 用 12 页文档验证页码输入/跳页/底部翻页/首尾禁用（`12/12` 后下一页禁用，上一页逐页回到 `10/12` 再下一页到 `11/12`）；临时 demo PDF 验证顶栏 `适应宽度` 只剩 1 个、100% 与适应宽度切换生效、无 pageerror；`tsc --noEmit`、`npm run build`、`npm run test:math` 全过；`cargo test -- --test-threads=1` 405 passed / 0 failed / 4 ignored；桌面 `npm run tauri build` 成功（30.19 MiB），已替换 `/Applications/ResearchFusion.app` 为 v0.13.11 并重启。
 
 ## 当前版本：v0.13.10（2026-12-25）
 
@@ -75,10 +100,10 @@
 - **AI / 读者视觉分离（2.4）**：ChatPanel 的 AI 回答气泡用 `chat-md-ai`（左侧色条 + `AI` 标签 + 链接色），读者消息用 `notion-chat-message-reader`（左侧读者色条）；浅色/深色/护眼主题分别定义 reader / AI token，Markdown 正文仍只读渲染。
 - **标签休眠（2.5，实测未达标；用户已确认暂时忽略）**：EditorPane 超过 5 个标签后，非活跃且无未保存改动的标签进入 `.is-sleeping`（标签上出现 `z`）；切走前保存轻量快照（notion / read / preview / compare 模式 + 滚动位置），切回后恢复。快照不保存正文或渲染节点。**headless Chromium 8 标签实测：休眠 3 个时 JS 堆 37,196,875 B / peak 39,108,819 B；禁用休眠的对照为 37,207,344 B / 38,992,576 B，仅 −0.03%（peak 反 +0.3%），未达 ≥40%。原因是当前 EditorPane 本来就只挂载一个 active doc，非活跃标签并无 KaTeX/PDF DOM 可卸载。** 2026-12-24 用户明确「暂时忽略 2.5」，本项目不再以 40% 降幅作为验收条件。
 - **概念 / 定理对照矩阵（3.2）**：新增 `app/src/lib/topicMatrix.ts`、`app/src/components/TopicMatrixPanel.tsx`，状态栏新增「对照矩阵」入口。主题笔记（frontmatter `type: topic`）内以 `<!-- rf:topic-matrix:start/end -->` 包住固定 7 列「论文 / 定义·假设 / 记号 / 主要定理 / 证明路径 / 缺口·疑问 / 我的判断」；`replaceMatrix` 只改受管块，块外逐字节保留；同论文行更新、判断列永不被 AI 覆盖；同记号不同定义给出两侧定义；单元格链接通过 `rf-open-source` 跳原文。AI 加行走 `createProposal(root, "topic-matrix-row", ...)`；新增 `scripts/topic-matrix-check.mjs` 回归 20 项。
-- **阅读路径 / 先修依赖图（3.3）**：新增 `app/src/lib/readingPath.ts`、`app/src/components/ReadingPathPanel.tsx`，状态栏「阅读路径」入口。自动从 `literature/<slug>/` 建节点（标题取融合稿 H1），从正文 `@slug` 引用生成候选边（前置 / 延伸 / 对立 / 对照），标注自动候选；可拖动/按钮调整顺序，保存到 `_research/reading-path.json`；SVG 连线图与「下一条先读」建议。手工操作保留，不自动改文献正文。
+- **阅读路径 / 先修依赖图（3.3）**：新增 `app/src/lib/readingPath.ts`、`app/src/components/ReadingPathPanel.tsx`，状态栏「阅读路径」入口。自动从 `literature/<slug>/` 建节点（标题取融合稿 H1），从正文 `@slug` 引用生成候选边（前置 / 延伸 / 对立 / 对照），标注自动候选；可拖动/按钮调整顺序，保存到 `.research/reading-path.json`；SVG 连线图与「下一条先读」建议。手工操作保留，不自动改文献正文。
 - **研究提案状态机（3.4）**：新增 `app/src/lib/noteLifecycle.ts`、`app/src/components/ResearchBoardPanel.tsx`，状态栏「研究看板」入口。把 `notes/ ideas/ writing/` 的 topic / question / hypothesis 按 `proposed | active | falsified | archived` 四列显示；用户可拖动卡片或下拉直接流转（改 frontmatter 的 `status` 并在受管 `rf:lifecycle-log` 块追加「时间 · from → to · 用户」历史）。详情给出「依据 → 最小可行检验 → 预期/结果 → 会削弱它的结果」与流转历史；新建假设走 `createProposal`（模板骨架、默认 proposed），不会直接 active。
 - **验证**：`tsc --noEmit`、`npm run build`（2.32s，v0.13.2）、`npm run test:math`（math-regression / stitch-check / topic-matrix-check 20 项 / note-lifecycle-check 13 项）全部通过。本轮 M2 只改前端 / CSS，未改 Rust；上一轮 Rust `cargo test -- --test-threads=1` 400 passed / 4 ignored。8 标签内存实测：休眠 3 个时 37,196,875 B / peak 39,108,819 B，禁用休眠对照 37,207,344 B / 38,992,576 B（−0.03%），见上。
-- **iPad 同步（v0.9.2）**：阅读工具栏新增「研究」入口，`ResearchHubView` 提供对照矩阵（跳原文）、阅读路径（排序 / 候选边采纳 / 保存 `_research/reading-path.json` / 连线图）与研究看板（四列流转、受管 history 块、完整原文）；选区工具条「看原页」经 `rfReaderAction("originalPage")` 打开 PDFKit 原页灯箱并用 OCR bbox 精确描边；`AgentChatView` 加 AI 标签/色条视觉分离。`node ios/ReaderSrc/build.mjs` 与 `xcodebuild`（`ios/build/dd-phase2-ipad`，Debug Simulator）通过；Debug device 包也已 BUILD SUCCEEDED 并安装到 iPad。2026-12-24 23:32 iPad 解锁后用 `devicectl process launch` 成功拉起到前台并截图确认打开 `lsv2024-fusion.md`；`devicectl device info apps` 确认真机已装 `0.9.2`，顶部可见「目录 / 笔记 / 研究 / 体检 / 阅读 / 编辑 / 页面 / 连续」与底部操作坞，启动冒烟通过。此前模拟器启动也通过（iPad Pro 13-inch (M5)，灌入 `Nonlocal Hamiltonian` fixture 后启动、进程存活 2 分钟内无 crash）；**但未点进各新视图做交互走查**，仍待人工走查。共享 Rust core 未改（293 passed / 2 ignored）。
+- **iPad 同步（v0.9.2）**：阅读工具栏新增「研究」入口，`ResearchHubView` 提供对照矩阵（跳原文）、阅读路径（排序 / 候选边采纳 / 保存 `.research/reading-path.json` / 连线图）与研究看板（四列流转、受管 history 块、完整原文）；选区工具条「看原页」经 `rfReaderAction("originalPage")` 打开 PDFKit 原页灯箱并用 OCR bbox 精确描边；`AgentChatView` 加 AI 标签/色条视觉分离。`node ios/ReaderSrc/build.mjs` 与 `xcodebuild`（`ios/build/dd-phase2-ipad`，Debug Simulator）通过；Debug device 包也已 BUILD SUCCEEDED 并安装到 iPad。2026-12-24 23:32 iPad 解锁后用 `devicectl process launch` 成功拉起到前台并截图确认打开 `lsv2024-fusion.md`；`devicectl device info apps` 确认真机已装 `0.9.2`，顶部可见「目录 / 笔记 / 研究 / 体检 / 阅读 / 编辑 / 页面 / 连续」与底部操作坞，启动冒烟通过。此前模拟器启动也通过（iPad Pro 13-inch (M5)，灌入 `Nonlocal Hamiltonian` fixture 后启动、进程存活 2 分钟内无 crash）；**但未点进各新视图做交互走查**，仍待人工走查。共享 Rust core 未改（293 passed / 2 ignored）。
 - **验收口径（2026-12-24 更新）**：2.5 已由用户确认暂时忽略，不再阻塞验收；iPad 真机（v0.9.2）已解锁并完成前台启动/版本确认，未做新视图点击交互（保留人工走查）；真实 lsv2024 Proof Audit 已按用户要求用设置中的默认 LLM 实跑（见 Phase 1 条）。桌面 v0.13.2 已重新构建成功（30.02 MiB）。
 
 ## 早前版本：v0.13.1（2026-12-24）
@@ -104,7 +129,7 @@
 
 ### PaperRead 借鉴 Phase 0：AI 提案箱
 
-- 新增 `app/src-tauri/src/proposals.rs`：提案状态 `pending/accepted/rejected/conflict`，字段含 `base_hash/before/after/diff/sources/model/usage/created/latest_diff`；落在 `_research/proposals/<id>.json`（L2 随内容同步）。
+- 新增 `app/src-tauri/src/proposals.rs`：提案状态 `pending/accepted/rejected/conflict`，字段含 `base_hash/before/after/diff/sources/model/usage/created/latest_diff`；落在 `.research/proposals/<id>.json`（L2 随内容同步）。
 - `decide_proposal`：`.researchfusion/.proposal-review.lock` 目录锁（15s 超时）→ 读当前文件 sha256 对比 `base_hash` → 不符标 conflict 并保存 `latest_diff`，绝不覆盖 → 一致先备份 `.researchfusion/trash/` → 二次 sha256 复核 → `.researchfusion/tmp` 临时文件 + rename 原子替换。`create_proposal` 对相同 pending 去重；`list_proposals` 损坏文件跳过。
 - `notes_autolink` 默认改为提案模式（`prefs.autolinkAsProposal` 默认 true，设置→同步 可关）：生成提案不直接写融合稿。Tauri 命令 `proposal_list` / `proposal_decide` / `proposal_create` 与 bridge `listProposals` / `decideProposal` / `createProposal` 已加。设置界面新增「自动链接笔记先进入 AI 提案箱待审」开关。
 - 验证：proposals 5 个单测（接受/备份、冲突不覆盖、拒绝不动、pending 去重、锁超时）与 proposal-mode autolink 集成测试（未接受时融合稿不变、接受后写入并生成 EvidenceRef、再次运行不再生成提案）通过。

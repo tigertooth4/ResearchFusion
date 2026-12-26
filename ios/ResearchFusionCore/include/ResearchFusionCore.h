@@ -70,6 +70,8 @@ char *rf_agent_chat_json(const char *root, const char *request_json);
 
 /// v0.13.1 / v0.9.1：iPad 笔记抽屉（NoteCard + note meta + 全局提案箱），返回 JSON。
 char *rf_note_drawer_json(const char *root, const char *rel);
+/// v0.13.13：把旧 `_research/` 迁到隐藏的 `.research/`；返回 {"migrated": bool}。
+char *rf_migrate_research_dir_json(const char *root);
 /// 选区「加笔记」→ 追加带 EvidenceRef 的读者评注；note_rel 可为 NULL（沿用或新建）。
 char *rf_paragraph_note_add_json(const char *root, const char *rel, const char *anchor,
                                 const char *quote, const char *comment, const char *note_rel);

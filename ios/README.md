@@ -1,8 +1,16 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.6**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.7**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.6（2026-12-25）
+## 当前版本：v0.9.7（2026-12-26）
+
+### 隐藏 `.research/` 研究目录迁移（v0.9.7，桌面 v0.13.13）
+
+- 项目的 L2 元数据目录从可见的 `_research/` 迁到隐藏的 `.research/`；`ProjectRepository.scanDirectory` 的 `.skipsHiddenFiles` 会让 iPad 文件树自动隐藏它，仍随 WebDAV/git 同步。`LibraryStore.init` 对每个项目调用共享 Rust FFI `rf_migrate_research_dir_json`（与桌面 `research_dir.rs` 同一实现），旧的 `_research/` 只有在不覆盖新内容时才合并或重命名，冲突旧文件留在 `.research/.legacy-conflicts/`。
+- `DocumentView` 的阅读路径优先读写 `.research/reading-path.json`，未迁移项目回退读 `_research/reading-path.json`；`ResearchHubView` 的保存路径与提示文案同步更新。
+- `ResearchFusionCore` 加入共享 `research_dir` 模块并同步此前漂移的 search / davsync / engine 包装（改用同步 work 函数、TaskRegistry job token、共享 `ocr_quality` 的 `lopdf` 依赖）。共享 core 测试通过，XCFramework 与设备 `xcodebuild` 均构建成功。
+
+## 往期版本：v0.9.6（2026-12-25）
 
 ### iPad 顶部三个圆形按钮统一为 44pt（v0.9.6）
 
@@ -33,7 +41,7 @@ ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.6**。界
 
 ### PaperRead 借鉴 Phase 2：iPad 研究台 / 原页灯箱
 
-- **研究台**：阅读工具栏新增「研究」按钮，弹出 `ResearchHubView`，含三个分页。①**对照矩阵**：读取 `notes/` 中主题笔记的 `rf:topic-matrix:start/end` 受管块（同桌面 7 列），单元格内 `@slug#anchor` / Markdown 链接经 `rf-open-source` 通道跨文档打开并定位；跨文件 anchor 用 `M2PendingJump` 队列在新文档加载后消费。②**阅读路径**：扫描 `literature/<slug>/` 的融合稿标题建节点，按正文 `@slug` 生成候选前置边，可上/下调整顺序、采纳/删除候选边并保存 `_research/reading-path.json`，画布显示节点与已确定连线。③**研究看板**：读取 `notes/`、`ideas/`、`writing/` 中 `type` 为 topic/question/hypothesis 的笔记，四列展示 status（proposed/active/falsified/archived）；拖动卡片列间流转会写 frontmatter 并在 `rf:lifecycle-log:start/end` 受管块追加用户流转记录，点卡片查看完整原文与「打开原笔记」。
+- **研究台**：阅读工具栏新增「研究」按钮，弹出 `ResearchHubView`，含三个分页。①**对照矩阵**：读取 `notes/` 中主题笔记的 `rf:topic-matrix:start/end` 受管块（同桌面 7 列），单元格内 `@slug#anchor` / Markdown 链接经 `rf-open-source` 通道跨文档打开并定位；跨文件 anchor 用 `M2PendingJump` 队列在新文档加载后消费。②**阅读路径**：扫描 `literature/<slug>/` 的融合稿标题建节点，按正文 `@slug` 生成候选前置边，可上/下调整顺序、采纳/删除候选边并保存 `.research/reading-path.json`，画布显示节点与已确定连线。③**研究看板**：读取 `notes/`、`ideas/`、`writing/` 中 `type` 为 topic/question/hypothesis 的笔记，四列展示 status（proposed/active/falsified/archived）；拖动卡片列间流转会写 frontmatter 并在 `rf:lifecycle-log:start/end` 受管块追加用户流转记录，点卡片查看完整原文与「打开原笔记」。
 - **原页灯箱（2.3）**：选区工具条「看原页」在 iPad 上先经 `rfReaderAction("originalPage", {page, quote})` 通知 Swift；`M2OriginalPageLightbox` 用 PDFKit 渲染该页高 DPI 缩略图，顺序读取文献 bundle 的 `layout.json` / `layout.jsonl` / `.rfocr.layout.json` / `.rfocr.layout.jsonl` / `.rfocr.provider.jsonl`，把 OCR 文本块 bbox 归一化叠加在原页上，并按选区文本匹配后橙色描边（匹配失败则定位到页并给出提示）。
 - **AI / 读者视觉分离（2.4）**：`AgentChatView` 的 assistant 气泡加「AI」标签与左侧 teal 色条，用户气泡维持 accent 右对齐并加白色左侧条；保留离线 Markdown/KaTeX 渲染。
 - **验证**：`node ios/ReaderSrc/build.mjs` 重建 Reader bundle；`xcodebuild ... -derivedDataPath ios/build/dd-phase2-ipad CODE_SIGNING_ALLOWED=NO build`（Debug / iOS Simulator，arm64 + x86_64）**BUILD SUCCEEDED**；另构建 Debug device 包（`ios/build/dd-phase2-ipad-device`）BUILD SUCCEEDED 并已用 `devicectl` 安装到 iPad。2026-12-24 23:32 iPad 解锁后 `devicectl device process launch` 成功把 v0.9.2 拉起到前台；截图确认打开 `lsv2024-fusion.md`，顶部可见「目录 / 笔记 / 研究 / 体检 / 阅读 / 编辑 / 页面 / 连续」，`devicectl device info apps` 确认真机已装 `0.9.2`。启动冒烟通过，未做新视图点击交互走查。此轮只改 Swift/Reader TS，共享 Rust core 未改（`ResearchFusionCore` cargo test 293 passed / 2 ignored）。

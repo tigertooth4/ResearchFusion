@@ -18,6 +18,7 @@ mod notepdf;
 mod ocr_quality;
 mod proposals;
 mod refanchor;
+mod research_dir;
 mod search;
 mod segment;
 mod structpipe;
@@ -3595,7 +3596,7 @@ fn notes_autolink_work_mode(
         if changed {
             if let Some(job) = job { jobs::check(job)?; }
             if as_proposal {
-                // v0.13.0：AI 永不直接改文件；融合稿更新先进 `_research/proposals/` 待审。
+                // v0.13.0：AI 永不直接改文件；融合稿更新先进 `.research/proposals/` 待审。
                 let sources: Vec<refanchor::EvidenceRef> =
                     bs.iter().filter_map(|b| b.evidence.clone()).collect();
                 proposals::create_proposal(root, "autolink", frel, &cur, &next, sources, None, None)?;
@@ -3679,6 +3680,11 @@ fn job_list(root: String) -> Vec<jobs::Job> {
 fn job_cancel(root: String, id: String) -> bool {
     let _ = jobs::list(&root); // ensure_root：加载该项目的任务快照
     jobs::cancel(&id)
+}
+
+#[tauri::command]
+fn research_dir_migrate(root: String) -> Result<bool, String> {
+    research_dir::migrate_legacy_research(&root)
 }
 
 // ---------- v0.13.0 AI 提案箱命令 ----------
@@ -5356,6 +5362,7 @@ fn main() {
             notes_autolink,
             job_list,
             job_cancel,
+            research_dir_migrate,
             proposal_list,
             proposal_decide,
             proposal_create,

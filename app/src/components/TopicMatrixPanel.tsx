@@ -76,6 +76,7 @@ export default function TopicMatrixPanel({ root, onClose }: { root: string; onCl
           /\.md$/i.test(f.rel) &&
           !f.rel.startsWith("literature/") &&
           !f.rel.startsWith(".researchfusion/") &&
+          !f.rel.startsWith(".research/") &&
           !f.rel.startsWith("_research/"),
       );
       const loaded: TopicNote[] = [];

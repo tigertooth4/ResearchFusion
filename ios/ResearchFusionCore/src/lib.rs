@@ -207,7 +207,23 @@ pub mod engine {
                 ));
             }
         }
-        let result = pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key, "", "")?;
+        // v0.13.3 起桌面端把 OCR 转换接入统一 TaskRegistry；iPad 沿用同一任务记录。
+        let job = crate::jobs::begin(root, "ocr-convert", rel, "pdf-convert")?;
+        crate::jobs::update(&job, "converting", 0, 0, "OCR 转换中");
+        let result = (|| -> Result<PdfConvertResult, String> {
+            crate::jobs::start(&job)?;
+            pdf_convert_work(&AppHandle, root, rel, ENGINE_OXR, oxr_url, oxr_key, "", "", &job)
+        })();
+        let result = match result {
+            Ok(v) => {
+                crate::jobs::complete(&job);
+                v
+            }
+            Err(e) => {
+                crate::jobs::fail(&job, &e);
+                return Err(e);
+            }
+        };
         // 桌面端在转换完成事件中调用同一补标算法；iOS 在共享核心内收尾，避免遗漏。
         // 转换产物已经落盘，补标的 best-effort 失败不把成功转换改报为失败。
         let _ = crate::mobile_blocks_label_backfill_work(root, Some(&result.md_path));
@@ -238,6 +254,15 @@ pub mod jobs {
 
 pub mod audit {
     include!(concat!(env!("OUT_DIR"), "/shared_audit.rs"));
+}
+
+// v0.13.13 / v0.9.7：旧 `_research/` → 隐藏 `.research/` 的共享迁移逻辑。
+pub mod research_dir {
+    include!(concat!(env!("OUT_DIR"), "/shared_research_dir.rs"));
+}
+
+pub mod ocr_quality {
+    include!(concat!(env!("OUT_DIR"), "/shared_ocr_quality.rs"));
 }
 
 pub mod noteindex;
@@ -556,7 +581,9 @@ where
 #[no_mangle]
 pub extern "C" fn rf_search_json(root: *const c_char, query: *const c_char, limit: u32) -> *mut c_char {
     ffi_json(|| {
-        let hits = search::index_search(string_arg(root)?, string_arg(query)?, limit)?;
+        // 桌面端同名 async command 是把同步 work 函数放到后台线程；iOS 的 FFI 包装
+        // 仍在后台 Task 中调用，因此直接调用 work 版本，不嵌套 runtime。
+        let hits = search::index_search_work(string_arg(root)?, string_arg(query)?, limit)?;
         Ok(json!({ "hits": hits }))
     })
 }
@@ -564,7 +591,7 @@ pub extern "C" fn rf_search_json(root: *const c_char, query: *const c_char, limi
 #[no_mangle]
 pub extern "C" fn rf_rebuild_index_json(root: *const c_char) -> *mut c_char {
     ffi_json(|| {
-        let stats = search::index_rebuild(string_arg(root)?)?;
+        let stats = search::index_rebuild_work(string_arg(root)?)?;
         Ok(json!({ "files": stats.files, "docs": stats.docs }))
     })
 }
@@ -597,7 +624,7 @@ pub extern "C" fn rf_webdav_sync_json(root: *const c_char, config_json: *const c
     ffi_json(|| {
         let root = string_arg(root)?;
         let request: DavRequest = json_arg(config_json)?;
-        let report = davsync::dav_sync_work(&request.config(), &root)?;
+        let report = davsync::dav_sync_work(&request.config(), &root, None)?;
         json_value(report)
     })
 }
@@ -1029,6 +1056,16 @@ pub extern "C" fn rf_note_drawer_json(root: *const c_char, rel: *const c_char) -
         let root = string_arg(root)?;
         let rel = string_arg(rel)?;
         noteindex::note_drawer(&root, &rel)
+    })
+}
+
+/// v0.13.13：迁移旧 `_research/` 到 `.research/`；返回 `{"migrated": bool}`。
+#[no_mangle]
+pub extern "C" fn rf_migrate_research_dir_json(root: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let moved = research_dir::migrate_legacy_research(&root)?;
+        json_value(serde_json::json!({ "migrated": moved }))
     })
 }
 

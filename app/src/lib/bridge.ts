@@ -1461,6 +1461,12 @@ export async function listProposals(root: string): Promise<Proposal[]> {
   return [];
 }
 
+/** v0.13.13：把项目内旧 `_research/` 迁到隐藏的 `.research/`（幂等；旧、新目录同时存在时保留新内容）。 */
+export async function migrateResearchDir(root: string): Promise<boolean> {
+  if (!isTauri) return false;
+  return invoke<boolean>("research_dir_migrate", { root });
+}
+
 export async function decideProposal(root: string, id: string, accept: boolean): Promise<Proposal> {
   if (!isTauri) throw new Error("浏览器演示模式不支持 AI 提案箱");
   return invoke<Proposal>("proposal_decide", { root, id, accept });
