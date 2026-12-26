@@ -7,7 +7,7 @@ import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import DirGallery from "./components/DirGallery";
 import StatusBar from "./components/StatusBar";
-import SyncDialog from "./components/SyncDialog";
+import SyncDialog, { type SyncAutoMode } from "./components/SyncDialog";
 import ProjectAppearanceDialog from "./components/ProjectAppearanceDialog";
 
 import SettingsDialog from "./components/SettingsDialog";
@@ -83,8 +83,6 @@ import type { PdfEngine, Preferences, ProjectMeta } from "./lib/types";
 const PROJECTS_KEY = "researchhub.projects.v1";
 const SIDEBAR_COLLAPSE_KEY = "researchfusion.sidebarCollapsed";
 const SIDEBAR_WIDTH_KEY = "researchfusion.sidebarWidth";
-const CHAT_COLLAPSE_KEY = "researchfusion.chatCollapsed";
-const CHAT_WIDTH_KEY = "researchfusion.chatWidth";
 
 function loadPanelWidth(key: string, fallback: number, min: number, max: number) {
   const n = Number(localStorage.getItem(key));
@@ -117,10 +115,12 @@ export default function App() {
   /** v0.11.68：项目工具悬浮停靠坞的挂载点（.notion-main 内的容器，Sidebar 将工具条 portal 进来） */
   const [toolsDockEl, setToolsDockEl] = useState<HTMLElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => loadPanelWidth(SIDEBAR_WIDTH_KEY, 248, 180, 420));
-  const [chatCollapsed, setChatCollapsed] = useState(() => localStorage.getItem(CHAT_COLLAPSE_KEY) !== "0");
-  const [chatWidth, setChatWidth] = useState(() => loadPanelWidth(CHAT_WIDTH_KEY, 320, 240, 640));
+  /** v0.13.21：问 AI 改为停靠坞上方的气泡浮窗（不再占第三列）；对话状态随 ChatPanel 常驻保留。 */
+  const [askAiOpen, setAskAiOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  /** v0.13.20：侧栏「同步全部项目」菜单选中的方式；普通打开同步中心时为 null。 */
+  const [syncAutoMode, setSyncAutoMode] = useState<SyncAutoMode | null>(null);
   const [proposalOpen, setProposalOpen] = useState(false);
   const [proposalCount, setProposalCount] = useState(0);
   /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
@@ -181,7 +181,7 @@ export default function App() {
   /** v0.13.0 Phase 1：选区工具条「问 AI」→ 展开并聚焦 AI 面板（prompt 由 ChatPanel 监听同一事件预填）。 */
   useEffect(() => {
     const onAskAi = () => {
-      setChatCollapsed(false);
+      setAskAiOpen(true);
       setChatFocusSignal((n) => n + 1);
     };
     window.addEventListener("rf-ask-ai", onAskAi);
@@ -190,7 +190,7 @@ export default function App() {
   /** v0.13.5：统一工具栏「体检」→ 展开 AI 面板（ChatPanel 监听同一事件运行体检）。 */
   useEffect(() => {
     const onProofAudit = () => {
-      setChatCollapsed(false);
+      setAskAiOpen(true);
       setChatFocusSignal((n) => n + 1);
     };
     window.addEventListener("rf-proof-audit", onProofAudit);
@@ -308,27 +308,20 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
   }, [sidebarWidth]);
-  useEffect(() => {
-    localStorage.setItem(CHAT_COLLAPSE_KEY, chatCollapsed ? "1" : "0");
-  }, [chatCollapsed]);
-  useEffect(() => {
-    localStorage.setItem(CHAT_WIDTH_KEY, String(chatWidth));
-  }, [chatWidth]);
 
-  const startColumnResize = useCallback((side: "left" | "right", event: React.PointerEvent<HTMLDivElement>) => {
+  const startSidebarResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
     const startX = event.clientX;
-    const startWidth = side === "left" ? sidebarWidth : chatWidth;
-    const min = side === "left" ? 180 : 240;
-    const max = side === "left" ? 420 : 640;
-    const setWidth = side === "left" ? setSidebarWidth : setChatWidth;
+    const startWidth = sidebarWidth;
+    const min = 180;
+    const max = 420;
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
     const onMove = (moveEvent: PointerEvent) => {
-      const delta = side === "left" ? moveEvent.clientX - startX : startX - moveEvent.clientX;
-      setWidth(Math.round(Math.min(max, Math.max(min, startWidth + delta))));
+      const delta = moveEvent.clientX - startX;
+      setSidebarWidth(Math.round(Math.min(max, Math.max(min, startWidth + delta))));
     };
     const onUp = () => {
       document.body.style.userSelect = "";
@@ -338,7 +331,7 @@ export default function App() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-  }, [sidebarWidth, chatWidth]);
+  }, [sidebarWidth]);
 
   const projectRootsKey = projects.map((project) => project.root).join("\n");
   useEffect(() => {
@@ -717,9 +710,9 @@ export default function App() {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if (k === "j") {
-        // v0.11.94：⌘J = AI 独立入口（展开 AI 助理并聚焦，等价侧栏「AI 助理」）
+        // v0.13.21：⌘J = 打开停靠坞上方的问 AI 气泡并聚焦
         e.preventDefault();
-        setChatCollapsed(false);
+        setAskAiOpen(true);
         setChatFocusSignal((n) => n + 1);
       } else if (k === "f" && e.shiftKey) {
         // ⌘⇧F 全库搜索（DESIGN.md 快捷键约定）：与 ⌘K 同入口
@@ -1142,7 +1135,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
-        { id: "webdav", label: "WebDAV 同步…", run: () => setSyncOpen(true) },
+        { id: "webdav", label: "WebDAV 同步…", run: () => { setSyncAutoMode(null); setSyncOpen(true); } },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
         activeRoot
           ? {
@@ -1280,7 +1273,8 @@ export default function App() {
         <SyncDialog
           project={active}
           prefs={prefs}
-          onClose={() => setSyncOpen(false)}
+          autoMode={syncAutoMode}
+          onClose={() => { setSyncOpen(false); setSyncAutoMode(null); }}
           projects={projects}
           onProjectApplied={(root, pulled) => refreshAfterPull(root, pulled)}
           onProjectImported={(meta) => {
@@ -1332,7 +1326,6 @@ export default function App() {
         className={`notion-app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
         style={{
           "--sidebar-width": sidebarCollapsed ? "0px" : `${sidebarWidth}px`,
-          "--chat-width": chatCollapsed ? "0px" : `${chatWidth}px`,
         } as React.CSSProperties}
       >
         <Sidebar
@@ -1375,13 +1368,13 @@ export default function App() {
           }}
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
-          onOpenSync={() => setSyncOpen(true)}
+          onSyncAll={(mode) => { setSyncAutoMode(mode); setSyncOpen(true); }}
           onBackgroundSync={() => {
             if (activeRoot) void runAutoSyncRound(activeRoot, "manual");
           }}
           syncBusy={syncBusy}
           onNewProject={() => setNewProjectOpen(true)}
-          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           refreshTree={refreshTree}
           onOpenFile={(rel) => {
             // v0.12.43：在画廊/列表里点击侧栏文件名必须回到编辑/阅读视图打开该 Markdown。
@@ -1398,16 +1391,13 @@ export default function App() {
           toolsDockEl={toolsDockEl}
           recentFiles={recentFiles}
           onOpenGallery={(rel) => setGalleryDir(rel)}
-          aiOpen={!chatCollapsed}
+          aiOpen={askAiOpen}
           onToggleAi={() => {
-            // v0.12.8：停靠坞 AI 按钮为开关式——展开时聚焦输入框，收起由同一状态驱动，
-            // 面板自带的收起按钮也走这里的 chatCollapsed，两处状态始终一致
-            if (chatCollapsed) {
-              setChatCollapsed(false);
+            // v0.13.21：停靠坞按钮仍是开关式——打开时聚焦输入框；关闭 X 也走同一状态。
+            if (!askAiOpen) {
               setChatFocusSignal((n) => n + 1);
-            } else {
-              setChatCollapsed(true);
             }
+            setAskAiOpen((value) => !value);
           }}
         />
 
@@ -1475,6 +1465,7 @@ export default function App() {
                 onActiveTabChange={handleActiveFile}
                 onOpenGallery={(rel) => setGalleryDir(rel)}
                 onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
+                onOpenPalette={() => setPaletteOpen(true)}
               />
             ) : (
               <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />
@@ -1483,8 +1474,7 @@ export default function App() {
           </main>
           <StatusBar
             project={active}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onOpenSync={() => setSyncOpen(true)}
+            onOpenSync={() => { setSyncAutoMode(null); setSyncOpen(true); }}
             onOpenProposals={() => setProposalOpen(true)}
             proposalCount={proposalCount}
             syncBusy={syncBusy}
@@ -1498,8 +1488,8 @@ export default function App() {
         <ChatPanel
           root={active?.root ?? ""}
           projectOpen={!!active}
-          collapsed={chatCollapsed}
-          onToggleCollapse={() => setChatCollapsed((value) => !value)}
+          open={askAiOpen}
+          onClose={() => setAskAiOpen(false)}
           focusSignal={chatFocusSignal}
           getActiveDoc={() =>
             activeFile
@@ -1515,19 +1505,8 @@ export default function App() {
             aria-orientation="vertical"
             aria-label="调整侧边栏宽度"
             title="拖拽调整侧边栏宽度，双击复位"
-            onPointerDown={(event) => startColumnResize("left", event)}
+            onPointerDown={startSidebarResize}
             onDoubleClick={() => setSidebarWidth(248)}
-          />
-        )}
-        {!chatCollapsed && (
-          <div
-            className="column-resize-handle column-resize-right"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整 AI 助理宽度"
-            title="拖拽调整 AI 助理宽度，双击复位"
-            onPointerDown={(event) => startColumnResize("right", event)}
-            onDoubleClick={() => setChatWidth(320)}
           />
         )}
       </div>

@@ -3,13 +3,89 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.7，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.9，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.13（2026-12-26）
+## 当前版本：v0.13.23（2026-12-26）
+
+### 拖动底部悬浮工具栏时不再误选页面文字（v0.13.23）
+
+- 停靠坞 `pointerdown` 后立即给 `body` 加 `rf-dock-dragging` 全量禁选类（`user-select:none !important` 与 `-webkit-user-select:none !important`），不再等到 5px 的拖动阈值；`pointerup` / `pointercancel` 时恢复。这样即使正文、源码、PDF 原页和融合视图自身声明了 `user-select:text`，也不会跟着拖动工具栏而被圈选。
+- 增加 window 级 `pointerup` / `pointercancel` / `blur` 兜底清理：如果指针在越过 5px 阈值、取得 pointer capture 之前就离开停靠坞，仍会释放拖动状态和禁选类，不会把整页永久留在不可选状态。普通点击、拖动停靠坞和松手后正常圈选文字的既有行为保持。
+- 验证：Playwright 复现原拖动选字场景并断言拖动全程无选区、松手后恢复可选；覆盖快速移出未 capture 的兜底清理和拖动后正常点击「问 AI」。`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1` 通过；桌面 v0.13.23 已构建并安装。
+
+## 往期版本：v0.13.22（2026-12-26）
+
+### 问 AI 气泡可拖动，缩放手柄改为无痕（v0.13.22）
+
+- 按住气泡标题栏（「问 AI」所在区域）可拖动整个气泡；松手后保留新位置，并限制在主工作区边界内。移动后若窗口尺寸变化，只钳制位置/尺寸，不再把气泡拉回按钮上方；窗口恢复后恢复用户调整过的尺寸。关闭再打开时重新贴靠按钮，保留上次大小和内存草稿。
+- 四个角的缩放命中区继续保留（24×24 可拖拽，仍分别使用 nwse/nesw 光标），但去掉了可见的空心圆角装饰，平时完全无痕。
+- 验证：新增 Playwright 覆盖标题栏拖动、边界钳制、移动后箭头隐藏、松手样式清理、关闭重开重新贴靠、手动定位后的窗口缩小/恢复，并重新运行原气泡回归；`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1`（407 passed / 0 failed / 4 ignored）通过；桌面 v0.13.22 已构建并安装。
+
+## 往期版本：v0.13.21（2026-12-26）
+
+### 「问 AI」改为按钮上方气泡浮窗（v0.13.21）
+
+- 停靠坞的「问 AI」按钮（`data-ask-ai-anchor`）改为气泡的定位锚点：打开后浮在右侧主工作区上方，默认 740×520，与按钮保持 10px 间距并以小箭头指向按钮；`ChatPanel` 不再占据右侧第三列，`.notion-app` 恢复两列布局。
+- 气泡四个角均可拖动改变大小（最小 360×280，限制在主工作区内）；右上角 `×` 关闭后收回，再点按钮/`⌘J`/选区「问 AI」/命令面板入口可重开，并保留仍在内存中的会话草稿及上次大小。窗口缩放时停靠坞有 180ms 位移动画，气泡打开期间逐帧跟随锚点，不会在窗口变窄后压住按钮。
+- 验证：Playwright 覆盖默认位置/间距/箭头、四角拖拽、关闭与重开、⌘J、`rf-ask-ai` 预填、1000×800 窄窗与恢复 1440×900 后重新居中/间距、极窄 800×600 与 700×500 边界钳制，pageerror=[]；`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1`（407 passed / 0 failed / 4 ignored）均通过；桌面 v0.13.21 已构建并安装。
+
+## 往期版本：v0.13.20（2026-12-26）
+
+### 侧栏工具与同步入口简化（v0.13.20）
+
+- 项目分区标题右侧的同步按钮固定为**同步全部项目**：点击弹出下拉菜单，注明「对全部项目同步 · N 个」，并直接给出「双向合并 / 以本地为准 / 以远端为准」三种方式。选择后打开同步对话框并自动进入对应流程：双向合并立即开始；以本地/远端为准先展示全部项目预览确认，不直接写盘。命令面板的「WebDAV 同步…」和状态栏同步入口仍打开原有同步中心。
+- 设置齿轮与项目标题右侧「打开项目目录」文件夹按钮中心线对齐（cx=227）；移除侧栏的搜索入口行。文档标签条右侧原「已保存」文本替换为放大镜按钮（打开命令面板，⌘K 仍可用）；未保存状态由文档标签上的圆点表示，磁盘缺失的 ⚠ 标记保留。
+- 验证：Playwright 实测 settings x=213/28×28 cx=227、folder-plus cx=227，侧栏搜索入口为 0、标签条放大镜可打开命令面板；编辑时标签圆点出现、自动保存后消失且全程无「已保存」文字；同步菜单三个选项齐全，以本地/远端会自动进入全部项目预览，双向合并会自动开始，pageerror=[]。`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1`（407 passed / 0 failed / 4 ignored）均通过；桌面 v0.13.20 已构建并安装。
+
+## 往期版本：v0.13.19（2026-12-26）
+
+### 悬浮工具条上移到状态栏上方（v0.13.19）
+
+- `.notion-tools-dock` 挂载区域底部让出 28px 状态栏高度；底部停靠时工具药丸位于状态栏上方并保留约 12px 间隙，不再盖住底栏。顶/左/右磁吸与拖动边界随可用区域自动收紧。
+- 验证：Playwright 实测 dock y=821–859、status y=872–900（间隙 13px）；`tsc --noEmit`；`npm run build`、`npm run test:math`、`cargo test` 通过；桌面 v0.13.19 已构建并安装。
+
+## 往期版本：v0.13.18（2026-12-26）
+
+### 设置按钮移到侧栏右上角（v0.13.18）
+
+- 设置齿轮从右下角状态栏移到左侧栏顶部右上角，与 RF 徽标、侧栏折叠按钮同一行（28×28、centerY 19）；`⌘,` 快捷键不变。
+- 验证：`tsc --noEmit`；Playwright 测 settings x=208/y=5/28×28、badge x=12/y=5、toggle x=256/y=5，状态栏已无设置按钮；点击后设置对话框正常打开；`npm run build`、`npm run test:math`、`cargo test` 通过；桌面 v0.13.18 已构建并安装。
+
+## 往期版本：v0.13.17（2026-12-26）
+
+### 桌面左侧栏顶部加 RF 圆形徽标（v0.13.17）
+
+- 桌面左侧栏顶部新增与 iPhone 版同风格的紫色 RF 圆形徽标（28×28），与右侧「隐藏/显示侧边栏」按钮同高（28px）、垂直居中（centerY 19）；搜索框移到徽标下一行。
+- 验证：`tsc --noEmit`；Playwright 测 badge x=12/y=5/28×28、toggle x=256/y=5/28×28、搜索框 y=39；`npm run build`、`npm run test:math`、`cargo test` 通过；桌面 v0.13.17 已构建并安装。
+
+## 往期版本：v0.13.16（2026-12-26）
+
+### 纸面主题改为图标（v0.13.16）
+
+- `ReaderToolbar.tsx` 的「纸 / 护 / 夜」主题按钮改为 Tabler `sun` / `eye` / `moon` 图标，保留 `title` 和 `aria-label`（纸白 / 护眼 / 夜间）及 `aria-pressed`；当前主题仍用 `is-on` 高亮。缩放百分比与 A−/A＋ 字号按钮不变。
+- 验证：`tsc --noEmit`；Playwright 页面模式确认三个主题按钮都有图标、aria-label 正确，点击切换主题正常，无 pageerror；`npm run build`、`npm run test:math`、`cargo test` 通过；桌面 v0.13.16 已构建并安装。
+
+## 往期版本：v0.13.15（2026-12-26）
+
+### 桌面与 iPad 文档顶栏图标化（v0.13.15 / iOS v0.9.9）
+
+- 桌面阅读工具栏按 iPhone 版的取舍统一为图标按钮：目录/笔记/研究/体检、并排联动、重建分页、补全信息、编辑/阅读、页面/连续、缩放和页码跳转都使用 Tabler 图标并保留 `aria-label`/提示文字；缩放百分比、A−/A＋ 和纸/护/夜主题芯片保留文字，折叠按钮继续无文字标签。
+- iPad regular 宽度不再退回文字按钮：`DocumentView.compactSegmented` 在 `symbols.count == titles.count` 时始终用图标；`compactCapsuleButton` 有 symbol 就优先用图标；页码跳转固定为箭头。iPhone compact 的目录计数、折叠面包屑和图标顶栏保持 v0.9.8 逻辑。
+- 验证：桌面 `tsc --noEmit`、`npm run build`（2.57s）、`npm run test:math`、`cargo test -- --test-threads=1`（407 passed / 0 failed / 4 ignored）全过；Playwright（点页面模式后）确认 20 个按钮、图标与 aria-label 正常、无 pageerror，1440 宽单行且 1000 宽仍可容纳；`xcodebuild` Simulator 与 iPad Debug 设备构建均 **BUILD SUCCEEDED**，iPad Pro 13-inch (M5) 模拟器直达 `lsv2024-fusion.md` 截图确认顶栏全图标；0.9.9 已安装到 iPad（设备锁定，未完成真机前台复测）和 iPhone（启动到项目首页）。`npm run tauri build` 成功（30.21 MiB），`/Applications/ResearchFusion.app` 已替换为 v0.13.15 并重启。
+
+## 往期版本：v0.13.14（2026-12-26）
+
+### iPhone 目录数量与紧凑顶栏（v0.13.14 / iOS v0.9.8）
+
+- iPhone 项目页的目录行显示直接子项数量（`ProjectDetailView.listRowLabel`；bundle 收起子节点时回查完整文件树），与桌面/iPad 对齐。
+- iPhone 文档顶栏在 compact width 下改为图标胶囊：目录/笔记/研究/体检、编辑/阅读、页面/连续、缩放与页码跳转都保留无障碍文字标签，释放标题和工具空间；长面包屑折叠为「项目 › … › 文件」，其余节点收进省略号菜单。
+- 验证：iPhone 17 Pro 模拟器使用 DEBUG 环境直达项目页与文档页截图确认计数（ai-chats 3、literature 8、notes 1 等）及图标顶栏/折叠面包屑正常；`xcodebuild` Simulator 与签名设备 Debug 构建 **BUILD SUCCEEDED**，v0.9.8 已安装到 iPhone（设备锁定，未完成真机前台复测）。README/Design 同步，版本号桌面 0.13.14 / iOS 0.9.8。
+
+## 往期版本：v0.13.13（2026-12-26）
 
 ### 隐藏 L2 目录：`_research/` → `.research/`（v0.13.13 / iOS v0.9.7）
 

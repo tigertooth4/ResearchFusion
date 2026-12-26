@@ -448,32 +448,49 @@ struct ProjectDetailView: View {
                 store.recordPageOpen(project: project, file: doc)
                 activeDocument = DocumentRoute(project: project, file: doc)
             } label: {
-                Label(node.bundleDisplayName, systemImage: node.bundleKind == "literature" ? "book" : node.bundleKind == "note" ? "note.text" : "shippingbox")
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                listRowLabel(
+                    node,
+                    title: node.bundleDisplayName,
+                    systemImage: node.bundleKind == "literature" ? "book" : node.bundleKind == "note" ? "note.text" : "shippingbox"
+                )
             }
             .buttonStyle(.plain)
             .contextMenu { bundleContextMenu(node, project: project) }
         } else if node.isDirectory {
-            Label(node.name, systemImage: node.symbol)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            listRowLabel(node, title: node.name, systemImage: node.symbol)
                 .contextMenu { nodeContextMenu(node, project: project) }
         } else {
             Button {
                 store.recordPageOpen(project: project, file: node)
                 activeDocument = DocumentRoute(project: project, file: node)
             } label: {
-                Label(node.name, systemImage: node.symbol)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                listRowLabel(node, title: node.name, systemImage: node.symbol)
             }
             .buttonStyle(.plain)
             .contextMenu { nodeContextMenu(node, project: project) }
         }
+    }
+
+    /// v0.9.8：iPhone 列表与桌面文件树一致，在目录 / 条目右侧显示子项数量。
+    /// `preparedNodes` 会收起未展开条目的 children，因此计数回查完整节点树。
+    private func listRowLabel(_ node: FileNode, title: String, systemImage: String) -> some View {
+        let count = node.isDirectory
+            ? (originalNode(node.relativePath)?.children?.count ?? 0)
+            : nil
+        return HStack(spacing: 8) {
+            Label(title, systemImage: systemImage)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            if let count {
+                Text("\(count)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(count) 项")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     /// v0.7.4：条目（Bundle）长按菜单——整体操作，不逐项列内部文件

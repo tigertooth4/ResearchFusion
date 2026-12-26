@@ -26,6 +26,7 @@ import { runProjectFusion } from "../lib/fusion";
 import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import FileTypeIcon from "./FileTypeIcon";
+import type { SyncAutoMode } from "./SyncDialog";
 import { tablerName, tablerValue } from "../lib/projectAppearance";
 // v0.12.7：收藏存储抽到 lib/favorites——画廊标题栏 ☆ 与侧栏「收藏页面」读写同一份，
 // 通过 FAVS_CHANGED_EVENT 即时同步
@@ -60,13 +61,14 @@ interface Props {
   onToggleFavorite: (root: string) => void;
   onEditAppearance: (root: string, tab: "icon" | "cover") => void;
   onOpenProject: () => void;
-  /** v0.12.8：全库 WebDAV 同步入口（项目分区标题旁） */
-  onOpenSync: () => void;
+  /** v0.13.20：项目分区标题旁的同步按钮 = 对全部项目执行三选一同步。 */
+  onSyncAll: (mode: SyncAutoMode) => void;
   /** v0.12.38：后台双向合并同步（不阻塞其他操作；停靠坞图标旋转提示） */
   onBackgroundSync: () => void;
   syncBusy: boolean;
   onNewProject: () => void;
-  onOpenPalette: () => void;
+  /** v0.13.18：设置入口从右下角状态栏移到侧栏右上角（⌘, 不变）。 */
+  onOpenSettings: () => void;
   refreshTree: number;
   /** 点击树中文件：在编辑器中打开 */
   onOpenFile: (rel: string) => void;
@@ -89,8 +91,7 @@ interface Props {
   onInfo: (msg: string) => void;
   /** v0.11.94：打开目录画廊（列表/卡片两种显示） */
   onOpenGallery: (rel: string) => void;
-  /** v0.11.95：展开 AI 助理（停靠坞「问 AI」用；圆形悬浮按钮在 App.tsx，⌘J 全局） */
-  /** v0.12.8：AI 按钮改为开关式——aiOpen 反映面板当前是否展开，点击在开/关间切换 */
+  /** v0.13.21：问 AI 改为按钮上方的气泡浮窗——aiOpen 控制气泡显隐，停靠坞按钮为开关入口 */
   aiOpen: boolean;
   onToggleAi: () => void;
 }
@@ -389,11 +390,10 @@ export default function Sidebar(props: Props) {
     onToggleFavorite,
     onEditAppearance,
     onOpenProject,
-    onOpenSync,
+    onSyncAll,
     onBackgroundSync,
     syncBusy,
-    // v0.11.78：新建项目按钮已撤除（用户定案）——prop 保留兼容 App 传参，组件内不再消费
-    onOpenPalette,
+    onOpenSettings,
     refreshTree,
     onOpenFile,
     onMutate,
@@ -481,6 +481,8 @@ export default function Sidebar(props: Props) {
   const [bundleOpen, setBundleOpen] = useState<Set<string>>(new Set());
   // v0.11.94：Bundle 导出小弹层
   const [exportMenu, setExportMenu] = useState<{ x: number; y: number; bundle: BundleInfo } | null>(null);
+  /** v0.13.20：项目分区标题右侧的「同步全部项目」三选一菜单。 */
+  const [syncMenu, setSyncMenu] = useState<{ x: number; y: number } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [editValue, setEditValue] = useState("");
   const [showHidden] = useState<boolean>(loadShowHidden);
@@ -514,11 +516,11 @@ export default function Sidebar(props: Props) {
 
   // 点击别处关闭右键菜单
   useEffect(() => {
-    if (!menu && !projectMenu && !exportMenu) return;
-    const close = () => { setMenu(null); setProjectMenu(null); setExportMenu(null); };
+    if (!menu && !projectMenu && !exportMenu && !syncMenu) return;
+    const close = () => { setMenu(null); setProjectMenu(null); setExportMenu(null); setSyncMenu(null); };
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
-  }, [menu, projectMenu, exportMenu]);
+  }, [menu, projectMenu, exportMenu, syncMenu]);
 
   const fail = (e: unknown, prefix: string) =>
     onError(`${prefix}：${e instanceof Error ? e.message : String(e)}`);
@@ -869,6 +871,32 @@ export default function Sidebar(props: Props) {
   const dockElRef = useRef<HTMLDivElement | null>(null);
   const dockDragRef = useRef<{ startX: number; startY: number; baseCx: number; baseCy: number; moved: boolean; pointerId: number; captured: boolean } | null>(null);
 
+  // v0.13.23：拖动停靠坞时，内容区（.cm-content / .paper-scroll 等显式
+  // `user-select:text` 的区域）仍会跟着指针划选文字。pointerdown 后立刻给
+  // body 加全量禁选类，不等 5px 拖动阈值，避免选区在阈值内先成立；pointerup /
+  // pointercancel / 组件卸载时恢复。
+  useEffect(() => {
+    // 指针尚未越过 5px 阈值就离开停靠坞时，还没有 setPointerCapture，pointerup
+    // 会落在页面文字上，不会冒泡到 dock 的 React onPointerUp。用 window 级兜底
+    // 清掉拖动状态和禁选类，避免一次误拖后整页永久选不了文字。
+    const release = () => {
+      if (!dockDragRef.current) return;
+      dockDragRef.current = null;
+      setDockDragging(false);
+      document.body.classList.remove("rf-dock-dragging");
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+      dockDragRef.current = null;
+      document.body.classList.remove("rf-dock-dragging");
+    };
+  }, []);
+
   // 工作区尺寸跟随（侧栏拖拽 / 窗口缩放 / AI 面板开合都触发重测）
   useEffect(() => {
     if (!toolsDockEl) return;
@@ -927,11 +955,14 @@ export default function Sidebar(props: Props) {
     // setPointerCapture，会把后续 click 的重定向到捕获元素（药丸容器），按钮的
     // onClick 永远收不到——用户报「悬浮工具栏按钮点哪个都不起作用」。改为越过 5px
     // 拖动阈值、确认是拖拽时才捕获指针；纯点击不捕获，按钮 click 正常派发。
+    // 只用主键启动拖坞；右键菜单不参与拖动，也避免给页面留下禁选状态。
+    if (e.button !== 0) return;
     const { w, h } = dockBoxRef.current;
     if (!w || !h) return;
     const st = dockRef.current;
     const base = st.mode === "edge" ? dockCenter(st.edge, w, h) : { cx: st.fx * w, cy: st.fy * h };
     dockDragRef.current = { startX: e.clientX, startY: e.clientY, baseCx: base.cx, baseCy: base.cy, moved: false, pointerId: e.pointerId, captured: false };
+    document.body.classList.add("rf-dock-dragging");
   };
   const onDockPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dockDragRef.current;
@@ -962,6 +993,7 @@ export default function Sidebar(props: Props) {
   const onDockPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dockDragRef.current;
     dockDragRef.current = null;
+    document.body.classList.remove("rf-dock-dragging");
     if (!d) return;
     setDockDragging(false);
     if (!d.moved) return; // 纯点击，不拦截内部按钮的 click
@@ -987,6 +1019,11 @@ export default function Sidebar(props: Props) {
       persistDock(st);
     }
   };
+  const onDockPointerCancel = () => {
+    dockDragRef.current = null;
+    setDockDragging(false);
+    document.body.classList.remove("rf-dock-dragging");
+  };
 
   // v0.12.3 修复：早退 return null 原先在 dock 各 hooks 之前——收起侧边栏时 hooks 数量突变，
   // React 抛「Rendered fewer hooks than during the previous render」，整棵组件树崩溃、界面全空
@@ -1009,7 +1046,7 @@ export default function Sidebar(props: Props) {
           onPointerDown={onDockPointerDown}
           onPointerMove={onDockPointerMove}
           onPointerUp={onDockPointerUp}
-          onPointerCancel={() => { dockDragRef.current = null; setDockDragging(false); }}
+          onPointerCancel={onDockPointerCancel}
         >
           {/* v0.12.8：拖动手柄——与 iOS 一致，仅作视觉提示；拖动仍由整条药丸的指针事件处理，
               长按/点击该区域不会弹出任何菜单 */}
@@ -1032,10 +1069,11 @@ export default function Sidebar(props: Props) {
               <path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
             </svg>
           </button>
-          {/* v0.11.94：AI 按钮独立入口；v0.12.8 改为开关式——面板展开时灰底反白，再点收起 */}
+          {/* v0.13.21：问 AI 气泡的定位锚点；面板展开时按钮反白，再点或按气泡 X 收起 */}
           <button
+            data-ask-ai-anchor
             className={`notion-tool-button${aiOpen ? " is-active" : ""}`}
-            title={aiOpen ? "收起 AI 助理（⌘J）" : "问 AI（⌘J）：展开 AI 助理，可项目问答/解释选中/润色/速记"}
+            title={aiOpen ? "关闭问 AI（⌘J）" : "问 AI（⌘J）：从按钮上方弹出气泡，可拖动四角调整大小"}
             aria-pressed={aiOpen}
             onClick={onToggleAi}
           >
@@ -1119,14 +1157,31 @@ export default function Sidebar(props: Props) {
     <aside className="notion-sidebar" aria-label="项目导航">
       {/* v0.11.68：项目工具悬浮停靠坞（实际渲染到 App 主栏底部） */}
       {toolsDock}
-      <div className="notion-sidebar-top" />
-      <div className="notion-sidebar-scroll">
-        <button className="notion-nav-row notion-search-entry" onClick={onOpenPalette}>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
-          <span>查找</span>
-          <kbd>⌘K</kbd>
+      <div className="notion-sidebar-top">
+        <div className="notion-brand-mark" role="img" aria-label="ResearchFusion">RF</div>
+        <button
+          className="icon-button notion-sidebar-settings"
+          onClick={onOpenSettings}
+          title="设置 (⌘,)"
+          aria-label="设置"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden
+          >
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
         </button>
-
+      </div>
+      <div className="notion-sidebar-scroll">
         {/* v0.11.71：Recent 改为最近访问的项目内文件（最多 5 个，跨项目；过滤已移除项目） */}
         {(() => {
           const visible = recentFiles.filter((f) => projects.some((p) => p.root === f.root));
@@ -1162,8 +1217,18 @@ export default function Sidebar(props: Props) {
           <div className="notion-sidebar-heading">
             <p className="notion-sidebar-label">项目</p>
             <div className="flex items-center gap-0.5">
-              {/* v0.12.8：全库 WebDAV 同步入口（与 iOS 一致，放在项目分区「+」旁） */}
-              <button className="notion-row-action" onClick={onOpenSync} title="WebDAV 同步（全部项目）" aria-label="WebDAV 同步">
+              {/* v0.13.20：项目分区的同步按钮固定作用于全部项目；点按先选三种方式之一。 */}
+              <button
+                className="notion-row-action"
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setSyncMenu({ x: Math.max(8, rect.right - 232), y: rect.bottom + 4 });
+                }}
+                title="同步全部项目"
+                aria-label="同步全部项目"
+                aria-haspopup="menu"
+                aria-expanded={!!syncMenu}
+              >
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M13.2 6.3A5.4 5.4 0 0 0 4 4.7" />
                   <path d="M3.6 1.9v2.9h2.9" />
@@ -1266,6 +1331,34 @@ export default function Sidebar(props: Props) {
             ["all", "全部内容"],
           ] as const).map(([format, label]) => (
             <button key={format} className="notion-menu-item" role="menuitem" onClick={() => void doBundleExport(exportMenu.bundle, format)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {syncMenu && (
+        <div
+          className="notion-menu fixed z-[70] w-[232px] py-1"
+          style={{ left: syncMenu.x, top: syncMenu.y }}
+          role="menu"
+          aria-label="同步全部项目"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <p className="notion-menu-label">对全部项目同步 · {projects.length} 个</p>
+          {([
+            ["merge", "双向合并"],
+            ["local", "以本地为准"],
+            ["remote", "以远端为准"],
+          ] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              className="notion-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setSyncMenu(null);
+                onSyncAll(mode);
+              }}
+            >
               {label}
             </button>
           ))}

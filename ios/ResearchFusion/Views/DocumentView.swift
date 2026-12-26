@@ -11,6 +11,7 @@ struct GalleryJump: Identifiable, Hashable {
 struct DocumentView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let project: ResearchProject
     let file: FileNode
     /// v0.8.2：全局悬浮条（由 HomeView / 上层页面显式下发）。
@@ -169,23 +170,28 @@ struct DocumentView: View {
         // v0.8.2：胶囊改窄，并把「目录 / 第 n 页 / 跳转」并入同一行（用户定案），
         // WebView 内的旧工具行已在 MarkdownReaderView.didFinish 中隐藏。
         .safeAreaInset(edge: .top, spacing: 0) {
+            let compact = horizontalSizeClass == .compact
             if kind == .markdown && loadError == nil {
                 // v0.8.2：控制行下方再加一行路径面包屑（每个节点可点，弹出同级条目供跳转）。
                 VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 4 : 8) {
                 // v0.8.2：目录最左、显示模式其次、页码跳转最右（用户定案）。
-                compactCapsuleButton("目录") { readerBridge.toggleOutline() }
+                compactCapsuleButton("目录", symbol: "list.bullet.indent") { readerBridge.toggleOutline() }
                     .accessibilityLabel("打开目录")
-                compactCapsuleButton("笔记") { showNoteDrawer = true }
+                compactCapsuleButton("笔记", symbol: "note.text") { showNoteDrawer = true }
                     .accessibilityLabel("打开笔记抽屉")
-                compactCapsuleButton("研究") { showResearchHub = true }
+                compactCapsuleButton("研究", symbol: "square.grid.2x2") { showResearchHub = true }
                     .accessibilityLabel("打开研究台：对照矩阵、阅读路径、研究看板")
                 if kind == .markdown && file.relativePath.hasPrefix("literature/") {
-                    compactCapsuleButton("体检") { showProofAudit = true }
+                    compactCapsuleButton("体检", symbol: "stethoscope") { showProofAudit = true }
                         .accessibilityLabel("打开证明体检")
                 }
 
-                compactSegmented(["阅读", "编辑"], selected: isEditing ? 1 : 0) { index in
+                compactSegmented(
+                    ["阅读", "编辑"],
+                    symbols: ["book", "pencil"],
+                    selected: isEditing ? 1 : 0
+                ) { index in
                     let editing = index == 1
                     if isEditing && !editing { save() }
                     isEditing = editing
@@ -195,13 +201,18 @@ struct DocumentView: View {
                 if isEditing {
                     compactSegmented(
                         ["渲染", "代码"],
+                        symbols: ["eye", "chevron.left.forwardslash.chevron.right"],
                         selected: markdownEditMode == .rendered ? 0 : 1
                     ) { index in
                         markdownEditMode = index == 1 ? .code : .rendered
                     }
                     .accessibilityLabel("渲染或代码编辑模式")
                 } else {
-                    compactSegmented(["页面", "连续"], selected: isPaged ? 0 : 1) { index in
+                    compactSegmented(
+                        ["页面", "连续"],
+                        symbols: ["book.pages", "text.alignleft"],
+                        selected: isPaged ? 0 : 1
+                    ) { index in
                         isPaged = index == 0
                     }
                     .accessibilityLabel("页面或连续阅读模式")
@@ -225,23 +236,28 @@ struct DocumentView: View {
                     Spacer(minLength: 0)
 
                     if isPaged {
-                        HStack(spacing: 4) {
-                        Text("第")
+                        HStack(spacing: compact ? 2 : 4) {
+                        if !compact { Text("第") }
                         TextField("1", text: $jumpPageText)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.center)
                             .textFieldStyle(.plain)
-                            .frame(width: 34)
-                        Text("页")
-                        Button("跳转") {
+                            .frame(width: compact ? 26 : 34)
+                        if !compact { Text("页") }
+                        Button {
                             if let page = Int(jumpPageText), page > 0 {
                                 readerBridge.jump(toPage: page)
                             }
+                        } label: {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 20, height: 20)
                         }
                         .font(.system(size: 12, weight: .semibold))
+                        .accessibilityLabel("跳转页码")
                     }
                     .font(.system(size: 12))
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, compact ? 5 : 8)
                     .padding(.vertical, 4)
                     .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                     }
@@ -410,14 +426,31 @@ struct DocumentView: View {
 
     private var breadcrumbBar: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
+            if horizontalSizeClass == .compact && breadcrumbNodes.count > 2,
+               let last = breadcrumbNodes.last {
+                // iPhone：只看项目与当前文件，中间路径用省略号菜单收纳。
                 HStack(spacing: 4) {
                     breadcrumbMenu(name: project.name, rel: "")
-                    ForEach(breadcrumbNodes, id: \.rel) { node in
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                        breadcrumbMenu(name: node.name, rel: node.rel)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    compactBreadcrumbMenu(Array(breadcrumbNodes.dropLast()))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    breadcrumbMenu(name: last.name, rel: last.rel)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        breadcrumbMenu(name: project.name, rel: "")
+                        ForEach(breadcrumbNodes, id: \.rel) { node in
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            breadcrumbMenu(name: node.name, rel: node.rel)
+                        }
                     }
                 }
             }
@@ -441,6 +474,30 @@ struct DocumentView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    /// iPhone 紧凑面包屑里被省略的中间层级菜单（点层级打开该目录画廊）。
+    private func compactBreadcrumbMenu(_ nodes: [BreadcrumbNode]) -> some View {
+        Menu {
+            ForEach(nodes, id: \.rel) { node in
+                Button {
+                    if let item = directoryIndex[parentRel(of: node.rel)]?.first(where: { $0.relativePath == node.rel }),
+                       !item.isDirectory {
+                        jumpedDocument = DocumentRoute(project: project, file: item)
+                    } else {
+                        jumpedGallery = GalleryJump(rel: node.rel)
+                    }
+                } label: {
+                    Text(node.name)
+                }
+            }
+        } label: {
+            Text("…")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("展开中间路径")
     }
 
     /// literature/<slug>/ 下的文档才关联 OCR 质检报告。
@@ -500,6 +557,7 @@ struct DocumentView: View {
                 Text(name)
                     .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.tertiary)
@@ -526,7 +584,7 @@ struct DocumentView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
-                .frame(width: 30, height: 22)
+                .frame(width: horizontalSizeClass == .compact ? 26 : 30, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -535,38 +593,61 @@ struct DocumentView: View {
 
     private func compactSegmented(
         _ titles: [String],
+        symbols: [String] = [],
         selected: Int,
         onSelect: @escaping (Int) -> Void
     ) -> some View {
-        HStack(spacing: 0) {
+        let useIcons = symbols.count == titles.count
+        return HStack(spacing: 0) {
             ForEach(titles.indices, id: \.self) { index in
                 Button {
                     onSelect(index)
                 } label: {
-                    Text(titles[index])
-                        .font(.system(size: 12, weight: index == selected ? .semibold : .regular))
-                        .foregroundStyle(index == selected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            index == selected ? Color(uiColor: .systemBackground) : Color.clear,
-                            in: Capsule()
-                        )
+                    Group {
+                        if useIcons {
+                            Image(systemName: symbols[index])
+                                .font(.system(size: 13, weight: index == selected ? .semibold : .regular))
+                                .frame(width: 24, height: 22)
+                        } else {
+                            Text(titles[index])
+                                .font(.system(size: 12, weight: index == selected ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                    .foregroundStyle(index == selected ? Color.primary : Color.secondary)
+                    .background(
+                        index == selected ? Color(uiColor: .systemBackground) : Color.clear,
+                        in: Capsule()
+                    )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(titles[index])
             }
         }
         .padding(2)
         .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
     }
 
-    private func compactCapsuleButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func compactCapsuleButton(
+        _ title: String,
+        symbol: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            Group {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 24, height: 22)
+                } else {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                }
+            }
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
         }
         .buttonStyle(.plain)
     }

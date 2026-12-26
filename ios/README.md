@@ -1,8 +1,25 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.7**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.9**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.7（2026-12-26）
+## 当前版本：v0.9.9（2026-12-26）
+
+### 文档顶栏在 iPad 也改为图标（v0.9.9，桌面 v0.13.15）
+
+- `DocumentView.compactSegmented` 从「仅 compact 用图标」改为有对应 SF Symbol 时 iPad regular 也用图标；编辑/阅读、页面/连续、缩放组在 iPad 上不再退回文字。
+- `compactCapsuleButton` 有 symbol 即优先图标；页码跳转按钮统一为 `arrow.right`。iPhone compact 的目录项数、折叠面包屑与 26pt 缩放按钮保持不变。
+- 验证：`xcodebuild` Simulator 与 iPad Debug 设备构建均 **BUILD SUCCEEDED**；iPad Pro 13-inch (M5) 模拟器（DEBUG `RF_DEBUG_PROJECT` / `RF_DEBUG_FILE`）截图确认 `lsv2024-fusion.md` 顶栏为图标、正文正常、无崩溃；v0.9.9 已安装到 iPad（设备锁定，未完成真机前台复测）和 iPhone（启动到项目首页）。
+
+## 往期版本：v0.9.8（2026-12-26）
+
+### iPhone 目录计数与紧凑顶栏（v0.9.8，桌面 v0.13.14）
+
+- iPhone 项目页的目录行现在显示直接子项数量（`ProjectDetailView.listRowLabel`，bundle 收起 children 时回查完整树），与桌面/iPad 的目录计数一致。
+- iPhone 文档顶部在 compact 宽度下改用图标胶囊：目录/笔记/研究/体检以及编辑/阅读、页面/连续、缩放、页码跳转均有 SF Symbol 与无障碍标签，保留常用功能同时给标题让位。
+- iPhone 长面包屑折叠为「项目 › … › 文件」，省略的节点进入菜单，文件名保留中间截断；OCR 按钮与工具栏常态宽度布局不变。
+- 验证：iPhone 17 Pro 模拟器截图确认项目页计数与文档页紧凑顶栏（DEBUG `RF_DEBUG_PROJECT` / `RF_DEBUG_FILE` 启动）；`xcodebuild` Simulator 与签名设备 Debug 构建 **BUILD SUCCEEDED**，v0.9.8 已安装到 iPhone（设备锁定，未完成真机前台复测）。
+
+## 往期版本：v0.9.7（2026-12-26）
 
 ### 隐藏 `.research/` 研究目录迁移（v0.9.7，桌面 v0.13.13）
 

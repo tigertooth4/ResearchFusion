@@ -5,6 +5,14 @@
 body {
   user-select: none;
 }
+/* v0.13.23：拖动底部停靠坞的任一瞬间都不允许在内容区建立选区。
+   内容区有显式 user-select:text，会覆盖 body 的 none，所以这里必须同时压过
+   所有后代；WKWebView 还需要 -webkit-user-select。 */
+body.rf-dock-dragging,
+body.rf-dock-dragging * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
 input,
 textarea,
 pre,
@@ -1927,7 +1935,7 @@ a.xref { text-decoration: none; }
 /* Notion workspace */
 .notion-app {
   display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--chat-width);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: 44px minmax(0, 1fr) 28px;
   height: 100vh;
   overflow: hidden;
@@ -1942,9 +1950,36 @@ a.xref { text-decoration: none; }
 .notion-topbar-cluster { position: absolute; z-index: 60; top: 5px; left: 8px; display: flex; gap: 4px; }
 .notion-topbar-cluster .notion-sidebar-toggle { position: static; }
 .notion-app .notion-tabs { padding-left: 40px; }
-/* v0.12.4：顶部占位从 44px 压到 4px——查找/最近/最爱/项目整体上移，
-   查找行与右侧内容区左上角的收起侧栏按钮同高（按钮 top:5px 高 28px，查找行中心 ≈ 19px） */
-.notion-sidebar-top { display: flex; height: 4px; flex: 0 0 4px; align-items: center; padding-right: 8px; }
+/* v0.13.17：侧栏顶部一行放 28px RF 圆形徽标，与右侧同高的收起侧栏按钮
+   （top:5px / 高 28px）水平居中；查找框移到徽标下面，仍是滚动区第一项。 */
+.notion-sidebar-top {
+  display: flex;
+  box-sizing: border-box;
+  height: 39px;
+  flex: 0 0 39px;
+  align-items: center;
+  justify-content: space-between;
+  /* v0.13.20：与「项目」标题右侧 folder-plus（cx=227）对齐（28px 按钮右缘=7px）。 */
+  padding: 5px 7px 6px 12px;
+}
+.notion-sidebar-settings { color: var(--ink-secondary); }
+.notion-brand-mark {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #7a29b0, #450e66);
+  color: #fff;
+  font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  user-select: none;
+}
 .notion-traffic-space { width: 108px; flex: 0 0 108px; }
 .notion-workspace-name { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 5px 6px; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); }
 .notion-workspace-name:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); }
@@ -1952,7 +1987,6 @@ a.xref { text-decoration: none; }
 .notion-sidebar-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 0 7px 18px; }
 .notion-nav-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 5px 7px; color: var(--ink-secondary); font-size: 13px; text-align: left; }
 .notion-nav-row:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
-.notion-search-entry kbd { margin-left: auto; color: var(--ink-tertiary); font-family: inherit; font-size: 10px; }
 .notion-sidebar-section { margin-top: 17px; }
 .notion-sidebar-label { padding: 3px 7px 5px; color: var(--ink-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.015em; }
 .notion-sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 3px; }
@@ -2009,8 +2043,10 @@ a.xref { text-decoration: none; }
 .notion-tool-button.is-active { background: #7d7d7d; color: #fff; }
 .notion-tool-button.is-active:hover { background: #6b6b6b; color: #fff; }
 /* v0.12.2：磁吸四边停靠坞——挂载点铺满主工作区（pointer-events 全交给孩子药丸），
-   药丸由 Sidebar 以绝对定位放在其中，可拖任意位置、近边磁吸居中 */
-.notion-tools-dock { position: absolute; inset: 0; z-index: 46; pointer-events: none; }
+   药丸由 Sidebar 以绝对定位放在其中，可拖任意位置、近边磁吸居中。
+   v0.13.19：底部让出 28px 状态栏高度，底部停靠时药丸落在状态栏上方（再留 12px 缝），
+   不再盖住底栏；顶/左/右的磁吸与拖动边界也随可用区域自动收紧。 */
+.notion-tools-dock { position: absolute; inset: 0 0 28px 0; z-index: 46; pointer-events: none; }
 .notion-tools-dock:empty { display: none; }
 .notion-project-tools.is-dock.dock-v { flex-direction: column; padding: 6px 4px; }
 .notion-project-tools.is-dock { position: absolute; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panel, var(--bg)) 78%, transparent); backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); box-shadow: 0 5px 20px rgba(0, 0, 0, 0.14); pointer-events: auto; }
@@ -2040,7 +2076,7 @@ a.xref { text-decoration: none; }
 /* v0.13.2（2.5）：后台休眠标签——小写 z 发丝提示，不占正文空间、不改变 active 强调。 */
 .notion-tab.is-sleeping { color: var(--ink-tertiary); }
 .notion-tab-sleep { margin-left: -2px; font-family: ui-monospace, monospace; font-size: 9px; font-style: italic; line-height: 1; opacity: 0.55; }
-.notion-save-state { color: var(--ink-tertiary); font-size: 10px; white-space: nowrap; }
+.notion-tabs-search { width: 26px; height: 26px; }
 .notion-pathbar { position: relative; z-index: 8; display: flex; min-height: 37px; flex: 0 0 37px; align-items: center; gap: 8px; padding: 0 14px 0 22px; color: var(--ink-tertiary); font-size: 12px; }
 /* v0.11.69：可点面包屑——层级加粗、名称前留一字宽（padding 6px≈1ch）、悬浮气泡背景 */
 .notion-breadcrumb { display: flex; min-width: 0; flex: 1; align-items: center; gap: 1px; overflow: hidden; white-space: nowrap; }
@@ -2121,8 +2157,70 @@ a.xref { text-decoration: none; }
 .notion-page-body blockquote { margin-left: 0; border-left: 3px solid var(--ink); padding-left: 16px; color: var(--ink-secondary); }
 .notion-page-body pre { overflow-x: auto; padding: 16px; background: var(--bg-sidebar); font-size: 13px; }
 .notion-page-body code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.86em; }
-.notion-chat-panel { grid-column: 3; grid-row: 1 / -1; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
-.notion-chat-header { height: 32px; padding-top: 2px; padding-bottom: 2px; }
+.notion-chat-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
+.notion-chat-header { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 32px; padding-top: 2px; padding-bottom: 2px; }
+/* v0.13.21：问 AI 气泡浮窗。从停靠坞「问 AI」按钮上方弹出，覆盖在主工作区之上；
+   外壳负责几何/层级，内部 section 负责圆角与阴影，四角有可拖动改大小的透明命中区。 */
+.notion-ai-popover-shell { position: fixed; z-index: 47; }
+.notion-ai-popover {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border: 1px solid color-mix(in oklab, var(--ink) 15%, transparent);
+  border-radius: 18px;
+  background: var(--bg-app);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.22), 0 3px 10px rgba(0, 0, 0, 0.08);
+  animation: notionAiPopoverIn 150ms ease-out;
+}
+.notion-ai-popover .notion-chat-header {
+  box-sizing: border-box;
+  height: 44px;
+  padding: 4px 10px 4px 14px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 17px 17px 0 0;
+  background: color-mix(in oklab, var(--ink) 3%, var(--bg-app));
+}
+.notion-ai-popover-drag {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 8px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.notion-ai-popover-drag:active { cursor: grabbing; }
+.notion-ai-popover-arrow {
+  position: absolute;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  background: var(--bg-app);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+.notion-ai-popover-arrow-above { bottom: -8px; border-right: 1px solid color-mix(in oklab, var(--ink) 15%, transparent); border-bottom: 1px solid color-mix(in oklab, var(--ink) 15%, transparent); }
+.notion-ai-popover-arrow-below { top: -8px; border-top: 1px solid color-mix(in oklab, var(--ink) 15%, transparent); border-left: 1px solid color-mix(in oklab, var(--ink) 15%, transparent); }
+.notion-ai-popover-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--ink) 8%, transparent);
+  color: var(--ink-secondary);
+}
+.notion-ai-popover-close:hover { background: color-mix(in oklab, var(--ink) 15%, transparent); color: var(--ink); }
+.notion-ai-popover-handle { position: absolute; z-index: 4; width: 24px; height: 24px; touch-action: none; }
+.notion-ai-popover-handle-nw { top: -4px; left: -4px; cursor: nwse-resize; }
+.notion-ai-popover-handle-ne { top: -4px; right: -4px; cursor: nesw-resize; }
+.notion-ai-popover-handle-sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.notion-ai-popover-handle-se { bottom: -4px; right: -4px; cursor: nwse-resize; }
+@keyframes notionAiPopoverIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
 .notion-ai-orb { position: fixed; z-index: 55; right: 22px; bottom: 42px; display: flex; width: 48px; height: 48px; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 50%; background: var(--bg-app); color: var(--ink); box-shadow: 0 5px 20px rgba(0, 0, 0, 0.16); transition: transform 160ms ease, box-shadow 160ms ease; }
 .notion-ai-orb:hover { transform: translateY(-2px); box-shadow: 0 8px 26px rgba(0, 0, 0, 0.2); }
 .notion-ai-empty-icon { display: flex; width: 36px; height: 36px; align-items: center; justify-content: center; background: color-mix(in oklab, var(--accent) 12%, transparent); color: var(--accent); }
@@ -2145,7 +2243,6 @@ a.xref { text-decoration: none; }
 .column-resize-handle::after { position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: var(--border); content: ""; transition: background 120ms ease; }
 .column-resize-handle:hover::after, .column-resize-handle:active::after { width: 2px; left: 3px; background: var(--accent); }
 .column-resize-left { left: calc(var(--sidebar-width) - 4px); }
-.column-resize-right { top: 0; right: calc(var(--chat-width) - 5px); }
 .notion-app .status-surface { height: 28px; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: var(--bg-app); box-shadow: none; backdrop-filter: none; }
 .notion-app .native-field, .notion-app .btn-ghost, .notion-app .btn-primary { border-radius: 0; }
 :root[data-theme="dark"] .notion-page-banner { background: #2d3a31; }
@@ -2162,6 +2259,7 @@ a.xref { text-decoration: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .notion-ai-orb, .notion-project-chevron svg, .column-resize-handle::after { transition: none; }
+  .notion-ai-popover { animation: none; }
 }
 
 body :where(button, input, select, textarea, .card, .floating-panel, [role="dialog"]) { border-radius: 0; }

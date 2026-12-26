@@ -819,6 +819,8 @@ interface Props {
   onOpenFile?: (rel: string, anchor?: string) => void;
   /** v0.12.8：面包屑「同级目录」跳转——打开目录画廊（与 iOS 路径栏同语义） */
   onOpenGallery?: (rel: string) => void;
+  /** v0.13.20：标签条右上角放大镜——打开全局查找/命令面板（⌘K）。 */
+  onOpenPalette: () => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
   /** v0.12.39：上报尚未保存的标签（自动/手动 WebDAV pull 会跳过这些文件，等保存后再拉） */
@@ -2186,7 +2188,7 @@ function NotionPage({
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onDirtyFilesChange, onEditProjectAppearance, onOpenGallery }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onDirtyFilesChange, onEditProjectAppearance, onOpenGallery, onOpenPalette }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2214,7 +2216,6 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     () => () => onDirtyFilesChange?.(project.root, []),
     [project.root, onDirtyFilesChange],
   );
-  const [savedAt, setSavedAt] = useState<Date | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastReq = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -3200,7 +3201,6 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       await projWrite(project.root, rel, text);
       bumpBlockIndex(); // v0.11.72：落盘后块引用标签索引失效
       setTabs((ts) => ts.map((t) => (t.rel === rel ? { ...t, dirty: false, missing: false } : t)));
-      setSavedAt(new Date());
       onChanged();
     },
     [project.root, onChanged, flushTimer],
@@ -4101,9 +4101,18 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           );
         })}
         <div className="ml-auto flex items-center gap-1 pr-2">
-          <span className="notion-save-state">
-            {activeTab?.missing ? "文件已不在磁盘上" : savedAt ? `已保存 ${savedAt.toLocaleTimeString()}` : "已保存"}
-          </span>
+          <button
+            type="button"
+            className="icon-button notion-tabs-search"
+            onClick={onOpenPalette}
+            title="查找 (⌘K)"
+            aria-label="查找"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-4-4" />
+            </svg>
+          </button>
         </div>
       </div>
 

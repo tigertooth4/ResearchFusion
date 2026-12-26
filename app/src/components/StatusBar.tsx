@@ -7,12 +7,11 @@ import ReadingPathPanel from "./ReadingPathPanel";
 import TopicMatrixPanel from "./TopicMatrixPanel";
 import ResearchBoardPanel from "./ResearchBoardPanel";
 
-/** v0.11.31（用户 UI 调整）：右下角聚齐三个全局控件——
-    本地库状态（自顶栏迁入）、WebDAV 同步（自编辑器工具条迁入，旋转双箭头图标、无文字）、
-    设置（齿轮与文件树同一组手绘图标：16×16 视窗 / 1.3 描边 / 圆头圆角，无文字）。 */
+/** v0.11.31（用户 UI 调整）：右下角全局控件——
+    本地库状态（自顶栏迁入）、WebDAV 同步（自编辑器工具条迁入，旋转双箭头图标、无文字）。
+    v0.13.18：设置齿轮移到左侧栏右上角，与 RF 徽标同高。 */
 export default function StatusBar({
   project,
-  onOpenSettings,
   onOpenSync,
   onOpenProposals,
   proposalCount = 0,
@@ -20,7 +19,6 @@ export default function StatusBar({
   syncStatus,
 }: {
   project: ProjectMeta | null;
-  onOpenSettings: () => void;
   onOpenSync: () => void;
   onOpenProposals?: () => void;
   proposalCount?: number;
@@ -205,29 +203,6 @@ export default function StatusBar({
             </svg>
           </button>
         )}
-        {/* 设置（⌘,）——v0.11.33：换 lucide settings 图标（24×24 视窗 / 2 描边），无文字 */}
-        <button
-          className="btn-ghost flex h-6 w-6 items-center justify-center"
-          style={{ color: "var(--ink-secondary)" }}
-          onClick={onOpenSettings}
-          title="设置 (⌘,)"
-          aria-label="设置"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="13"
-            height="13"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden
-          >
-            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        </button>
       </span>
     </footer>
     {pathOpen && project && (

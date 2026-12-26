@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   davImportRemoteProject,
   davRemoteProjects,
@@ -21,10 +21,15 @@ import { applySyncableSettings, syncableSettingsFromPrefs } from "../lib/setting
 import { enqueueProjectSync, markManualSyncIntent } from "../lib/syncCoordinator";
 import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
 
+/** v0.13.20：侧栏「同步全部项目」菜单的三种入口。 */
+export type SyncAutoMode = "merge" | DavDirectionMode;
+
 interface Props {
   project: ProjectMeta | null;
   projects: ProjectMeta[];
   prefs: Preferences;
+  /** 从项目分区的「同步全部项目」菜单打开时，自动执行所选方式。 */
+  autoMode?: SyncAutoMode | null;
   onClose: () => void;
   onProjectApplied: (root: string, pulled: string[]) => void;
   onProjectImported: (meta: ProjectMeta) => void;
@@ -153,7 +158,7 @@ async function projectTypeOf(root: string): Promise<ProjectType> {
   return "科研课题";
 }
 
-export default function SyncDialog({ project, projects, prefs, onClose, onProjectApplied, onProjectImported, onSettingsPulled, getHoldPaths }: Props) {
+export default function SyncDialog({ project, projects, prefs, autoMode = null, onClose, onProjectApplied, onProjectImported, onSettingsPulled, getHoldPaths }: Props) {
   const cfg = useMemo(loadDavConfig, [prefs]);
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -166,7 +171,7 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
   /** v0.11.66：下拉选择同步对象——"" = 全部项目（默认），否则为项目 root */
   const [targetRoot, setTargetRoot] = useState<string>("");
   /** v0.11.66：三种同步方式（双向合并立即执行；两种方向先预览再确认） */
-  const [mode, setMode] = useState<"merge" | DavDirectionMode>("merge");
+  const [mode, setMode] = useState<SyncAutoMode>(autoMode ?? "merge");
   /** 云端项目下载位置；null = 跟随项目库设置（或已有项目所在目录） */
   const [parentChoice, setParentChoice] = useState<string | null>(null);
   /** v0.12.31：同步前检查结果（只读；检查后再选择方向执行） */
@@ -365,6 +370,18 @@ export default function SyncDialog({ project, projects, prefs, onClose, onProjec
     if (mode === "merge") await runMerge();
     else await previewDirection(mode);
   };
+
+  /** 侧栏菜单已经选定「对全部项目」和三选一方式，打开对话框后不再要求重复点一次。 */
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoMode || autoStarted.current) return;
+    autoStarted.current = true;
+    if (!cfg) return;
+    if (autoMode === "merge") void runMerge();
+    else void previewDirection(autoMode);
+    // runMerge / previewDirection 读取的是本次打开时的项目列表和配置；刻意只执行一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoMode, cfg]);
 
   const executeAllDirections = async () => {
     if (!cfg || busy || !allPreview) return;

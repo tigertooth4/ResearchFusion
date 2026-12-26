@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -85,7 +86,55 @@ function MarkdownView({ md, root, ai = false }: { md: string; root: string; ai?:
   return <div ref={ref} className={`chat-md${ai ? " chat-md-ai" : ""}`} onClick={openCitation} />;
 }
 
-export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollapse, focusSignal, getActiveDoc }: { root: string; projectOpen: boolean; collapsed: boolean; onToggleCollapse: () => void; /** v0.11.94：外部「问 AI」入口的信号——递增时展开并聚焦输入框 */ focusSignal: number; /** v0.11.94：读取编辑器当前文档（供「总结当前文档」快捷指令） */ getActiveDoc?: () => { rel: string; name: string } | null }) {
+type PopoverBounds = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+type PopoverRect = { left: number; top: number; width: number; height: number };
+type PopoverAnchor = { left: number; top: number; width: number; height: number };
+type PopoverPlacement = "above" | "below";
+type Corner = "nw" | "ne" | "sw" | "se";
+
+const ASK_POPOVER_W = 740;
+const ASK_POPOVER_H = 520;
+const ASK_POPOVER_MIN_W = 360;
+const ASK_POPOVER_MIN_H = 280;
+const ASK_POPOVER_GAP = 10;
+const ASK_POPOVER_INSET = 12;
+const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
+const CORNER_LABELS: Record<Corner, string> = {
+  nw: "拖动左上角调整问 AI 窗口大小",
+  ne: "拖动右上角调整问 AI 窗口大小",
+  sw: "拖动左下角调整问 AI 窗口大小",
+  se: "拖动右下角调整问 AI 窗口大小",
+};
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** v0.13.21：气泡优先在问 AI 按钮正上方弹出；上方不够时放到下方，窄窗口自动收进主工作区。 */
+function placeAskPopover(anchor: PopoverAnchor, bounds: PopoverBounds, preferred: { width: number; height: number }): { rect: PopoverRect; placement: PopoverPlacement } {
+  const maxWidth = Math.max(0, bounds.width);
+  const maxHeight = Math.max(0, bounds.height);
+  const width = Math.min(preferred.width, maxWidth);
+  const aboveSpace = Math.max(0, anchor.top - ASK_POPOVER_GAP - bounds.top);
+  const belowSpace = Math.max(0, bounds.bottom - (anchor.top + anchor.height) - ASK_POPOVER_GAP);
+  const placement: PopoverPlacement =
+    aboveSpace >= preferred.height || aboveSpace >= belowSpace ? "above" : "below";
+  const space = placement === "above" ? aboveSpace : belowSpace;
+  const height = Math.min(preferred.height, maxHeight, Math.max(space, Math.min(ASK_POPOVER_MIN_H, maxHeight)));
+  const top = placement === "above"
+    ? anchor.top - ASK_POPOVER_GAP - height
+    : anchor.top + anchor.height + ASK_POPOVER_GAP;
+  const left = anchor.left + anchor.width / 2 - width / 2;
+  return {
+    rect: {
+      left: Math.round(clamp(left, bounds.left, Math.max(bounds.left, bounds.right - width))),
+      top: Math.round(clamp(top, bounds.top, Math.max(bounds.top, bounds.bottom - height))),
+      width: Math.round(width),
+      height: Math.round(height),
+    },
+    placement,
+  };
+}
+
+export default function ChatPanel({ root, projectOpen, open, onClose, focusSignal, getActiveDoc }: { root: string; projectOpen: boolean; open: boolean; onClose: () => void; /** v0.11.94：外部「问 AI」入口的信号——递增时展开并聚焦输入框 */ focusSignal: number; /** v0.11.94：读取编辑器当前文档（供「总结当前文档」快捷指令） */ getActiveDoc?: () => { rel: string; name: string } | null }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [mode, setMode] = useState<ApprovalMode>(loadMode);
@@ -99,6 +148,13 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
   const [pending, setPending] = useState<AgentPendingAction[] | null>(null);
   const [checked, setChecked] = useState<number[]>([]);
   const [note, setNote] = useState("");
+  const [popoverRect, setPopoverRect] = useState<PopoverRect | null>(null);
+  const [popoverPlacement, setPopoverPlacement] = useState<PopoverPlacement>("above");
+  const popoverAnchorRef = useRef<PopoverAnchor | null>(null);
+  const popoverBoundsRef = useRef<PopoverBounds | null>(null);
+  const popoverSizeRef = useRef({ width: ASK_POPOVER_W, height: ASK_POPOVER_H });
+  // 打开期间用户拖动过气泡后，后续窗口尺寸变化只把它钳制在新边界内，不再拉回按钮上方。
+  const popoverMovedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
@@ -459,17 +515,231 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
     agentStateRef.current = null;
   };
 
-  // v0.11.98：收起时不再渲染自己的浮动按钮——统一由 App 层的 AiFab 圆形悬浮按钮
-  // （可拖任意位置）负责展开，避免右下角同时出现两个 AI 浮动钮。
-  if (collapsed) return null;
+  // v0.13.21：问 AI 是停靠坞上方的气泡浮窗，不再占右侧第三列。
+  // 打开时贴着问 AI 按钮重新定位；窗口/主区尺寸变化时重新贴靠，保留用户调好的大小。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const host = document.querySelector<HTMLElement>(".notion-editor-host");
+    if (!host) return;
+    // 每次打开都重新贴靠「问 AI」按钮；上次的手动位置不跨打开保留。
+    popoverMovedRef.current = false;
+    popoverAnchorRef.current = null;
+    popoverBoundsRef.current = null;
+    let frame = 0;
+    const measure = () => {
+      const hostRect = host.getBoundingClientRect();
+      const bounds: PopoverBounds = {
+        left: hostRect.left + ASK_POPOVER_INSET,
+        top: hostRect.top + ASK_POPOVER_INSET,
+        right: hostRect.right - ASK_POPOVER_INSET,
+        bottom: hostRect.bottom - ASK_POPOVER_INSET,
+        width: Math.max(0, hostRect.width - ASK_POPOVER_INSET * 2),
+        height: Math.max(0, hostRect.height - ASK_POPOVER_INSET * 2),
+      };
+      const button = document.querySelector<HTMLElement>("[data-ask-ai-anchor]");
+      const buttonRect = button?.getBoundingClientRect();
+      const anchor: PopoverAnchor = buttonRect && buttonRect.width > 0
+        ? { left: buttonRect.left, top: buttonRect.top, width: buttonRect.width, height: buttonRect.height }
+        : { left: bounds.left + bounds.width / 2, top: bounds.bottom - 36, width: 0, height: 0 };
+      const previousAnchor = popoverAnchorRef.current;
+      const previousBounds = popoverBoundsRef.current;
+      const anchorSame = !!previousAnchor &&
+        Math.abs(previousAnchor.left - anchor.left) < 0.5 &&
+        Math.abs(previousAnchor.top - anchor.top) < 0.5 &&
+        Math.abs(previousAnchor.width - anchor.width) < 0.5 &&
+        Math.abs(previousAnchor.height - anchor.height) < 0.5;
+      const boundsSame = !!previousBounds &&
+        Math.abs(previousBounds.left - bounds.left) < 0.5 &&
+        Math.abs(previousBounds.top - bounds.top) < 0.5 &&
+        Math.abs(previousBounds.right - bounds.right) < 0.5 &&
+        Math.abs(previousBounds.bottom - bounds.bottom) < 0.5;
+      popoverAnchorRef.current = anchor;
+      popoverBoundsRef.current = bounds;
+      // 窗口缩放时停靠坞有 180ms 的 left/top 过渡。打开期间每帧轻量量一次锚点，
+      // 只在锚点或主区真的移动后重新放置；用户拖四角时锚点没动，不会打断尺寸调整。
+      if (anchorSame && boundsSame) return;
+      if (popoverMovedRef.current) {
+        // 用户已经手动拖到一个位置：窗口/锚点变化时只保证它仍完整位于主区内。
+        setPopoverRect((previous) => {
+          if (!previous) return placeAskPopover(anchor, bounds, popoverSizeRef.current).rect;
+          const width = Math.min(popoverSizeRef.current.width, bounds.width);
+          const height = Math.min(popoverSizeRef.current.height, bounds.height);
+          const left = Math.round(clamp(previous.left, bounds.left, Math.max(bounds.left, bounds.right - width)));
+          const top = Math.round(clamp(previous.top, bounds.top, Math.max(bounds.top, bounds.bottom - height)));
+          if (left === previous.left && top === previous.top && width === previous.width && height === previous.height) {
+            return previous;
+          }
+          return { left, top, width: Math.round(width), height: Math.round(height) };
+        });
+        return;
+      }
+      const placed = placeAskPopover(anchor, bounds, popoverSizeRef.current);
+      setPopoverPlacement(placed.placement);
+      setPopoverRect(placed.rect);
+    };
+    measure();
+    const followAnchor = () => {
+      measure();
+      frame = window.requestAnimationFrame(followAnchor);
+    };
+    frame = window.requestAnimationFrame(followAnchor);
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(host);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [open]);
+
+  if (!open || !popoverRect) return null;
+
+  const startPopoverMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const start = popoverRect;
+    const bounds = popoverBoundsRef.current;
+    if (!bounds) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const minLeft = bounds.left;
+    const maxLeft = Math.max(bounds.left, bounds.right - start.width);
+    const minTop = bounds.top;
+    const maxTop = Math.max(bounds.top, bounds.bottom - start.height);
+    let moved = false;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "grabbing";
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (dx === 0 && dy === 0) return;
+      moved = true;
+      popoverMovedRef.current = true;
+      const left = Math.round(clamp(start.left + dx, minLeft, maxLeft));
+      const top = Math.round(clamp(start.top + dy, minTop, maxTop));
+      setPopoverRect((previous) => previous && previous.left === left && previous.top === top
+        ? previous
+        : previous ? { ...previous, left, top } : previous);
+    };
+    const finish = () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      if (!moved) popoverMovedRef.current = false;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  };
 
   const toggleCheck = (id: number) =>
     setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
 
+  const startPopoverResize = (corner: Corner, event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const start = popoverRect;
+    const bounds = popoverBoundsRef.current;
+    if (!bounds) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const rightEdge = start.left + start.width;
+    const bottomEdge = start.top + start.height;
+    const horizontallyFromLeft = corner.includes("w");
+    const verticallyFromTop = corner.includes("n");
+    const maxWidth = Math.max(0, horizontallyFromLeft ? rightEdge - bounds.left : bounds.right - start.left);
+    const maxHeight = Math.max(0, verticallyFromTop ? bottomEdge - bounds.top : bounds.bottom - start.top);
+    const minWidth = Math.min(ASK_POPOVER_MIN_W, maxWidth);
+    const minHeight = Math.min(ASK_POPOVER_MIN_H, maxHeight);
+    const cursor = corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize";
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = cursor;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      let left = start.left;
+      let top = start.top;
+      let width = start.width;
+      let height = start.height;
+      if (corner.includes("e")) width = clamp(start.width + dx, minWidth, maxWidth);
+      if (horizontallyFromLeft) {
+        width = clamp(start.width - dx, minWidth, maxWidth);
+        left = rightEdge - width;
+      }
+      if (corner.includes("s")) height = clamp(start.height + dy, minHeight, maxHeight);
+      if (verticallyFromTop) {
+        height = clamp(start.height - dy, minHeight, maxHeight);
+        top = bottomEdge - height;
+      }
+      const next = {
+        left: Math.round(left),
+        top: Math.round(top),
+        width: Math.round(width),
+        height: Math.round(height),
+      };
+      popoverSizeRef.current = { width: next.width, height: next.height };
+      setPopoverRect(next);
+    };
+    const finish = () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  };
+
+  const anchor = popoverAnchorRef.current;
+  let arrowSide: PopoverPlacement | null = null;
+  let arrowLeft: number | null = null;
+  if (anchor) {
+    const anchorCenter = anchor.left + anchor.width / 2;
+    const anchorTop = anchor.top;
+    const anchorBottom = anchor.top + anchor.height;
+    const gap = popoverPlacement === "above"
+      ? anchorTop - (popoverRect.top + popoverRect.height)
+      : popoverRect.top - anchorBottom;
+    if (Math.abs(gap - ASK_POPOVER_GAP) < 2 && anchorCenter > popoverRect.left + 22 && anchorCenter < popoverRect.left + popoverRect.width - 22) {
+      arrowSide = popoverPlacement;
+      arrowLeft = Math.round(anchorCenter - popoverRect.left);
+    }
+  }
+
   return (
-      <section className="notion-chat-panel" aria-label="AI 助理">
+    <div
+      className="notion-ai-popover-shell"
+      style={{
+        left: popoverRect.left,
+        top: popoverRect.top,
+        width: popoverRect.width,
+        height: popoverRect.height,
+      }}
+    >
+      {arrowSide !== null && arrowLeft !== null && (
+        <span
+          className={`notion-ai-popover-arrow notion-ai-popover-arrow-${arrowSide}`}
+          style={{ left: arrowLeft }}
+          aria-hidden
+        />
+      )}
+      <section className="notion-chat-panel notion-ai-popover" role="dialog" aria-label="问 AI">
         <div className="notion-chat-header flex shrink-0 items-center gap-2 px-3">
-          <span className="text-[13px] font-semibold" style={{ color: "var(--ink)" }}>AI 助理</span>
+          <div
+            className="notion-ai-popover-drag"
+            onPointerDown={startPopoverMove}
+            title="按住拖动，移动气泡"
+          >
+            <span className="text-[13px] font-semibold" style={{ color: "var(--ink)" }}>问 AI</span>
+          </div>
           <div className="ml-auto flex items-center gap-1">
             <select
               className="native-field cursor-pointer px-2 py-1 text-[11px] outline-none"
@@ -502,10 +772,10 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
                 <line x1="14" x2="14" y1="11" y2="17" />
               </svg>
             </button>
-            <button className="icon-button" onClick={onToggleCollapse} title="收拢面板" aria-label="收拢 AI 助理">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="m6 17 5-5-5-5" />
-                <path d="m13 17 5-5-5-5" />
+            <button className="icon-button notion-ai-popover-close" onClick={onClose} title="关闭问 AI" aria-label="关闭问 AI">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
               </svg>
             </button>
           </div>
@@ -748,5 +1018,16 @@ export default function ChatPanel({ root, projectOpen, collapsed, onToggleCollap
           </div>
         </div>
       </section>
+      {CORNERS.map((corner) => (
+        <div
+          key={corner}
+          className={`notion-ai-popover-handle notion-ai-popover-handle-${corner}`}
+          role="separator"
+          aria-label={CORNER_LABELS[corner]}
+          title="拖动调整问 AI 窗口大小"
+          onPointerDown={(event) => startPopoverResize(corner, event)}
+        />
+      ))}
+    </div>
   );
 }

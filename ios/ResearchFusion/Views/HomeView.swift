@@ -446,6 +446,8 @@ struct HomeView: View {
     @State private var pendingMirrorProject: ResearchProject?
     @State private var activeDocument: DocumentRoute?
     @State private var activeChat: AgentChatRoute?
+    /// DEBUG 本地截图验证用：iPhone 走独立 NavigationStack，需要显式路径才能直达项目。
+    @State private var phonePath = NavigationPath()
     @State private var quickTool: QuickTool?
     @State private var pendingDocument: DocumentRoute?
     @State private var pendingChat: AgentChatRoute?
@@ -685,6 +687,8 @@ struct HomeView: View {
                         let name = (rel as NSString).lastPathComponent
                         let node = FileNode(relativePath: rel, name: name, isDirectory: false, children: nil)
                         activeDocument = DocumentRoute(project: project, file: node)
+                    } else if horizontalSizeClass == .compact, dir.isEmpty {
+                        phonePath.append(project)
                     }
                 }
             }
@@ -702,7 +706,7 @@ struct HomeView: View {
     // MARK: - iPhone 布局（v0.7.0 起独立为 phoneLayout，内容与原实现完全一致）
 
     private var phoneLayout: some View {
-        NavigationStack {
+        NavigationStack(path: $phonePath) {
             content
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                 .navigationBarHidden(true)

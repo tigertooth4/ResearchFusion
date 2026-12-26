@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import TablerIcon from "./TablerIcon";
+import { tablerValue } from "../lib/projectAppearance";
 import type { PaperChrome, PaperTheme } from "../lib/paperChrome";
 
 export type ResearchPanelKey = "paths" | "matrix" | "board";
@@ -89,8 +91,8 @@ export default function ReaderToolbar({
   }, [auditOpen]);
 
   const themes: PaperTheme[] = ["paper", "sepia", "night"];
-  const themeLabel: Record<PaperTheme, string> = { paper: "纸", sepia: "护", night: "夜" };
   const themeTitle: Record<PaperTheme, string> = { paper: "纸白", sepia: "护眼", night: "夜间" };
+  const themeIcon: Record<PaperTheme, string> = { paper: "sun", sepia: "eye", night: "moon" };
 
   return (
     <>
@@ -98,23 +100,25 @@ export default function ReaderToolbar({
         <div className="reader-toolbar-group">
           <button
             type="button"
-            className={`reader-tb-btn${outlineActive ? " is-on" : ""}`}
+            className={`reader-tb-btn reader-tb-square${outlineActive ? " is-on" : ""}`}
             onClick={onToggleOutline}
             title="大纲导航"
+            aria-label="目录"
             aria-expanded={outlineActive}
           >
-            目录
+            <TablerIcon icon={tablerValue("list-tree")} size={15} />
           </button>
           {readMode && (
             <>
               <button
                 type="button"
-                className={`reader-tb-btn${chrome.noteDrawerOpen ? " is-on" : ""}`}
+                className={`reader-tb-btn reader-tb-square${chrome.noteDrawerOpen ? " is-on" : ""}`}
                 onClick={() => chrome.setNoteDrawerOpen((v) => !v)}
                 title="笔记抽屉：待回答的问题、待审 AI 提案、锚点漂移与全部本文笔记"
+                aria-label="笔记"
                 aria-expanded={chrome.noteDrawerOpen}
               >
-                笔记
+                <TablerIcon icon={tablerValue("notebook")} size={15} />
               </button>
             </>
           )}
@@ -122,13 +126,14 @@ export default function ReaderToolbar({
             <div className="reader-tb-menu-wrap" ref={researchRef}>
               <button
                 type="button"
-                className={`reader-tb-btn${researchOpen ? " is-on" : ""}`}
+                className={`reader-tb-btn reader-tb-square${researchOpen ? " is-on" : ""}`}
                 onClick={() => setResearchOpen((v) => !v)}
                 title="研究：阅读路径、对照矩阵、研究看板"
+                aria-label="研究"
                 aria-haspopup="menu"
                 aria-expanded={researchOpen}
               >
-                研究
+                <TablerIcon icon={tablerValue("layout-grid")} size={15} />
               </button>
               {researchOpen && (
                 <div className="notion-menu reader-tb-menu" role="menu">
@@ -142,42 +147,46 @@ export default function ReaderToolbar({
           {canResearch && (
             <button
               type="button"
-              className="reader-tb-btn"
+              className="reader-tb-btn reader-tb-square"
               onClick={() => { setResearchOpen(false); setAuditFocus(""); setAuditOpen(true); }}
               title="对当前 Markdown 论文做六维证明体检（结果进入 AI 提案箱）"
+              aria-label="体检"
             >
-              体检
+              <TablerIcon icon={tablerValue("stethoscope")} size={15} />
             </button>
           )}
           {readMode && (
             <button
               type="button"
-              className={`reader-tb-btn${chrome.splitOn ? " is-on" : ""}`}
+              className={`reader-tb-btn reader-tb-square${chrome.splitOn ? " is-on" : ""}`}
               onClick={() => chrome.setSplitOn((v) => !v)}
               title="并排联动：左侧论文、右侧我的笔记气泡，滚动同步 + 锚点连线"
+              aria-label="并排联动"
               aria-pressed={chrome.splitOn}
             >
-              并排
+              <TablerIcon icon={tablerValue("columns")} size={15} />
             </button>
           )}
           {canRebuildPages && (
             <button
               type="button"
-              className="reader-tb-btn"
+              className="reader-tb-btn reader-tb-square"
               onClick={onRebuildPages}
               title="用同目录引擎 JSON 重建 <!-- page N of M --> 分页锚点"
+              aria-label="重建分页"
             >
-              重建分页
+              <TablerIcon icon={tablerValue("refresh")} size={15} />
             </button>
           )}
           {canCompleteFm && (
             <button
               type="button"
-              className="reader-tb-btn"
+              className="reader-tb-btn reader-tb-square"
               onClick={onCompleteFm}
               title="用同目录引擎 JSON（<stem>.json，OXR 结构）补全缺失的 front matter 字段（authors / arXiv 等），已有字段不覆盖"
+              aria-label="补全信息"
             >
-              补全信息
+              <TablerIcon icon={tablerValue("sparkles")} size={15} />
             </button>
           )}
         </div>
@@ -185,22 +194,30 @@ export default function ReaderToolbar({
         <span className="reader-toolbar-sep" aria-hidden />
         <div className="reader-toolbar-group">
           <div className="notion-mode-capsule" role="group" aria-label="编辑与阅读模式">
-            <button type="button" className={!readingActive ? "is-active" : ""} aria-pressed={!readingActive} onClick={onEdit}>编辑</button>
-            <button type="button" className={readingActive ? "is-active" : ""} aria-pressed={readingActive} onClick={onRead}>阅读</button>
+            <button type="button" className={!readingActive ? "is-active" : ""} aria-pressed={!readingActive} onClick={onEdit} title="编辑 Markdown" aria-label="编辑">
+              <TablerIcon icon={tablerValue("pencil")} size={15} />
+            </button>
+            <button type="button" className={readingActive ? "is-active" : ""} aria-pressed={readingActive} onClick={onRead} title="阅读（渲染视图）" aria-label="阅读">
+              <TablerIcon icon={tablerValue("book")} size={15} />
+            </button>
           </div>
         </div>
         <div className="reader-toolbar-group">
           <div className="notion-mode-capsule" role="group" aria-label="页面与连续阅读">
-            <button type="button" className={readMode ? "is-active" : ""} aria-pressed={readMode} onClick={onPaged}>页面</button>
-            <button type="button" className={readingActive && !readMode ? "is-active" : ""} aria-pressed={readingActive && !readMode} onClick={onContinuous}>连续</button>
+            <button type="button" className={readMode ? "is-active" : ""} aria-pressed={readMode} onClick={onPaged} title="页面（分页阅读）" aria-label="页面">
+              <TablerIcon icon={tablerValue("book-2")} size={15} />
+            </button>
+            <button type="button" className={readingActive && !readMode ? "is-active" : ""} aria-pressed={readingActive && !readMode} onClick={onContinuous} title="连续（滚动阅读）" aria-label="连续">
+              <TablerIcon icon={tablerValue("align-left")} size={15} />
+            </button>
           </div>
         </div>
 
         <span className="reader-toolbar-sep" aria-hidden />
         <div className="reader-toolbar-group reader-tb-zoom">
-          <button type="button" className="reader-tb-btn reader-tb-square" onClick={() => chrome.applyZoom(chrome.pageZoom / 1.2)} title="页面缩小（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）">－</button>
-          <button type="button" className="reader-tb-btn reader-tb-zoomval" onClick={() => chrome.applyZoom(1)} title={`页面缩放 ${Math.round(chrome.pageZoom * 100)}%（点击恢复 100%）`}>{Math.round(chrome.pageZoom * 100)}%</button>
-          <button type="button" className="reader-tb-btn reader-tb-square" onClick={() => chrome.applyZoom(chrome.pageZoom * 1.2)} title="页面放大（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）">＋</button>
+          <button type="button" className="reader-tb-btn reader-tb-square" aria-label="页面缩小" onClick={() => chrome.applyZoom(chrome.pageZoom / 1.2)} title="页面缩小（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）"><TablerIcon icon={tablerValue("minus")} size={15} /></button>
+          <button type="button" className="reader-tb-btn reader-tb-zoomval" aria-label={`页面缩放 ${Math.round(chrome.pageZoom * 100)}%`} onClick={() => chrome.applyZoom(1)} title={`页面缩放 ${Math.round(chrome.pageZoom * 100)}%（点击恢复 100%）`}>{Math.round(chrome.pageZoom * 100)}%</button>
+          <button type="button" className="reader-tb-btn reader-tb-square" aria-label="页面放大" onClick={() => chrome.applyZoom(chrome.pageZoom * 1.2)} title="页面放大（整页等比缩放，字号不变；⌘/Ctrl + 滚轮亦可）"><TablerIcon icon={tablerValue("plus")} size={15} /></button>
           <button type="button" className="reader-tb-btn reader-tb-square" onClick={onFoldAll} title={chrome.allFolded ? "展开全部区块与章节" : "折叠全部区块与章节"} aria-pressed={chrome.allFolded}>
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               {chrome.allFolded ? (
@@ -231,9 +248,10 @@ export default function ReaderToolbar({
               className={`reader-tb-btn reader-tb-square${chrome.theme === t ? " is-on" : ""}`}
               onClick={() => chrome.chooseTheme(t)}
               title={themeTitle[t]}
+              aria-label={themeTitle[t]}
               aria-pressed={chrome.theme === t}
             >
-              {themeLabel[t]}
+              <TablerIcon icon={tablerValue(themeIcon[t])} size={15} />
             </button>
           ))}
         </div>
@@ -261,14 +279,15 @@ export default function ReaderToolbar({
               <span className="paper-page-total">/ {pageCount}</span>
               <button
                 type="button"
-                className="reader-tb-btn"
+                className="reader-tb-btn reader-tb-square"
                 onClick={() => {
                   const n = parseInt(chrome.pageInput, 10);
                   if (n >= 1 && n <= pageCount) onGotoPage(n);
                 }}
                 title="跳到该页"
+                aria-label="跳到该页"
               >
-                跳转
+                <TablerIcon icon={tablerValue("arrow-right")} size={15} />
               </button>
             </div>
           )}
