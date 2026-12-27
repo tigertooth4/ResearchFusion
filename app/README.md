@@ -9,7 +9,14 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.26（2026-12-27）
+## 当前版本：v0.13.27（2026-12-27）
+
+### 原始 HTML 表格中的数学公式渲染（v0.13.27）
+
+- 修复 MinerU 原始 HTML 表格、表注的 KaTeX 渲染：`marked-katex` 不进入 raw HTML token，导致 `$...$` 与漏写 `$` 的 TeX 命令（如 `\wedge`、`\in`）整块显示为字面量。`markdownRender.ts` 的 marked `html` renderer 给 `table/figure/figcaption/div` 原始容器加临时 `data-rf-raw-math` 标记；`marked.parse` 后仅在浏览器中对这些容器的文本节点局部跑 KaTeX，跳过已渲染的 `.katex*` 与 `pre/code`，并跳过已递归渲染过的 `.md-fence`；完成后移除标记。无 `document` 的 Node 环境原样返回，既有 Markdown 公式路径不变。
+- 对表格中漏写定界符的裸 TeX 命令先补 `$...$` 再渲染；新增 `renderRawHtmlMathText` 导出及 `math-regression.mjs` raw HTML math 回归。真实文献同文 `renderMdHtml`：KaTeX 1647→1685，表格含公式单元格 26/41→27/41，裸公式残留 0；唯一 `katex-error` 是原文件第 895 行本来损坏的 `\ $`，与本次无关。
+
+## 往期版本：v0.13.26（2026-12-27）
 
 ### Notion P1 应用外壳（v0.13.26）
 

@@ -23,6 +23,7 @@ export { renderPaper } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.t
 export { extractReferences } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
 export { normalizeViaMdast } from ${JSON.stringify(path.join(appRoot, "src/lib/mdastNormalize.ts"))};
 export { citeKeyOfRel } from ${JSON.stringify(path.join(appRoot, "src/lib/citeKey.ts"))};
+export { renderRawHtmlMathText } from ${JSON.stringify(path.join(appRoot, "src/lib/markdownRender.ts"))};
 `);
 
 try {
@@ -38,7 +39,7 @@ try {
     },
     loader: { ".css": "empty", ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "empty" },
   });
-  const { renderPaper, extractReferences, normalizeViaMdast, citeKeyOfRel } = await import(bundle);
+  const { renderPaper, extractReferences, normalizeViaMdast, citeKeyOfRel, renderRawHtmlMathText } = await import(bundle);
   const source = fs.readFileSync(fixture, "utf8");
   const normalized = normalizeViaMdast(source);
   const twice = normalizeViaMdast(normalized);
@@ -104,7 +105,17 @@ try {
     citeKeyOfRel("literature") === null &&
     citeKeyOfRel("notes/26-12-22-demo/26-12-22-demo.md") === null;
   console.log(`${relatedKeyOk ? "PASS" : "FAIL"}  relatedNotesKey: literature/<slug> 目录也解析为 @slug`);
-  process.exitCode = failures.length || !refTailOk || !relatedKeyOk ? 1 : 0;
+  // Raw HTML（MinerU 表格/表注）里的 $...$ 与漏写 $ 的 TeX 命令：
+  // marked-katex 不进原始 HTML，由 renderRawHtmlMathText 兜底后应得到 KaTeX（而非字面量）。
+  const rawHtmlTableMath = renderRawHtmlMathText("tensor on  $ \\mathbb{R}^{n+1} $ and $\\wedge$");
+  const bareRawHtmlMath = renderRawHtmlMathText("decomposable bivector p = e \\wedge e'");
+  const rawHtmlMathOk =
+    rawHtmlTableMath.includes('class="katex"') &&
+    !rawHtmlTableMath.includes("$ \\mathbb") &&
+    bareRawHtmlMath.includes('class="katex"') &&
+    !bareRawHtmlMath.includes("$\\wedge");
+  console.log(`${rawHtmlMathOk ? "PASS" : "FAIL"}  rawHtmlMath: 原始 HTML 中的 $...$ 与漏写 $ 的 TeX 命令渲染为 KaTeX`);
+  process.exitCode = failures.length || !refTailOk || !relatedKeyOk || !rawHtmlMathOk ? 1 : 0;
 } finally {
   fs.rmSync(entry, { force: true });
   fs.rmSync(bundle, { force: true });

@@ -6,6 +6,7 @@
 //    巨大的 base64 数据 URL 写进 .md 文件。
 import { marked } from "marked";
 import markedKatex from "marked-katex-extension";
+import katex from "katex";
 import "katex/dist/katex.min.css";
 import { imageDataUrl } from "./bridge";
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
@@ -31,8 +32,101 @@ marked.use({
       const t = (text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
       return `<img src="" data-rh-img="${safe}" alt="${t}"${title ? ` title="${String(title).replace(/"/g, "&quot;")}"` : ""}>`;
     },
+    // marked-katex 不进入原始 HTML 节点（MinerU 的表格/表注常见）：给 raw HTML 容器
+    // 打临时标记，parse 后只在这些节点里局部跑 KaTeX，不碰普通 Markdown 文本。
+    html({ text }: { text: string }) {
+      return markRawHtmlMathContainers(text);
+    },
   },
 });
+
+const RAW_HTML_MATH_ATTR = "data-rf-raw-math";
+const RAW_HTML_MATH_SCOPE = `[${RAW_HTML_MATH_ATTR}]`;
+
+function markRawHtmlMathContainers(text: string): string {
+  // fencesToHtml 已经递归 renderMdHtml 了自己内部的数学；不要再把整棵 md-fence 当 raw HTML 重跑。
+  if (/^<div[^>]*class=["'][^"']*md-fence/.test(text.trimStart())) return text;
+  return text.replace(/<(table|figure|figcaption|div)(?=[\s>])/gi, `<$1 ${RAW_HTML_MATH_ATTR}`);
+}
+
+function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** 原始 HTML 表格里 MinerU 偶有 `$` 漏写的 TeX 命令（如 `z \in` / `e \wedge e'`）：
+ *  只兜底明显的 `\command` 片段，不猜结构，交 KaTeX 渲染；修不了的内容仍按原文显示。 */
+function wrapBareLatexCommands(text: string): string {
+  const re = /\\[A-Za-z]+/g;
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > 0 && text[m.index - 1] === "\\") continue; // 保留 `\\` 换行，不当命令
+    out += `${text.slice(last, m.index)}$${m[0]}$`;
+    last = m.index + m[0].length;
+  }
+  return out + text.slice(last);
+}
+
+/** 先给 math 之外漏写 $ 的裸 TeX 命令补定界符；已有 `$...$` / `$$...$$` 原样保留。 */
+function repairBareLatexInHtmlText(text: string): string {
+  const re = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g;
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    out += wrapBareLatexCommands(text.slice(last, m.index)) + m[0];
+    last = re.lastIndex;
+  }
+  return out + wrapBareLatexCommands(text.slice(last));
+}
+
+function renderMathInHtmlText(text: string): string {
+  const re = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g;
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    out += escapeHtmlText(text.slice(last, m.index));
+    const display = m[1] !== undefined;
+    out += katex.renderToString((m[1] ?? m[2] ?? "").trim(), {
+      displayMode: display,
+      throwOnError: false,
+      strict: false,
+      output: "htmlAndMathml",
+    });
+    last = re.lastIndex;
+  }
+  return out + escapeHtmlText(text.slice(last));
+}
+
+/** 给 raw HTML 容器里的单个 text 内容做「裸命令补定界符 → KaTeX」。导出以便 Node 回归测试。 */
+export function renderRawHtmlMathText(text: string): string {
+  return renderMathInHtmlText(repairBareLatexInHtmlText(text));
+}
+
+/** marked.parse 之后：仅在 raw HTML 容器的 text node 中渲染 KaTeX（兼容 Node 测试环境）。 */
+export function renderMathInRawHtml(html: string): string {
+  if (typeof document === "undefined" || !html.includes(RAW_HTML_MATH_ATTR)) return html;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const root = template.content;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  for (const node of nodes) {
+    const parent = node.parentElement;
+    if (!parent || !parent.closest(RAW_HTML_MATH_SCOPE)) continue;
+    if (parent.closest("pre, code, script, style, .katex, .katex-display, .katex-error, math")) continue;
+    const text = node.nodeValue ?? "";
+    if (!text.includes("$") && !/\\[A-Za-z]/.test(text)) continue;
+    const holder = document.createElement("span");
+    holder.innerHTML = renderRawHtmlMathText(text);
+    node.replaceWith(...Array.from(holder.childNodes));
+  }
+  root.querySelectorAll(RAW_HTML_MATH_SCOPE).forEach((el) => el.removeAttribute(RAW_HTML_MATH_ATTR));
+  return template.innerHTML;
+}
 
 /** v0.11.15：Pandoc 围栏块（::: {.theorem} … :::，AI 结构化/环境识别产物）kind → 中文标签 */
 const FENCE_LABEL: Record<string, string> = {
@@ -379,7 +473,7 @@ export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean }): strin
   );
   // v0.11.15：Pandoc 围栏块 → 结构 div（先转换，内部递归走同一渲染）
   const pre = fencesToHtml(pre000b);
-  return marked.parse(pre, { async: false }) as string;
+  return renderMathInRawHtml(marked.parse(pre, { async: false }) as string);
 }
 
 /**
