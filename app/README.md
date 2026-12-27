@@ -9,7 +9,32 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.23（2026-12-26）
+## 当前版本：v0.13.26（2026-12-27）
+
+### Notion P1 应用外壳（v0.13.26）
+
+- 在 P0 令牌的基础上完成已批准的 P1 外壳：侧栏/标签/路径栏、ReaderToolbar、StatusBar、问 AI 气泡与 quick action、SettingsDialog、SyncDialog、DirGallery 统一改用语义 token。新增 `index.css` 末尾 P1 区块；设置弹窗使用 `rf-settings-*` 标题/标签页/内容/footer 外壳并限制视口宽度；同步弹窗补齐标题/正文/footer 留白；目录画廊切换按钮改用 `.is-active`，卡片角标改用 `.rf-gallery-card-label` 并清除最后三处 inline 颜色。
+- 删除旧的全局 `border-radius:0` 覆盖，恢复 P0 的 4/6/8/12/16/20/24 圆角体系；新增 `app/scripts/notion-p1-check.mjs` 12 项应用外壳检查，并接入 `npm run test:math` 与 `npm run test:design`。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math`（P0 20 项 + P1 12 项）通过；Playwright 在浅/深色、1440/1000/760 复核主界面与设置、同步、问 AI 浮窗，无溢出且 pageerror=[]（760 宽：settings 712×640、sync 712×728、问 AI 488×520）；`cargo test -- --test-threads=1` 407 passed / 4 ignored；`npm run tauri build` 成功，桌面 v0.13.26 已构建并安装。
+
+## 往期版本：v0.13.25（2026-12-27）
+
+### 恢复编辑器主题驱动全局强调色（v0.13.25）
+
+- 撤回 v0.13.24 的固定强调色：`settings.ts` 的 `applyAppearance()` 重新将所选编辑器主题调色板的 `accent` 写入全局 `--accent-light`，并用 `mixWithWhite(accent, .22)` 生成 `--accent-dark`；不再单独配置配色方案，也不固定为 Notion 紫蓝。`index.css` 的亮/暗 `--accent` 分别跟随这两个变量，`.btn-primary`、`.native-field:focus` 与全局 `focus-visible` 都使用 `var(--accent)`；`--rf-color-primary`（亮 `#5645d4` / 暗 `#9b8cf5`）仅保留为默认回退 token。
+- `SettingsDialog` 文案恢复为「全局强调色由本页选中的 Typora 主题调色板决定，不再单独配置配色方案。」；`scripts/notion-p0-check.mjs` 更新 accent 契约检查（仍 20 项），覆盖默认回退、编辑器主题写入与原生控件/focus 使用 `--accent`。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；Playwright 实际从 Claude-Like → Sylvan → 暖棕 → Inkwell Blue 切换并 reload，全局 accent、按钮背景、暗色提升色 `#7eb6ed` 与主题持久化均正确，pageerror=[]；`cargo test -- --test-threads=1` 407 passed / 0 failed / 4 ignored，桌面 v0.13.25 已构建并安装。
+
+## 往期版本：v0.13.24（2026-12-27）
+
+### Notion P0 视觉基础（v0.13.24）
+
+- 以项目库 [NOTION_DESIGN.md](../NOTION_DESIGN.md) 的产品基础规范重写 `app/src/index.css` 顶部 token：语义色角色、4/6/8/12/16/20/24px 圆角、4px 间距、Inter + 中文系统字体、字号层级、四级阴影、动效变量。旧 `--accent/--bg-app/--ink/--hairline` 保留为别名，阅读器/编辑器主题变量仍按局部作用域覆盖。
+- `body` 改用 `--rf-font-sans`（Inter 由 `@fontsource/inter` 本地提供 latin 400/500/600）；`.card`、浮层、工具条、状态栏、按钮、输入框、`focus-visible` 全改为 token 驱动。禁用控件不再用整体 `opacity` 降级，改用专门的颜色 token；主按钮 hover 使用 `--rf-color-primary-pressed`。
+- `settings.ts` 不再向全局写入 `--accent-light/--accent-dark`：界面强调色统一为 Notion 紫蓝（亮 `#5645d4` / 暗 `#9b8cf5`），设置里的编辑器主题仅影响编辑器与阅读区；设置对话框文案同步。新增 `app/scripts/notion-p0-check.mjs` 20 项手动 token/对比度/无裸 hex 检查，接入 `npm run test:math` 的最后一步。（此固定 accent 行为已在 v0.13.25 按用户要求撤回。）
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；Playwright 真实 `theme=dark` prefs 下复核浅/深两色的 1440/1000/760 页面及设置弹窗，暗色正文 `#f5f5f7`、背景 `#191919`、accent `#9b8cf5`，pageerror=[]；`cargo test -- --test-threads=1` 407 passed / 0 failed / 4 ignored；`npm run tauri build` 成功（30.27 MiB），v0.13.24 已安装到 `/Applications/ResearchFusion.app` 并启动。
+
+## 往期版本：v0.13.23（2026-12-26）
 
 ### 拖动底部悬浮工具栏时不再误选页面文字（v0.13.23）
 

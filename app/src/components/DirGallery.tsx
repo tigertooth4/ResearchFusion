@@ -905,7 +905,7 @@ export default function DirGallery(props: Props) {
   const menuRow = (label: string, onClick: () => void, danger = false) => (
     <button
       className="block w-full rounded px-2 py-1 text-left text-[12px] hover:opacity-80 disabled:opacity-40"
-      style={{ color: danger ? "#c2410c" : "var(--ink)" }}
+      style={{ color: danger ? "var(--rf-color-error)" : "var(--ink)" }}
       onClick={(e) => { e.stopPropagation(); onClick(); }}
     >
       {label}
@@ -945,7 +945,7 @@ export default function DirGallery(props: Props) {
   };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col" aria-label="Bundle 陈列">
+    <div className="dir-gallery relative flex h-full min-h-0 flex-col" aria-label="Bundle 陈列">
       {/* 工具条：左内边距 40px，让位绝对定位的侧栏展开/收起按钮（与 .notion-tabs 同口径） */}
       <div className="flex shrink-0 items-center gap-2 border-b pl-10 pr-4 py-2" style={{ borderColor: "var(--hairline)" }}>
         <button className="icon-button" onClick={() => (dirRel ? onOpenGallery(parentRel) : onClose())} title={dirRel ? "上一级目录" : "关闭"} aria-label="返回">
@@ -989,7 +989,7 @@ export default function DirGallery(props: Props) {
             aria-pressed={favList.includes(dirRel)}
           >
             {favList.includes(dirRel) ? (
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style={{ color: "#f5a623" }} aria-hidden>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style={{ color: "var(--rf-color-warning)" }} aria-hidden>
                 <path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.35l-5.8 3.05 1.1-6.47L2.6 9.35l6.5-.95Z" />
               </svg>
             ) : (
@@ -1004,8 +1004,7 @@ export default function DirGallery(props: Props) {
           {(["list", "cards"] as const).map((v) => (
             <button
               key={v}
-              className="dir-gallery-viewswitch-btn"
-              style={view === v ? { background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent)" } : { color: "var(--ink-secondary)" }}
+              className={`dir-gallery-viewswitch-btn${view === v ? " is-active" : ""}`}
               onClick={() => persistView({ view: v })}
               title={v === "list" ? "列表显示" : "卡片显示"}
             >
@@ -1169,7 +1168,7 @@ export default function DirGallery(props: Props) {
                           <path d="M1.5 3.5a1 1 0 0 1 1-1h3l1.5 1.5h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z" fill="currentColor" fillOpacity="0.25" />
                         </svg>
                       </span>
-                      <span className="absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]" style={{ background: "rgba(20,20,20,.55)", color: "#fff" }}>
+                      <span className="rf-gallery-card-label absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]">
                         目录 · {node.childCount} 项
                       </span>
                     </span>
@@ -1200,7 +1199,7 @@ export default function DirGallery(props: Props) {
                           <FacetThumb root={root} facet={front} node={node} />
                         </button>
                         {front && (
-                          <span className="absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]" style={{ background: "rgba(20,20,20,.55)", color: "#fff" }}>
+                          <span className="rf-gallery-card-label absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]">
                             {front.label} · {n ? (frontIndex % n) + 1 : 0}/{n}
                           </span>
                         )}
@@ -1237,7 +1236,7 @@ export default function DirGallery(props: Props) {
                           <FacetThumb root={root} facet={back} node={node} />
                         </button>
                         {back && (
-                          <span className="absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]" style={{ background: "rgba(20,20,20,.55)", color: "#fff" }}>
+                          <span className="rf-gallery-card-label absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[9px]">
                             {back.label} · {n ? (backIndex % n) + 1 : 0}/{n}
                           </span>
                         )}
@@ -1441,7 +1440,7 @@ export default function DirGallery(props: Props) {
               onChange={(e) => setCreateDraft({ ...createDraft, name: e.target.value, error: undefined })}
             />
             {createDraft.error && (
-              <p role="alert" className="mt-2 text-[11px]" style={{ color: "#c2410c" }}>
+              <p role="alert" className="mt-2 text-[11px]" style={{ color: "var(--rf-color-error)" }}>
                 {createDraft.error}
               </p>
             )}

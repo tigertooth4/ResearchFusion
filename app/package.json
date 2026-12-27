@@ -1,14 +1,15 @@
 {
   "name": "researchfusion",
   "private": true,
-  "version": "0.13.23",
+  "version": "0.13.26",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:math": "node scripts/math-regression.mjs && node scripts/stitch-check.mjs && node scripts/topic-matrix-check.mjs && node scripts/note-lifecycle-check.mjs",
+    "test:math": "node scripts/math-regression.mjs && node scripts/stitch-check.mjs && node scripts/topic-matrix-check.mjs && node scripts/note-lifecycle-check.mjs && node scripts/notion-p0-check.mjs && node scripts/notion-p1-check.mjs",
+    "test:design": "node scripts/notion-p0-check.mjs && node scripts/notion-p1-check.mjs",
     "icons:catalog": "node scripts/generate-tabler-catalog.mjs"
   },
   "dependencies": {
@@ -20,6 +21,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
     "@fontsource/caveat": "^5.3.0",
+    "@fontsource/inter": "^6.0.0",
     "@fontsource/kalam": "^5.3.0",
     "@lezer/highlight": "^1.2.5",
     "@tabler/icons-webfont": "^3.56.0",

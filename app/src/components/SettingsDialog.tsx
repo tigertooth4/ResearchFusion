@@ -263,14 +263,14 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
     >
       {/* v0.10.58：固定尺寸对话框（切标签尺寸不变）+ macOS 系统设置式纵向标签栏 */}
       <div
-        className="card flex h-[560px] w-[680px] flex-col"
+        className="card rf-settings-dialog flex flex-col"
         style={{ transform: `translate(${offset.dx}px, ${offset.dy}px)` }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="设置"
       >
         <div
-          className="flex cursor-move items-center border-b px-4 py-3 select-none"
+          className="rf-settings-header flex cursor-move items-center border-b select-none"
           style={{ borderColor: "var(--hairline)", touchAction: "none" }}
           onPointerDown={onHeaderPointerDown}
           onPointerMove={onHeaderPointerMove}
@@ -278,27 +278,18 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
           title="按住拖动"
         >
           {/* 无关闭按钮（用户决策）：Esc 或 ⌘, 关闭（mac 惯例），标题栏只留拖动 */}
-          <h2 className="text-[15px] font-semibold">设置</h2>
+          <h2 className="rf-settings-title">设置</h2>
         </div>
 
-        <div className="flex min-h-0 flex-1">
+        <div className="rf-settings-layout flex min-h-0 flex-1">
           {/* 纵向标签栏（macOS 系统设置风格）：选中项 = 强调色圆角药丸，切换不改对话框尺寸 */}
           <div
-            className="flex w-40 shrink-0 flex-col gap-0.5 border-r p-2"
-            style={{
-              borderColor: "var(--hairline)",
-              background: "color-mix(in oklab, var(--ink) 3.5%, transparent)",
-            }}
+            className="rf-settings-tabs flex shrink-0 flex-col border-r"
           >
             {TABS.map(([id, label]) => (
               <button
                 key={id}
-                className="flex items-center gap-2 rounded-md px-3 py-1.5 text-left text-[13px]"
-                style={{
-                  background: tab === id ? "var(--accent)" : "transparent",
-                  color: tab === id ? "#fff" : "var(--ink-secondary)",
-                  fontWeight: tab === id ? 500 : 400,
-                }}
+                className={`rf-settings-tab${tab === id ? " is-active" : ""}`}
                 onClick={() => setTab(id)}
               >
                 {TAB_ICONS[id]}
@@ -307,7 +298,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
             ))}
           </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+        <div className="rf-settings-content min-h-0 flex-1 space-y-5 overflow-y-auto">
           {tab === "general" && (
             <>
               <section>
@@ -795,7 +786,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                     {install.error && (
                       <div
                         className="rounded-md border px-2 py-1.5 text-[12px] leading-5"
-                        style={{ borderColor: "var(--danger, #c0392b)", color: "var(--danger, #c0392b)" }}
+                        style={{ borderColor: "var(--rf-color-error)", color: "var(--rf-color-error)" }}
                       >
                         安装失败：{install.error}
                       </div>
@@ -886,7 +877,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t p-3" style={{ borderColor: "var(--hairline)" }}>
+        <div className="rf-settings-footer flex justify-end gap-2 border-t">
           <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={requestClose}>
             取消
           </button>

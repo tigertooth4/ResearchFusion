@@ -594,11 +594,11 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
                     <div className="sync-file-columns">
                       <FileList title="本地较新" files={check.localNewer} />
                       <FileList title="远端较新" files={check.remoteNewer} />
-                      <FileList title="双方都有修改（冲突）" files={check.conflicts} tone="#b87317" />
+                      <FileList title="双方都有修改（冲突）" files={check.conflicts} tone="var(--rf-color-warning)" />
                       <FileList title="本地新增" files={check.localOnly} />
                       <FileList title="远端新增" files={check.remoteOnly} />
-                      <FileList title="删除未决（不自动传播）" files={[...check.localMissing, ...check.remoteMissing]} tone="#c43d3d" />
-                      <FileList title="首次无法判断" files={check.unknown} tone="#b87317" />
+                      <FileList title="删除未决（不自动传播）" files={[...check.localMissing, ...check.remoteMissing]} tone="var(--rf-color-error)" />
+                      <FileList title="首次无法判断" files={check.unknown} tone="var(--rf-color-warning)" />
                     </div>
                     <div className="sync-preview-actions">
                       <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setCheck(null)} disabled={!!busy}>取消</button>
@@ -730,8 +730,8 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
               <div className="sync-file-columns">
                 <FileList title="上传 / 覆盖" files={preview.uploads} />
                 <FileList title="拉取 / 覆盖" files={preview.downloads} />
-                <FileList title="删除远端" files={preview.deleteRemote} tone="#c43d3d" />
-                <FileList title="移入本地回收站" files={preview.moveToTrash} tone="#b87317" />
+                <FileList title="删除远端" files={preview.deleteRemote} tone="var(--rf-color-error)" />
+                <FileList title="移入本地回收站" files={preview.moveToTrash} tone="var(--rf-color-warning)" />
               </div>
               <div className="sync-preview-actions">
                 <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setPreview(null)} disabled={!!busy}>取消</button>

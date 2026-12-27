@@ -85,7 +85,7 @@ export default function StatusBar({
         {project ? ` · ${project.name}` : ""}
       </span>
       {git && (
-        <span style={{ color: git.dirty ? "#d97706" : "var(--ink-secondary)" }}>
+        <span style={{ color: git.dirty ? "var(--rf-color-warning)" : "var(--ink-secondary)" }}>
           {git.dirty ? "✎ 有未快照改动" : "● git 干净"}
           {git.totalCommits > 0 && ` · ${git.totalCommits} 次快照`}
         </span>
@@ -94,7 +94,7 @@ export default function StatusBar({
         {!syncBusy && pending > 0 && (
           <span
             className="rounded-full px-2 text-[10px] font-medium"
-            style={{ background: "rgba(217,119,6,0.14)", color: "#b45309" }}
+            style={{ background: "rgba(217,119,6,0.14)", color: "var(--rf-color-warning)" }}
             title="有冲突 / 删除未决 / 首次同步等待你在同步中心决定"
           >
             待处理 {pending}
@@ -103,7 +103,7 @@ export default function StatusBar({
         {!syncBusy && syncStatus?.error && (
           <span
             className="text-[10px]"
-            style={{ color: "#b45309" }}
+            style={{ color: "var(--rf-color-warning)" }}
             title={syncStatus.error}
           >
             同步异常
@@ -118,7 +118,7 @@ export default function StatusBar({
         >
           <span
             className="inline-block h-1.5 w-1.5 rounded-full"
-            style={{ background: isTauri ? "#34d399" : "#fbbf24" }}
+            style={{ background: isTauri ? "var(--rf-color-success)" : "var(--rf-color-warning)" }}
             aria-hidden
           />
           {isTauri ? "本地库" : "演示"}
@@ -127,7 +127,7 @@ export default function StatusBar({
         {isTauri && onOpenProposals && (
           <button
             className="btn-ghost flex h-6 items-center gap-1 px-1.5 text-[10px]"
-            style={{ color: proposalCount > 0 ? "#b45309" : "var(--ink-secondary)" }}
+            style={{ color: proposalCount > 0 ? "var(--rf-color-warning)" : "var(--ink-secondary)" }}
             title="AI 提案箱：审阅自动链接/改写提案的差异，接受后才写回"
             onClick={onOpenProposals}
             aria-label={`AI 提案箱${proposalCount > 0 ? `，${proposalCount} 个待处理` : ""}`}
@@ -136,7 +136,7 @@ export default function StatusBar({
             {proposalCount > 0 && (
               <span
                 className="rounded-full px-1.5 py-0 text-[10px] font-medium"
-                style={{ background: "rgba(217,119,6,0.14)", color: "#b45309" }}
+                style={{ background: "rgba(217,119,6,0.14)", color: "var(--rf-color-warning)" }}
               >
                 {proposalCount}
               </span>
@@ -179,7 +179,7 @@ export default function StatusBar({
         {isTauri && (
           <button
             className={`btn-ghost flex h-6 w-6 items-center justify-center${syncBusy ? " is-spinning" : ""}`}
-            style={{ color: pending > 0 || syncStatus?.error ? "#b45309" : "var(--ink-secondary)" }}
+            style={{ color: pending > 0 || syncStatus?.error ? "var(--rf-color-warning)" : "var(--ink-secondary)" }}
             title={syncTitle}
             onClick={onOpenSync}
             aria-label={syncBusy ? "正在后台同步，打开 WebDAV 同步中心" : "打开 WebDAV 同步"}

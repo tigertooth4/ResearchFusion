@@ -786,7 +786,6 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
             <div className="flex flex-col items-start gap-3 px-1 py-2">
               <span
                 className="notion-ai-empty-icon"
-                style={{ background: "color-mix(in oklab, var(--accent) 12%, transparent)", color: "var(--accent)" }}
                 aria-hidden
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -807,7 +806,6 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
               <div key={i} className="flex justify-end">
                 <div
                   className="notion-chat-message notion-chat-message-reader max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
-                  style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--ink)" }}
                 >
                   {/* v0.11.85：用户气泡同样走 Markdown/KaTeX 渲染，粘贴的 $...$ / $$...$$ 公式直接成稿 */}
                   <MarkdownView md={m.text} root={root} />
@@ -940,8 +938,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
               {QUICK_ACTIONS.map((a) => (
                 <button
                   key={a.label}
-                  className="rounded-full border px-2 py-0.5 text-[11px]"
-                  style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+                  className="rf-quick-action"
                   title={a.title}
                   disabled={busy}
                   onClick={() => runQuickAction(a.build)}
@@ -950,8 +947,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
                 </button>
               ))}
               <button
-                className="rounded-full border px-2 py-0.5 text-[11px]"
-                style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                className="rf-quick-action rf-quick-action-accent"
                 title="对当前打开的 Markdown 论文做六维证明体检，结果进入 AI 提案箱审阅"
                 disabled={busy}
                 onClick={() => void runProofAudit()}
@@ -980,8 +976,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
                 ))}
               </select>
               <button
-                className="rounded-full border px-2 py-0.5 text-[11px]"
-                style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                className="rf-quick-action rf-quick-action-accent"
                 title="AI 按所选模板起草研究笔记，生成草稿提案；接受前不写入"
                 disabled={busy || noteTpls.length === 0}
                 onClick={() => void runNoteDraft()}
