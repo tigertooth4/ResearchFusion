@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -68,6 +68,28 @@ fn augmented_path(bin_dir: Option<&Path>) -> String {
     }
     dirs.push(std::env::var("PATH").unwrap_or_default());
     dirs.join(":")
+}
+
+/// 在增补后的 PATH 目录里查找可执行文件，返回首个命中的绝对路径（供内核自动解析与探测）。
+fn find_on_path(name: &str) -> Option<String> {
+    for dir in augmented_path(None).split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let cand = Path::new(dir).join(name);
+        if cand.is_file() {
+            return Some(cand.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// 临时脚本文件唯一序号：并发运行时避免同名 .m/.sage 互相覆盖。
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_script(ext: &str) -> std::path::PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("rf_cas_{}_{}.{}", std::process::id(), seq, ext))
 }
 
 /// 运行一个进程：可选喂入 stdin，独立线程读走 stdout/stderr（防管道死锁），
@@ -487,6 +509,329 @@ fn exec_wolfram(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key:
     }
 }
 
+// ——— 多内核注册表（P2）：lang → 内核路由 + 各内核路径解析/包装/清洗 ———
+// 纯文本输出、进程独立（每次运行新起子进程），不做图形导出与跨内核共享状态。
+
+/// 内核语言标签 → 内核 id。未知语言返回 None（前端渲染门已拦截，此处为后端兜底）。
+fn kernel_id_for_lang(lang: &str) -> Option<&'static str> {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "wolfram" | "mathematica" | "wl" | "wolframscript" | "mma" => Some("wolfram"),
+        "python" | "python3" | "py" | "sympy" => Some("python"),
+        "octave" | "matlab" => Some("octave"),
+        "fricas" => Some("fricas"),
+        "sagemath" | "sage" => Some("sagemath"),
+        _ => None,
+    }
+}
+
+/// 内核显示名（错误提示用）。
+fn kernel_name(id: &str) -> &'static str {
+    match id {
+        "wolfram" => "Wolfram",
+        "python" => "Python/SymPy",
+        "octave" => "Octave",
+        "fricas" => "FriCAS",
+        "sagemath" => "SageMath",
+        _ => "未知",
+    }
+}
+
+/// 通用路径解析：配置路径（含 ~/ 展开）存在则用之；否则按候选安装位置探测；再否则 PATH 搜索。
+/// 全部落空返回空串（调用方据此报「未找到」）。
+fn resolve_cli(path: &str, candidates: &[&str], bin: &str) -> String {
+    let expanded = expand_home(path);
+    if Path::new(&expanded).exists() {
+        return expanded;
+    }
+    for c in candidates {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    find_on_path(bin).unwrap_or_default()
+}
+
+fn resolve_python_cli(path: &str) -> String {
+    resolve_cli(path, &["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3"], "python3")
+}
+
+fn resolve_octave_cli(path: &str) -> String {
+    resolve_cli(path, &["/opt/homebrew/bin/octave", "/usr/local/bin/octave", "/usr/bin/octave"], "octave")
+}
+
+fn resolve_fricas_cli(path: &str) -> String {
+    resolve_cli(path, &["/opt/homebrew/bin/fricas", "/usr/local/bin/fricas"], "fricas")
+}
+
+/// SageMath：macOS 的 SageMath-x.x.app 主程序是弹终端的 GUI 启动器，真正 CLI 在包内。
+/// 配置指向 .app 或包内 GUI 可执行文件时自动解析到包内 sage；否则探测常见位置与 PATH。
+fn resolve_sage_cli(path: &str) -> String {
+    let expanded = expand_home(path);
+    let p = Path::new(&expanded);
+    let bundle: Option<std::path::PathBuf> = if expanded.ends_with(".app") && p.is_dir() {
+        Some(p.to_path_buf())
+    } else if expanded.ends_with("/Contents/MacOS/SageMath") {
+        p.parent().and_then(|m| m.parent()).and_then(|c| c.parent()).map(|a| a.to_path_buf())
+    } else {
+        None
+    };
+    if let Some(app) = bundle {
+        let fixed = [
+            app.join("sage"),
+            app.join("Contents/Frameworks/Sage.framework/Versions/Current/sage"),
+        ];
+        for c in fixed {
+            if c.exists() {
+                return c.to_string_lossy().to_string();
+            }
+        }
+        let versions = app.join("Contents/Frameworks/Sage.framework/Versions");
+        if let Ok(rd) = std::fs::read_dir(&versions) {
+            let mut dirs: Vec<std::path::PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|d| d.is_dir() && d.file_name().map(|n| n != "Current").unwrap_or(false))
+                .collect();
+            dirs.sort();
+            for d in dirs.iter().rev() {
+                let c = d.join("sage");
+                if c.exists() {
+                    return c.to_string_lossy().to_string();
+                }
+            }
+        }
+        return expanded;
+    }
+    if p.exists() {
+        return expanded;
+    }
+    for c in ["/usr/local/bin/sage", "/opt/homebrew/bin/sage", "/usr/bin/sage"] {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir("/Applications") {
+        let mut apps: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with("SageMath") && n.ends_with(".app"))
+            .collect();
+        apps.sort();
+        for name in apps.iter().rev() {
+            let app_path = format!("/Applications/{name}");
+            let resolved = resolve_sage_cli(&app_path);
+            if !resolved.is_empty() && resolved != app_path {
+                return resolved;
+            }
+        }
+    }
+    find_on_path("sage").unwrap_or_default()
+}
+
+fn resolve_kernel(id: &str, path: &str) -> String {
+    match id {
+        "wolfram" => resolve_wolfram_cli(path),
+        "python" => resolve_python_cli(path),
+        "octave" => resolve_octave_cli(path),
+        "fricas" => resolve_fricas_cli(path),
+        "sagemath" => resolve_sage_cli(path),
+        _ => String::new(),
+    }
+}
+
+/// 通用进程输出 → KernelOutput：成功取 stdout（trim），失败附退出码与 stderr。
+fn plain_output(out: &Output) -> KernelOutput {
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        KernelOutput::text(stdout)
+    } else {
+        let mut msg = stdout;
+        if !stderr.is_empty() {
+            if !msg.is_empty() {
+                msg.push('\n');
+            }
+            msg.push_str(&stderr);
+        }
+        if msg.is_empty() {
+            msg = format!("退出码 {:?}", out.status.code());
+        }
+        KernelOutput::error(msg)
+    }
+}
+
+/// Python/SymPy：预导入 math，sympy 可选（装了则 `from sympy import *`，未装也能跑普通 Python）；
+/// 末行是裸表达式（非 print/import/赋值）时包 print 让结果可见。
+fn wrap_python(code: &str) -> String {
+    let mut lines: Vec<String> = code.lines().map(|s| s.to_string()).collect();
+    if let Some(last) = lines.last_mut() {
+        let t = last.trim();
+        if !t.is_empty() && !t.starts_with("print") && !t.starts_with("import") && !t.starts_with("from") && !t.contains('=') {
+            *last = format!("print({})", t);
+        }
+    }
+    format!("import math\ntry:\n    from sympy import *\nexcept ImportError:\n    pass\n{}", lines.join("\n"))
+}
+
+/// SageMath 脚本模式不回显裸表达式：最后一个非注释行是裸表达式时包 print。
+fn wrap_sage(code: &str) -> String {
+    let mut lines: Vec<String> = code.lines().map(|s| s.to_string()).collect();
+    if let Some(idx) = lines.iter().rposition(|l| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('#')
+    }) {
+        let t = lines[idx].trim();
+        let bare = !t.starts_with("print")
+            && !t.starts_with("import")
+            && !t.starts_with("from")
+            && !t.starts_with("def")
+            && !t.starts_with("class")
+            && !t.starts_with("if")
+            && !t.starts_with("for")
+            && !t.starts_with("while")
+            && !t.starts_with("return")
+            && !t.ends_with(':')
+            && !t.contains('=');
+        if bare {
+            lines[idx] = format!("print({})", t);
+        }
+    }
+    lines.join("\n")
+}
+
+fn exec_python(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let wrapped = wrap_python(code);
+    match run_process_at(resolved, &["-I", "-c", wrapped.as_str()], None, Duration::from_secs(60), cwd, exec_key) {
+        Ok(out) => plain_output(&out),
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn exec_octave(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let src = temp_script("m");
+    if let Err(e) = std::fs::write(&src, code) {
+        return KernelOutput::error(format!("写临时文件失败: {e}"));
+    }
+    let out = run_process_at(resolved, &["--no-gui", "--quiet", src.to_str().unwrap_or("")], None, Duration::from_secs(120), cwd, exec_key);
+    let _ = std::fs::remove_file(&src);
+    match out {
+        Ok(out) => plain_output(&out),
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn exec_sagemath(code: &str, resolved: &str, configured: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let src = temp_script("sage");
+    if let Err(e) = std::fs::write(&src, wrap_sage(code)) {
+        return KernelOutput::error(format!("写临时文件失败: {e}"));
+    }
+    let out = run_process_at(resolved, &[src.to_str().unwrap_or("")], None, Duration::from_secs(180), cwd, exec_key);
+    let _ = std::fs::remove_file(&src);
+    match out {
+        Ok(out) => {
+            let mut ko = plain_output(&out);
+            let app_switched = configured.ends_with(".app") || configured.ends_with("/Contents/MacOS/SageMath");
+            if app_switched && resolved != configured && ko.kind == "text" {
+                ko.text.push_str(&format!("\n（已自动改用 .app 包内的命令行 sage：{resolved}）"));
+            }
+            ko
+        }
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn exec_fricas(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let script = format!("{code}\n");
+    match run_process_at(resolved, &["-nosman"], Some(&script), Duration::from_secs(60), cwd, exec_key) {
+        Ok(out) => {
+            let cleaned = clean_fricas(&String::from_utf8_lossy(&out.stdout));
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if out.status.success() {
+                KernelOutput::text(cleaned)
+            } else {
+                let mut msg = cleaned;
+                if !stderr.is_empty() {
+                    if !msg.is_empty() {
+                        msg.push('\n');
+                    }
+                    msg.push_str(&stderr);
+                }
+                if msg.is_empty() {
+                    msg = format!("FriCAS 退出码 {:?}", out.status.code());
+                }
+                KernelOutput::error(msg)
+            }
+        }
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+/// 滤掉 FriCAS 批处理输出的启动横幅、提示符行、空行和收尾噪声，只保留结果（移植自 TinyTalk）。
+fn clean_fricas(text: &str) -> String {
+    const NOISE: &[&str] = &[
+        "Checking for foreign routines",
+        "FRICAS=",
+        "spad-lib=",
+        "foreign routines found",
+        "openServer",
+        "FriCAS Computer Algebra System",
+        "Version:",
+        "Timestamp:",
+        "Issue )",
+        "Closing interpreter",
+        "checking source file",
+    ];
+    let filtered: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            if t.is_empty() || t.chars().all(|c| c == '-') {
+                return false;
+            }
+            if NOISE.iter().any(|p| t.starts_with(p)) {
+                return false;
+            }
+            if t.contains("Cellar/fricas") || t.contains("/lib/fricas/") || t.starts_with("apple-") {
+                return false;
+            }
+            // 提示符行 "(1) -> ..."（结果行 "(1) = ..." 不受影响）
+            if t.starts_with('(') {
+                let digits: String = t[1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !digits.is_empty() {
+                    let rest = t[1 + digits.len()..].trim_start();
+                    if rest.starts_with(')') && rest[1..].trim_start().starts_with("->") {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+    filtered.join("\n")
+}
+
+/// 多内核统一执行入口：lang → id → 解析路径 → 各内核适配。同步，调用方在 spawn_blocking 内运行。
+fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>) -> KernelOutput {
+    let id = match kernel_id_for_lang(lang) {
+        Some(id) => id,
+        None => return KernelOutput::error(format!("暂不支持的内核语言：{lang}")),
+    };
+    let resolved = resolve_kernel(id, path);
+    if resolved.is_empty() || !Path::new(&resolved).exists() {
+        return KernelOutput::error(format!("{} 内核未找到（设置 → 内核 配置路径，或安装后重试）", kernel_name(id)));
+    }
+    let cwd_path = cwd.map(std::path::PathBuf::from).filter(|p| p.is_dir());
+    let cwd_ref = cwd_path.as_deref();
+    match id {
+        "wolfram" => exec_wolfram(lang, code, path, cwd, exec_key),
+        "python" => exec_python(code, &resolved, cwd_ref, exec_key),
+        "octave" => exec_octave(code, &resolved, cwd_ref, exec_key),
+        "fricas" => exec_fricas(code, &resolved, cwd_ref, exec_key),
+        "sagemath" => exec_sagemath(code, &resolved, &expand_home(path), cwd_ref, exec_key),
+        _ => KernelOutput::error(format!("暂不支持的内核：{id}")),
+    }
+}
+
 #[tauri::command]
 pub async fn kernel_exec(
     root: String,
@@ -501,7 +846,7 @@ pub async fn kernel_exec(
         Ok(t) => t,
         Err(e) => return KernelOutput::error(e),
     };
-    jobs::update(&token, "executing", 0, 0, "正在执行 Wolfram 代码…");
+    jobs::update(&token, "executing", 0, 0, "正在执行代码…");
     let worker_token = token.clone();
     let watch_token = token.clone();
     let watch_key = exec_key.clone();
@@ -522,7 +867,7 @@ pub async fn kernel_exec(
         });
         let result = (|| -> Result<KernelOutput, String> {
             jobs::start(&worker_token)?;
-            let out = exec_wolfram(&lang, &code, &path, Some(&cwd), Some(&exec_key));
+            let out = exec_kernel(&lang, &code, &path, Some(&cwd), Some(&exec_key));
             jobs::check(&worker_token)?;
             Ok(out)
         })();
@@ -556,8 +901,8 @@ pub fn kernel_kill(exec_key: String) -> bool {
 }
 
 #[tauri::command]
-pub fn kernel_detect(path: String) -> KernelDetect {
-    let resolved = resolve_wolfram_cli(&path);
+pub fn kernel_detect(id: String, path: String) -> KernelDetect {
+    let resolved = resolve_kernel(&id, &path);
     KernelDetect { exists: Path::new(&resolved).exists(), resolved, path }
 }
 
@@ -684,5 +1029,94 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "取消后应迅速返回，而非等满 5s");
         assert!(jobs::check(&token).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lang_routes_to_kernel() {
+        assert_eq!(kernel_id_for_lang("wolfram"), Some("wolfram"));
+        assert_eq!(kernel_id_for_lang("Mathematica"), Some("wolfram"));
+        assert_eq!(kernel_id_for_lang("python"), Some("python"));
+        assert_eq!(kernel_id_for_lang("sympy"), Some("python"));
+        assert_eq!(kernel_id_for_lang("octave"), Some("octave"));
+        assert_eq!(kernel_id_for_lang("matlab"), Some("octave"));
+        assert_eq!(kernel_id_for_lang("fricas"), Some("fricas"));
+        assert_eq!(kernel_id_for_lang("sage"), Some("sagemath"));
+        assert_eq!(kernel_id_for_lang("sagemath"), Some("sagemath"));
+        assert_eq!(kernel_id_for_lang("javascript"), None);
+    }
+
+    #[test]
+    fn python_wrap_imports_and_autoprints() {
+        let w = wrap_python("x = 2\nx**10");
+        assert!(w.starts_with("import math\n"));
+        assert!(w.contains("from sympy import *"));
+        assert!(w.contains("print(x**10)"));
+        assert!(!wrap_python("x = 2").contains("print("));
+        assert_eq!(wrap_python("print(1)").matches("print(").count(), 1);
+    }
+
+    #[test]
+    fn sage_wrap_autoprints_last_bare() {
+        assert!(wrap_sage("x = 2\nfactor(x^2 - 1)").contains("print(factor(x^2 - 1))"));
+        assert!(!wrap_sage("x = 2").contains("print("));
+        assert!(!wrap_sage("# comment\n").contains("print("));
+    }
+
+    #[test]
+    fn fricas_clean_strips_banner_and_prompt() {
+        let raw = "FriCAS Computer Algebra System\nVersion: 1.3\n(1) -> 2+2\n(1) = 4\nClosing interpreter";
+        assert_eq!(clean_fricas(raw), "(1) = 4");
+        assert_eq!(clean_fricas(""), "");
+    }
+
+    #[test]
+    fn find_on_path_locates_sh() {
+        assert!(find_on_path("sh").is_some());
+        assert!(find_on_path("rf_definitely_missing_bin_xyz").is_none());
+    }
+
+    /// 真实 Python 集成测试（需本机 python3；sympy 可选）：默认 ignore
+    #[test]
+    #[ignore]
+    fn python_real_exec() {
+        let out = exec_kernel("python", "2+2", "", None, Some("test-py-real"));
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert_eq!(out.text.trim(), "4");
+    }
+
+    /// 真实 SymPy 集成测试（需本机 python3 + sympy）：默认 ignore
+    #[test]
+    #[ignore]
+    fn sympy_real_exec() {
+        let sym = exec_kernel("sympy", "factor(x**2 - 1)", "", None, Some("test-sympy-real"));
+        assert_eq!(sym.kind, "text", "错误：{}", sym.text);
+        assert!(sym.text.contains("(x - 1)*(x + 1)"), "实际：{}", sym.text);
+    }
+
+    /// 真实 Octave 集成测试（需本机 octave）：默认 ignore
+    #[test]
+    #[ignore]
+    fn octave_real_exec() {
+        let out = exec_kernel("octave", "disp(2+2)", "", None, Some("test-oct-real"));
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains('4'), "实际：{}", out.text);
+    }
+
+    /// 真实 FriCAS 集成测试（需本机 fricas）：默认 ignore
+    #[test]
+    #[ignore]
+    fn fricas_real_exec() {
+        let out = exec_kernel("fricas", "2+2", "", None, Some("test-fri-real"));
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains('4'), "实际：{}", out.text);
+    }
+
+    /// 真实 SageMath 集成测试（需本机 sage）：默认 ignore
+    #[test]
+    #[ignore]
+    fn sagemath_real_exec() {
+        let out = exec_kernel("sage", "factor(x^2 - 1)", "", None, Some("test-sage-real"));
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains("(x + 1)") && out.text.contains("(x - 1)"), "实际：{}", out.text);
     }
 }

@@ -9,6 +9,7 @@ import markedKatex from "marked-katex-extension";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { imageDataUrl, isMobileReader } from "./bridge";
+import { isCasLang } from "./kernels";
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.76：启发式环境段落提升（连续阅读视图与分页视图块样式一致）
 import { promoteEnvBlocks, stripEnvLead } from "./envBlocks";
@@ -68,12 +69,8 @@ function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** CAS 内核语言标记（P1：Wolfram 家族）。fence 的 ```lang 命中即视为可执行 CAS 块。 */
-const CAS_LANGS = new Set(["wolfram", "mathematica", "wl", "wolframscript", "mma"]);
-
-export function isCasLang(lang: string): boolean {
-  return CAS_LANGS.has(lang.trim().toLowerCase());
-}
+/** CAS 语言判定来自多内核目录（kernels.ts）；re-export 供渲染管线消费方与回归脚本使用。 */
+export { isCasLang } from "./kernels";
 
 // 缩略图静态降级开关：renderMdThumb 同步渲染期间置 true，CAS 围栏退回默认代码块（不挂交互岛）。
 // renderMdHtml 全同步（marked.parse async:false），递归子渲染继承同一开关，作用域安全。

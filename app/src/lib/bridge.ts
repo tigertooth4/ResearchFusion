@@ -1566,9 +1566,9 @@ export async function kernelKill(execKey: string): Promise<boolean> {
   return false;
 }
 
-/** 探测内核可执行路径是否可用（设置页展示）。 */
-export async function kernelDetect(path: string): Promise<KernelDetect> {
-  if (isTauri) return invoke<KernelDetect>("kernel_detect", { path });
+/** 探测某内核可执行路径是否可用（设置页按内核 id 展示）。 */
+export async function kernelDetect(id: string, path: string): Promise<KernelDetect> {
+  if (isTauri) return invoke<KernelDetect>("kernel_detect", { id, path });
   return { path, resolved: "", exists: false };
 }
 

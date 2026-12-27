@@ -94,8 +94,8 @@ export interface Preferences {
   handwritingEngine?: "mineru" | "minicpm" | "oxr" | "paddleocr";
   /** 文献 PDF→MD 转换引擎（缺省 mineru） */
   pdfEngine?: PdfEngine;
-  /** CAS 计算内核可执行路径（WolframKernel / wolframscript）；留空 = 自动从 PATH 与常见安装位置解析 */
-  kernelPath?: string;
+  /** CAS 多内核可执行路径映射（内核 id → 路径）；缺省/空串 = 自动从 PATH 与常见安装位置解析 */
+  kernelPaths?: Record<string, string>;
   /** AI 质检（LLM 核查）：转换后自动对照引擎原始 JSON 做符号级核查（缺省 true）。
    *  关闭后跳过质检与一键修复；环境识别与确定性引用对账不受影响 */
   llmAuditEnabled?: boolean;

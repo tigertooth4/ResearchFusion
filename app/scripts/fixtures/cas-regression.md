@@ -15,7 +15,23 @@ FactorInteger[12]
 ```
 
 ```python
-print("not cas")
+factor(x**2 - 1)
+```
+
+```octave
+disp(2+2)
+```
+
+```fricas
+2+2
+```
+
+```sage
+factor(x^2 - 1)
+```
+
+```javascript
+console.log("not cas")
 ```
 
 ::: {.theorem}

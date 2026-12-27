@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS: Preferences = {
   codeWidth: 0,
   codeLineHeight: 0,
   handwritingEngine: "mineru",
-  kernelPath: "",
+  kernelPaths: {},
   llmAuditEnabled: true,
   apiKeys: {
     llmBaseUrl: "https://api.deepseek.com",
@@ -47,12 +47,18 @@ export function loadSettings(): Preferences {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return structuredClone(DEFAULT_SETTINGS);
-    const parsed = JSON.parse(raw) as Partial<Preferences>;
-    return {
+    const parsed = JSON.parse(raw) as Partial<Preferences> & { kernelPath?: string };
+    const { kernelPath: legacyPath, ...rest } = parsed;
+    const merged: Preferences = {
       ...structuredClone(DEFAULT_SETTINGS),
-      ...parsed,
+      ...rest,
       apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...(parsed.apiKeys ?? {}) },
     };
+    // 迁移 P1 单内核路径 → 多内核映射的 wolfram 项（仅当未配置过 kernelPaths）
+    if (legacyPath && !rest.kernelPaths) {
+      merged.kernelPaths = { wolfram: legacyPath };
+    }
+    return merged;
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }

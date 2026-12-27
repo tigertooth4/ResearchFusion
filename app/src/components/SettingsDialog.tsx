@@ -9,6 +9,7 @@ import {
   subscribeInstall,
   type KernelDetect,
 } from "../lib/bridge";
+import { KERNELS } from "../lib/kernels";
 import { EDITOR_THEMES, FONT_SIZES, FONT_STACKS, getEditorTheme, getFontStack, noteFontCss, NOTE_FONTS, resolveThemeColors } from "../lib/editorThemes";
 import { applyAppearance } from "../lib/settings";
 import type { PdfEngine, PdfEngineStatus, Preferences } from "../lib/types";
@@ -133,8 +134,8 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
   const [engineSt, setEngineSt] = useState<PdfEngineStatus | null>(null);
   const [checking, setChecking] = useState(false);
   const [pdfEngineSel, setPdfEngineSel] = useState<PdfEngine>(draft.pdfEngine ?? "mineru");
-  const [kernelSt, setKernelSt] = useState<KernelDetect | null>(null);
-  const [kernelChecking, setKernelChecking] = useState(false);
+  const [kernelSt, setKernelSt] = useState<Record<string, KernelDetect | null>>({});
+  const [kernelChecking, setKernelChecking] = useState<Record<string, boolean>>({});
   // 安装状态来自 bridge 模块级共享（对话框关闭再打开不丢进度）
   const [install, setInstall] = useState(getInstallState());
   const installing = install.running;
@@ -172,21 +173,22 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
     }
   };
 
-  const detectKernel = async (path: string) => {
-    setKernelChecking(true);
+  const detectKernel = async (id: string, path: string) => {
+    setKernelChecking((m) => ({ ...m, [id]: true }));
     try {
-      setKernelSt(await kernelDetect(path));
+      const st = await kernelDetect(id, path);
+      setKernelSt((m) => ({ ...m, [id]: st }));
     } catch {
-      setKernelSt(null);
+      setKernelSt((m) => ({ ...m, [id]: null }));
     } finally {
-      setKernelChecking(false);
+      setKernelChecking((m) => ({ ...m, [id]: false }));
     }
   };
 
   // 打开设置时自动检测一次；并订阅共享安装状态
   useEffect(() => {
     if (isTauri) void refreshStatus(pdfEngineSel);
-    if (isTauri) void detectKernel(draft.kernelPath ?? "");
+    if (isTauri) for (const k of KERNELS) void detectKernel(k.id, draft.kernelPaths?.[k.id] ?? "");
     return subscribeInstall((s) => {
       setInstall(s);
       if (s.status) setEngineSt(s.status);
@@ -437,47 +439,53 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
           {tab === "kernel" && (
             <section>
               <h3 className="mb-2 text-[13px] font-medium">CAS 计算内核（Markdown 代码运行）</h3>
-              <p className="mb-2 text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-                在 Markdown 的 wolfram 代码块中运行计算。留空自动从 PATH 与常见安装位置解析 WolframKernel / wolframscript；也可指定内核可执行文件的完整路径。
+              <p className="mb-3 text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                在 Markdown 代码块中按语言标记运行计算（wolfram / python / sympy / octave / fricas / sage 等）。每个内核留空时自动从 PATH 与常见安装位置解析，也可指定可执行文件完整路径。
               </p>
-              <div className="flex items-center gap-2">
-                <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>
-                  内核路径
-                </span>
-                <input
-                  className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
-                  style={{ borderColor: "var(--hairline)" }}
-                  placeholder="留空自动解析（WolframKernel / wolframscript）"
-                  value={draft.kernelPath ?? ""}
-                  onChange={(e) => setDraft({ ...draft, kernelPath: e.target.value.trim() })}
-                />
-                <button
-                  className="btn-ghost px-2 py-1 text-xs"
-                  disabled={kernelChecking}
-                  onClick={() => void detectKernel(draft.kernelPath ?? "")}
-                >
-                  {kernelChecking ? "检测中…" : "探测"}
-                </button>
+              <div className="space-y-3">
+                {KERNELS.map((k) => {
+                  const st = kernelSt[k.id] ?? null;
+                  const checking = !!kernelChecking[k.id];
+                  const val = draft.kernelPaths?.[k.id] ?? "";
+                  return (
+                    <div key={k.id}>
+                      <div className="mb-1 flex items-center gap-2">
+                        <span className="text-xs font-medium">{k.name}</span>
+                        {isTauri && st && (
+                          <span className="text-xs" style={{ color: st.exists ? "var(--rf-color-success)" : "var(--rf-color-warning)" }}>
+                            {st.exists ? "✓ 已找到" : "✗ 未找到"}
+                          </span>
+                        )}
+                        <span className="text-[11px]" style={{ color: "var(--ink-secondary)" }}>{k.hint}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+                          style={{ borderColor: "var(--hairline)" }}
+                          placeholder={`留空自动解析（如 ${k.defaultPath}）`}
+                          value={val}
+                          onChange={(e) => setDraft({ ...draft, kernelPaths: { ...(draft.kernelPaths ?? {}), [k.id]: e.target.value.trim() } })}
+                        />
+                        <button
+                          className="btn-ghost px-2 py-1 text-xs"
+                          disabled={checking}
+                          onClick={() => void detectKernel(k.id, val)}
+                        >
+                          {checking ? "检测中…" : "探测"}
+                        </button>
+                      </div>
+                      {isTauri && st && (
+                        <p className="mt-1 text-[11px]" style={{ color: st.exists ? "var(--rf-color-success)" : "var(--rf-color-warning)" }}>
+                          {st.exists ? `已找到：${st.resolved}` : "未找到可用内核，请安装后重试或指定路径。"}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <p
-                className="mt-2 text-xs"
-                style={{
-                  color:
-                    kernelSt == null
-                      ? "var(--ink-secondary)"
-                      : kernelSt.exists
-                        ? "var(--rf-color-success)"
-                        : "var(--rf-color-warning)",
-                }}
-              >
-                {kernelSt == null
-                  ? isTauri
-                    ? "尚未检测。"
-                    : "浏览器演示模式不可用。"
-                  : kernelSt.exists
-                    ? `已找到内核：${kernelSt.resolved}`
-                    : "未找到可用内核。请安装 Wolfram Engine，或在上方指定内核可执行文件路径后重新探测。"}
-              </p>
+              {!isTauri && (
+                <p className="mt-2 text-xs" style={{ color: "var(--ink-secondary)" }}>浏览器演示模式不可用。</p>
+              )}
             </section>
           )}
 

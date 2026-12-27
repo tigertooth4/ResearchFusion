@@ -104,10 +104,10 @@ try {
   const check = (name, ok) => { checks.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}`); };
 
   // 非 CAS 语言交回 marked 默认代码块（带 language- 类），不产生交互岛。
-  const pyHtml = desk.renderMdHtml('```python\nprint("hi")\n```');
-  check("nonCasFallback: python 围栏走默认代码块", !pyHtml.includes("cas-block") && pyHtml.includes("language-python"));
-  check("isCasLang: Wolfram 家族识别 / 非 CAS 拒绝",
-    ["wolfram", "mathematica", "wl", "wolframscript", "mma"].every((l) => desk.isCasLang(l)) && !desk.isCasLang("python") && !desk.isCasLang(""));
+  const jsHtml = desk.renderMdHtml('```javascript\nconsole.log("hi")\n```');
+  check("nonCasFallback: javascript 围栏走默认代码块", !jsHtml.includes("cas-block") && jsHtml.includes("language-javascript"));
+  check("isCasLang: 五内核语言识别 / 非 CAS 拒绝",
+    ["wolfram", "mathematica", "wl", "wolframscript", "mma", "python", "python3", "py", "sympy", "octave", "matlab", "fricas", "sagemath", "sage"].every((l) => desk.isCasLang(l)) && !desk.isCasLang("javascript") && !desk.isCasLang(""));
 
   // 缩略图静态降级：CAS 围栏退回默认代码块，无交互岛、无 KaTeX（公式降级为文本）。
   check("thumbDegrade: 缩略图无 CAS 交互岛", !thumb.includes("cas-block") && thumb.includes("<pre><code"));

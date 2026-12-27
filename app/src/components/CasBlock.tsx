@@ -3,6 +3,7 @@
 // 按钮 onMouseDown preventDefault：预览面是 contenteditable，点按钮不能夺焦触发 blur 回写重渲染。
 import { useCallback, useSyncExternalStore } from "react";
 import { getCasState, runBlock, stopBlock, subscribeCas, type CasStatus } from "../lib/casBlocks";
+import { kernelForLang } from "../lib/kernels";
 import { loadSettings } from "../lib/settings";
 
 interface Props {
@@ -27,9 +28,10 @@ export function CasBlockControls({ blockKey, root, rel, lang, code }: Props) {
   const state = useSyncExternalStore(subscribe, snapshot);
   const running = state.status === "running";
 
-  // 内核路径在点击运行时读取最新设置：改设置后下一次运行即生效，无需重注水。
+  // 内核路径在点击运行时按 lang 取最新设置：改设置后下一次运行即生效，无需重注水。
   const onRun = useCallback(() => {
-    const path = loadSettings().kernelPath ?? "";
+    const kid = kernelForLang(lang)?.id ?? "wolfram";
+    const path = loadSettings().kernelPaths?.[kid] ?? "";
     void runBlock({ key: blockKey, root, rel, lang, code, path });
   }, [blockKey, root, rel, lang, code]);
   const onStop = useCallback(() => {
@@ -40,6 +42,7 @@ export function CasBlockControls({ blockKey, root, rel, lang, code }: Props) {
   return (
     <div className="cas-ui" contentEditable={false}>
       <div className="cas-bar">
+        <span className="cas-kernel">{kernelForLang(lang)?.name ?? lang}</span>
         <button
           type="button"
           className={running ? "cas-btn cas-stop" : "cas-btn cas-run"}
