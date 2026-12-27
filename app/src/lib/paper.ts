@@ -1380,6 +1380,8 @@ export function postProcessPaper(doc: PaperDoc, rootEls: HTMLElement[]): PaperSy
   for (const rootEl of rootEls) {
     for (const pre of Array.from(rootEl.querySelectorAll("pre"))) {
       if (pre.parentElement?.classList.contains("fold-code")) continue;
+      // CAS 块（.cas-block）自带结构（代码预览 + 输出区 + 运行按钮），不套折叠头，避免拆散原子岛
+      if (pre.closest(".cas-block")) continue;
       const wrap = document.createElement("div");
       wrap.className = "fold-code";
       pre.parentNode?.insertBefore(wrap, pre);

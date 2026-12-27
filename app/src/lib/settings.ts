@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: Preferences = {
   codeWidth: 0,
   codeLineHeight: 0,
   handwritingEngine: "mineru",
+  kernelPath: "",
   llmAuditEnabled: true,
   apiKeys: {
     llmBaseUrl: "https://api.deepseek.com",

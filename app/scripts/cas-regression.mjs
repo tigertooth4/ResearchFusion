@@ -1,0 +1,143 @@
+// CAS 渲染管线回归基线（P1 / F1）：不依赖沙箱临时文件或用户私有文献。
+// 真源码 bundle → 核对 CAS 围栏识别、公式/围栏共存、缩略图静态降级、iOS 阅读器降级、
+// 稳定键 reconcile 与边界（未闭合 fence / 空块 / 非 CAS 语言）。
+// 用法：node scripts/cas-regression.mjs；确需接受新行为时显式加 --update-baseline。
+// DOM 相关项（fold-code 跳过、注水运行/停止、回写无损）由浏览器逐阶段测试覆盖，不在本 headless 脚本内。
+import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, "..");
+const iosReaderSrc = path.resolve(appRoot, "../ios/ReaderSrc");
+const require = createRequire(path.join(appRoot, "package.json"));
+const esbuild = require("esbuild");
+const fixture = path.join(here, "fixtures", "cas-regression.md");
+const baselinePath = path.join(here, "fixtures", "cas-regression.baseline.json");
+const update = process.argv.includes("--update-baseline");
+
+const loaders = { ".css": "empty", ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "empty" };
+const banner = { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' };
+
+// 桌面 bundle：markdownRender 走真实 bridge.ts（isMobileReader=false），CAS 交互岛生效。
+const desktopEntry = path.join(os.tmpdir(), `rf-cas-desktop-${process.pid}.mjs`);
+const desktopBundle = path.join(os.tmpdir(), `rf-cas-desktop-${process.pid}.bundle.mjs`);
+fs.writeFileSync(desktopEntry, `
+export { renderMdHtml, renderMdThumb, isCasLang } from ${JSON.stringify(path.join(appRoot, "src/lib/markdownRender.ts"))};
+export { renderPaper } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
+export { normalizeViaMdast } from ${JSON.stringify(path.join(appRoot, "src/lib/mdastNormalize.ts"))};
+export { assignCasKeys, casScope, disposeCasScope } from ${JSON.stringify(path.join(appRoot, "src/lib/casBlocks.ts"))};
+`);
+
+// iOS bundle：复刻 ios/ReaderSrc/build.mjs 的别名——markdownRender 的 ./bridge 换成 mobileBridge.ts
+// （isMobileReader=true），CAS 围栏应退回 marked 默认代码块（零成本兼容，不注水）。
+const iosEntry = path.join(os.tmpdir(), `rf-cas-ios-${process.pid}.mjs`);
+const iosBundle = path.join(os.tmpdir(), `rf-cas-ios-${process.pid}.bundle.mjs`);
+fs.writeFileSync(iosEntry, `
+export { renderMdHtml, renderMdThumb } from ${JSON.stringify(path.join(appRoot, "src/lib/markdownRender.ts"))};
+`);
+const mobileBridgePlugin = {
+  name: "mobile-image-bridge",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/bridge$/ }, (args) => {
+      if (args.importer.endsWith("markdownRender.ts")) {
+        return { path: path.join(iosReaderSrc, "mobileBridge.ts") };
+      }
+      return undefined;
+    });
+  },
+};
+
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+const count = (s, re) => (s.match(re) ?? []).length;
+
+try {
+  await esbuild.build({ entryPoints: [desktopEntry], outfile: desktopBundle, bundle: true, platform: "node", format: "esm", logLevel: "silent", banner, loader: loaders });
+  await esbuild.build({ entryPoints: [iosEntry], outfile: iosBundle, bundle: true, platform: "node", format: "esm", logLevel: "silent", banner, loader: loaders, plugins: [mobileBridgePlugin] });
+  const desk = await import(desktopBundle);
+  const ios = await import(iosBundle);
+  const source = fs.readFileSync(fixture, "utf8");
+
+  const html = desk.renderMdHtml(source);
+  const normalized = desk.normalizeViaMdast(source);
+  const twice = desk.normalizeViaMdast(normalized);
+  const paperHtml = desk.renderPaper(source).pages.map((p) => p.html).join("\n");
+  const thumb = desk.renderMdThumb(source);
+  const iosHtml = ios.renderMdHtml(source);
+
+  const actual = {
+    schemaVersion: 1,
+    sourceSha256: sha256(source),
+    normalizedSha256: sha256(normalized),
+    idempotent: twice === normalized,
+    casBlocks: count(html, /class="cas-block"/g),
+    casOutputDivs: count(html, /data-cas-output/g),
+    casLangs: [...new Set([...html.matchAll(/data-cas-lang="([^"]+)"/g)].map((m) => m[1]))].sort(),
+    wolframFencesPreserved: count(normalized, /```wolfram/g),
+    theoremFence: normalized.includes("::: {.theorem}"),
+    displayMath: count(html, /katex-display/g),
+    katexErrors: count(html, /katex-error/g),
+    paperCasBlocks: count(paperHtml, /class="cas-block"/g),
+    paperKatexErrors: count(paperHtml, /katex-error/g),
+  };
+
+  if (update) {
+    fs.writeFileSync(baselinePath, `${JSON.stringify(actual, null, 2)}\n`);
+    console.log(`已更新固定基线：${path.basename(baselinePath)}（CAS 块 ${actual.casBlocks}，KaTeX 错误 ${actual.katexErrors}）`);
+    process.exit(0);
+  }
+  if (!fs.existsSync(baselinePath)) {
+    throw new Error(`缺少基线 ${baselinePath}；确认当前行为后用 --update-baseline 生成`);
+  }
+  const expected = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+  const keys = [...new Set([...Object.keys(expected), ...Object.keys(actual)])];
+  const failures = keys.filter((key) => JSON.stringify(expected[key]) !== JSON.stringify(actual[key]));
+  for (const key of keys) {
+    const ok = !failures.includes(key);
+    console.log(`${ok ? "PASS" : "FAIL"}  ${key}: ${JSON.stringify(actual[key])}${ok ? "" : `（基线 ${JSON.stringify(expected[key])}）`}`);
+  }
+
+  const checks = [];
+  const check = (name, ok) => { checks.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}`); };
+
+  // 非 CAS 语言交回 marked 默认代码块（带 language- 类），不产生交互岛。
+  const pyHtml = desk.renderMdHtml('```python\nprint("hi")\n```');
+  check("nonCasFallback: python 围栏走默认代码块", !pyHtml.includes("cas-block") && pyHtml.includes("language-python"));
+  check("isCasLang: Wolfram 家族识别 / 非 CAS 拒绝",
+    ["wolfram", "mathematica", "wl", "wolframscript", "mma"].every((l) => desk.isCasLang(l)) && !desk.isCasLang("python") && !desk.isCasLang(""));
+
+  // 缩略图静态降级：CAS 围栏退回默认代码块，无交互岛、无 KaTeX（公式降级为文本）。
+  check("thumbDegrade: 缩略图无 CAS 交互岛", !thumb.includes("cas-block") && thumb.includes("<pre><code"));
+  check("thumbDegrade: 缩略图不触发 KaTeX", !thumb.includes("katex-error") && !thumb.includes("katex-display"));
+  // 降级开关作用域安全：thumb 渲染后普通 renderMdHtml 仍产出交互岛（开关已复位）。
+  check("thumbScope: 降级后常规渲染恢复 CAS 岛", desk.renderMdHtml("```wolfram\n1+1\n```").includes("cas-block"));
+
+  // iOS 阅读器降级：复刻 build.mjs 别名后 CAS 围栏走默认代码块（零成本兼容）。
+  check("iosGate: iOS 渲染无 CAS 交互岛", !iosHtml.includes("cas-block") && iosHtml.includes("language-wolfram"));
+  check("iosGate: iOS 缩略图同样无 CAS 岛", !ios.renderMdThumb(source).includes("cas-block"));
+
+  // 稳定键 reconcile：同内容同 scope 复用键；改一块代码只换该块键，邻块键不动。
+  const scope = desk.casScope("/tmp/demo", "note.md");
+  const inputs = [{ lang: "wolfram", code: "2+2" }, { lang: "wolfram", code: "3*5" }];
+  const k1 = desk.assignCasKeys(inputs, scope);
+  const k2 = desk.assignCasKeys(inputs, scope);
+  const k3 = desk.assignCasKeys([{ lang: "wolfram", code: "2+2" }, { lang: "wolfram", code: "9*9" }], scope);
+  const k4 = desk.assignCasKeys([{ lang: "wolfram", code: "2+2" }, { lang: "wolfram", code: "9*9" }, { lang: "wolfram", code: "7+7" }], scope);
+  check("reconcile: 同内容键稳定复用", JSON.stringify(k1) === JSON.stringify(k2));
+  check("reconcile: 原位改代码键不变（输出状态保活）", k3[0] === k1[0] && k3[1] === k1[1]);
+  check("reconcile: 追加新块得新键、旧块键不动", k4[0] === k3[0] && k4[1] === k3[1] && !k1.includes(k4[2]));
+  desk.disposeCasScope(scope);
+
+  // 边界：空 CAS 块仍成岛（代码为空）；未闭合 fence 不崩溃且保留代码文本。
+  const emptyHtml = desk.renderMdHtml("```wolfram\n```");
+  check("boundary: 空 CAS 块成岛且代码为空", emptyHtml.includes("cas-block") && /<pre class="cas-code"><code><\/code><\/pre>/.test(emptyHtml));
+  const unclosed = desk.renderMdHtml("```wolfram\n2+2");
+  check("boundary: 未闭合 fence 不崩溃且保留代码", typeof unclosed === "string" && unclosed.includes("2+2"));
+
+  process.exitCode = failures.length || checks.some((ok) => !ok) ? 1 : 0;
+} finally {
+  for (const f of [desktopEntry, desktopBundle, iosEntry, iosBundle]) fs.rmSync(f, { force: true });
+}

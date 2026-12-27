@@ -14,6 +14,7 @@ mod envseg;
 mod evidence;
 mod imaging;
 mod jobs;
+mod kernel;
 mod notepdf;
 mod ocr_quality;
 mod proposals;
@@ -5283,6 +5284,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_folder,
+            kernel::kernel_exec,
+            kernel::kernel_kill,
+            kernel::kernel_detect,
             proj_create,
             proj_exists,
             proj_list,

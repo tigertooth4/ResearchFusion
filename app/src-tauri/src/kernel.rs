@@ -1,0 +1,688 @@
+//! CAS 内核子进程运行底座：与内核无关的进程管道 + 执行键 PID 登记/终止。
+//! 内核特定包装与 Tauri command 在后续阶段接入。移植自 TinyTalk kernel_manager.rs，
+//! 按本项目 std::process 范式改写（engine.rs 同款），不引入 tokio 依赖。
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::jobs;
+
+/// 执行键 → 正在运行的子进程 PID（前端「终止」按钮按执行键定位进程）
+static RUNNING_PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+fn running_pids() -> &'static Mutex<HashMap<String, u32>> {
+    RUNNING_PIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(unix)]
+fn kill_pid(pid: u32) {
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
+#[cfg(windows)]
+fn kill_pid(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F", "/T"])
+        .status();
+}
+
+/// 按执行键强制结束正在运行的内核进程；无登记进程时返回 false。
+pub fn kill_exec(exec_key: &str) -> bool {
+    let pid = match running_pids().lock().unwrap().get(exec_key) {
+        Some(&p) => p,
+        None => return false,
+    };
+    kill_pid(pid);
+    true
+}
+
+fn dirs_home() -> Option<String> {
+    std::env::var("HOME").ok()
+}
+
+/// GUI 应用（Finder 启动）PATH 只有系统目录；前置可执行文件自身目录、Homebrew 与用户本地 bin，
+/// 让内核依赖的外部工具（ffmpeg/python 等）可被找到。
+fn augmented_path(bin_dir: Option<&Path>) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(d) = bin_dir {
+        dirs.push(d.to_string_lossy().to_string());
+    }
+    if let Some(home) = dirs_home() {
+        dirs.push(format!("{home}/.local/bin"));
+        dirs.push(format!("{home}/miniforge3/condabin"));
+        dirs.push(format!("{home}/miniconda3/condabin"));
+        dirs.push(format!("{home}/anaconda3/condabin"));
+        dirs.push(format!("{home}/.elan/bin"));
+    }
+    for d in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"] {
+        dirs.push(d.to_string());
+    }
+    dirs.push(std::env::var("PATH").unwrap_or_default());
+    dirs.join(":")
+}
+
+/// 运行一个进程：可选喂入 stdin，独立线程读走 stdout/stderr（防管道死锁），
+/// 超时杀进程并宽限收集残存输出。exec_key 用于登记 PID 供终止按钮查找。
+/// 同步函数，调用方应在 spawn_blocking 内执行。
+pub fn run_process_at(
+    prog: &str,
+    args: &[&str],
+    stdin_data: Option<&str>,
+    dur: Duration,
+    cwd: Option<&Path>,
+    exec_key: Option<&str>,
+) -> Result<Output, String> {
+    let mut cmd = Command::new(prog);
+    cmd.args(args)
+        .stdin(if stdin_data.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("PATH", augmented_path(Path::new(prog).parent()));
+    // macOS GUI 由 launchd 启动，缺 LANG/LC_*：wolframscript 据此推断字符集，
+    // 非 ASCII 会乱码。父进程缺省时补 UTF-8 locale（已显式设置则尊重原值）。
+    for var in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std::env::var_os(var).is_none() {
+            cmd.env(var, "en_US.UTF-8");
+        }
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 {prog}: {e}"))?;
+
+    if let Some(k) = exec_key {
+        running_pids().lock().unwrap().insert(k.to_string(), child.id());
+    }
+    let cleanup = || {
+        if let Some(k) = exec_key {
+            running_pids().lock().unwrap().remove(k);
+        }
+    };
+
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = out_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = out_tx.send(buf);
+    });
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = err_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = err_tx.send(buf);
+    });
+
+    if let (Some(mut stdin), Some(data)) = (child.stdin.take(), stdin_data) {
+        if let Err(e) = stdin.write_all(data.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            cleanup();
+            return Err(format!("写入 stdin 失败: {e}"));
+        }
+        // stdin 句柄离开作用域即关闭 = EOF，子进程才会结束读取
+    }
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) => {
+                if start.elapsed() >= dur {
+                    break Err(());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                cleanup();
+                return Err(format!("进程异常: {e}"));
+            }
+        }
+    };
+
+    let result = match status {
+        Ok(status) => {
+            let stdout = out_rx.recv().unwrap_or_default();
+            let stderr = err_rx.recv().unwrap_or_default();
+            Ok(Output { status, stdout, stderr })
+        }
+        Err(()) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            // 宽限 2 秒收集残存输出（孙子进程可能仍占着管道，不能无限等）
+            let grace = Duration::from_secs(2);
+            let stdout = out_rx.recv_timeout(grace).unwrap_or_default();
+            let stderr = err_rx.recv_timeout(grace).unwrap_or_default();
+            let produced = [
+                String::from_utf8_lossy(&stdout).trim().to_string(),
+                String::from_utf8_lossy(&stderr).trim().to_string(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+            let tail = if produced.is_empty() {
+                String::new()
+            } else {
+                format!("\n超时前进程已产生的输出：\n{produced}")
+            };
+            Err(format!("执行超时（{} 秒），进程已终止{tail}", dur.as_secs()))
+        }
+    };
+    cleanup();
+    result
+}
+
+/// 把进程输出整理成文本：成功取 stdout（空则「无输出」），失败附退出码与 stderr。
+#[allow(dead_code)]
+pub fn output_text(out: &Output) -> String {
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        if stdout.is_empty() { "（无输出）".into() } else { stdout }
+    } else {
+        format!("退出码 {:?}\n{}\n{}", out.status.code(), stdout, stderr)
+    }
+}
+
+// ——— Wolfram 内核适配（P1：纯文本输出；图形导出留待后续阶段）———
+
+/// 内核执行结果：type=text 正常输出，type=error 错误（前端在输出区原位展示，不抛异常）。
+#[derive(Serialize)]
+pub struct KernelOutput {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: String,
+}
+
+impl KernelOutput {
+    fn text(t: String) -> Self {
+        Self { kind: "text".into(), text: t }
+    }
+    fn error(t: String) -> Self {
+        Self { kind: "error".into(), text: t }
+    }
+}
+
+/// 内核可用性探测结果：resolved 为自动解析后的可执行路径，exists 表示是否找到。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelDetect {
+    pub path: String,
+    pub resolved: String,
+    pub exists: bool,
+}
+
+fn is_wolfram_lang(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "wolfram" | "mathematica" | "wl" | "wolframscript" | "mma"
+    )
+}
+
+fn expand_home(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        dirs_home().map(|h| format!("{h}/{rest}")).unwrap_or_else(|| path.to_string())
+    } else {
+        path.to_string()
+    }
+}
+
+/// 解析 wolframscript：配置路径（含 ~/ 展开）存在则用之；否则探测常见安装位置。
+/// 推荐指向 WolframScript（识别 -code 后输出即退出）；指向 WolframKernel（REPL）时 -code 被忽略。
+fn resolve_wolfram_cli(path: &str) -> String {
+    let expanded = expand_home(path);
+    if Path::new(&expanded).exists() {
+        return expanded;
+    }
+    for c in [
+        "/usr/local/bin/wolframscript",
+        "/opt/homebrew/bin/wolframscript",
+        "/Applications/Wolfram Desktop.app/Contents/MacOS/wolframscript",
+        "/Applications/Wolfram Engine.app/Contents/MacOS/wolframscript",
+        "/Applications/Mathematica.app/Contents/MacOS/wolframscript",
+    ] {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    expanded
+}
+
+/// 跟踪 ()[]{}、字符串、嵌套注释的状态机，供 Wolfram 语句拆分/抑制判断共用
+struct WolframScan {
+    chars: Vec<char>,
+    depth: i32,
+    comment: i32,
+    in_str: bool,
+}
+
+impl WolframScan {
+    fn new(s: &str) -> Self {
+        WolframScan { chars: s.chars().collect(), depth: 0, comment: 0, in_str: false }
+    }
+    /// 从 i 消费一个字符并更新状态；返回新的下标。调用方保证 i < len
+    fn step(&mut self, i: usize) -> usize {
+        let n = self.chars.len();
+        let c = self.chars[i];
+        if self.in_str {
+            if c == '\\' && i + 1 < n {
+                return i + 2;
+            }
+            if c == '"' {
+                self.in_str = false;
+            }
+            return i + 1;
+        }
+        if self.comment > 0 {
+            if c == '(' && i + 1 < n && self.chars[i + 1] == '*' {
+                self.comment += 1;
+                return i + 2;
+            }
+            if c == '*' && i + 1 < n && self.chars[i + 1] == ')' {
+                self.comment -= 1;
+                return i + 2;
+            }
+            return i + 1;
+        }
+        match c {
+            '"' => self.in_str = true,
+            '(' if i + 1 < n && self.chars[i + 1] == '*' => self.comment = 1,
+            '(' | '[' | '{' => self.depth += 1,
+            ')' | ']' | '}' => {
+                if self.depth > 0 {
+                    self.depth -= 1;
+                }
+            }
+            _ => {}
+        }
+        i + 1
+    }
+}
+
+/// 行尾运算符 → 续行；下一行以中缀符开头 → 续行（内核对换行的续行判定近似）
+fn wolfram_line_continues(line: &str, chars: &[char], mut j: usize, n: usize) -> bool {
+    let last = match line.trim_end().chars().last() {
+        Some(c) => c,
+        None => return false,
+    };
+    if matches!(last, '+' | '-' | '*' | '/' | '^' | '=' | '<' | '>' | '&' | '|' | '@' | ':' | ',' | '?' | '!' | '#' | '~') {
+        return true;
+    }
+    while j < n && (chars[j] == ' ' || chars[j] == '\t' || chars[j] == '\r') {
+        j += 1;
+    }
+    if j < n {
+        let c = chars[j];
+        if matches!(c, '+' | '-' | '*' | '/' | '^' | '=' | '<' | '>' | '&' | '|' | '@' | ':' | ',' | '?' | '~' | '.') {
+            return true;
+        }
+    }
+    false
+}
+
+/// 语句去掉注释后是否还有实际代码字符。纯注释段不能成为语句：
+/// 包装成 `ttR1 = ( (* … *) );` 后括号内为空，`()` 不是合法表达式，会让整批求值 $Failed
+fn wolfram_stmt_has_code(stmt: &str) -> bool {
+    let mut sc = WolframScan::new(stmt);
+    let n = sc.chars.len();
+    let mut i = 0usize;
+    while i < n {
+        let c = sc.chars[i];
+        let comment_start = c == '(' && i + 1 < n && sc.chars[i + 1] == '*';
+        if !sc.in_str && sc.comment == 0 && c != '"' && !comment_start && !c.is_whitespace() {
+            return true;
+        }
+        i = sc.step(i);
+    }
+    false
+}
+
+/// 按 Mathematica 笔记本的逐行语义把整段代码拆成顶层语句：
+/// 括号/字符串/注释内不拆；行尾运算符或下一行以中缀符开头时视为续行；
+/// 一行内多个表达式（分号连接）保持为一条语句，求值时只留最后一个值——与原生一致。
+fn split_wolfram_statements(code: &str) -> Vec<String> {
+    let mut sc = WolframScan::new(code);
+    let n = sc.chars.len();
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        let c = sc.chars[i];
+        if c != '\n' || sc.depth > 0 || sc.in_str || sc.comment > 0 {
+            i = sc.step(i);
+            continue;
+        }
+        let line: String = sc.chars[start..i].iter().collect();
+        if wolfram_line_continues(&line, &sc.chars, i + 1, n) {
+            i += 1;
+            continue;
+        }
+        let t = line.trim();
+        if wolfram_stmt_has_code(t) {
+            out.push(t.to_string());
+        }
+        i += 1;
+        start = i;
+    }
+    let tail: String = sc.chars[start..n].iter().collect();
+    let t = tail.trim();
+    if wolfram_stmt_has_code(t) {
+        out.push(t.to_string());
+    }
+    out
+}
+
+/// 语句最后一个「代码字符」（字符串与注释之外）是分号 → 按原生语义该语句无输出
+fn wolfram_stmt_suppressed(stmt: &str) -> bool {
+    let mut sc = WolframScan::new(stmt);
+    let n = sc.chars.len();
+    let mut last_code: Option<char> = None;
+    let mut i = 0usize;
+    while i < n {
+        let c = sc.chars[i];
+        if !sc.in_str && sc.comment == 0 && c != '"' && !(c == '(' && i + 1 < n && sc.chars[i + 1] == '*') {
+            last_code = Some(c);
+        }
+        i = sc.step(i);
+    }
+    last_code == Some(';')
+}
+
+/// 逐语句求值、逐条输出，模拟 Mathematica 笔记本按行输出：每个顶层语句独立求值，
+/// 结果非 Null 则 Print（Null 与行尾 ; 按原生语义抑制）。包装语句自身以 ; 结尾，
+/// wrapper 的值不会混进输出。P1 不做图形导出——Graphics 对象按文本打印（-Graphics-）。
+fn wrap_wolfram_code(code: &str) -> String {
+    let stmts = split_wolfram_statements(code);
+    let mut out = String::new();
+    for (idx, s) in stmts.iter().enumerate() {
+        let v = format!("ttR{}", idx + 1);
+        out.push_str(&format!("{v} = ( {s} );\n"));
+        if wolfram_stmt_suppressed(s) {
+            continue;
+        }
+        out.push_str(&format!("If[{v} =!= Null, Print[{v}]];\n"));
+    }
+    out.push_str("Null;\n");
+    out
+}
+
+/// 滤掉 Wolfram 内核 banner（"Wolfram … Kernel …"、"Copyright …"）与 REPL 提示符（"In[…]"），
+/// 只保留真实计算结果；结尾的 Null 行是包装器收尾的回显，剥掉避免每块输出末尾挂一行 Null。
+fn clean_wolfram(text: &str) -> String {
+    let mut lines: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !(t.starts_with("Wolfram ") && t.contains("Kernel")
+                || t.starts_with("Copyright")
+                || t.starts_with("In[")
+                || t.is_empty())
+        })
+        .collect();
+    while lines.last().is_some_and(|l| l.trim() == "Null") {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+/// 执行一段 Wolfram 代码（同步，调用方在 spawn_blocking 内运行）。
+/// cwd 为项目绝对路径，代码内相对路径读写落在项目内；exec_key 供终止按钮定位进程。
+fn exec_wolfram(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>) -> KernelOutput {
+    if !is_wolfram_lang(lang) {
+        return KernelOutput::error(format!("暂不支持的内核：{lang}（当前仅 Wolfram）"));
+    }
+    let resolved = resolve_wolfram_cli(path);
+    if resolved.is_empty() || !Path::new(&resolved).exists() {
+        return KernelOutput::error("Wolfram 内核未找到（设置 → 内核路径配置 wolframscript）".into());
+    }
+    let cwd_path = cwd.map(std::path::PathBuf::from).filter(|p| p.is_dir());
+    let wrapped = wrap_wolfram_code(code);
+    // -charset UTF8：GUI 子进程无终端语言环境，非 ASCII 输出默认会被转义成乱码，显式锁定 UTF-8
+    let args = ["-code", wrapped.as_str(), "-charset", "UTF8"];
+    match run_process_at(&resolved, &args, None, Duration::from_secs(120), cwd_path.as_deref(), exec_key) {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let cleaned = clean_wolfram(&stdout);
+            if !out.status.success() {
+                let mut msg = cleaned;
+                if !stderr.is_empty() {
+                    if !msg.is_empty() {
+                        msg.push('\n');
+                    }
+                    msg.push_str(&stderr);
+                }
+                if msg.is_empty() {
+                    msg = format!("Wolfram 内核退出码 {:?}", out.status.code());
+                }
+                return KernelOutput::error(msg);
+            }
+            if !cleaned.is_empty() {
+                return KernelOutput::text(cleaned);
+            }
+            if stdout.lines().any(|l| l.trim_start().starts_with("In[")) {
+                // 原始输出有 In[…] 提示符：路径多半指向 WolframKernel（REPL），-code 被忽略
+                return KernelOutput::text("（无输出——若路径配置为 WolframKernel 请改用 WolframScript）".into());
+            }
+            // cleaned 为空：所有语句都被 ; 抑制（纯定义块），如实返回空文本
+            KernelOutput::text(String::new())
+        }
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+#[tauri::command]
+pub async fn kernel_exec(
+    root: String,
+    rel: String,
+    lang: String,
+    code: String,
+    path: String,
+    exec_key: String,
+) -> KernelOutput {
+    // 接入统一任务注册表：同 key 重入拒绝、失败 60s 冷却、快照可回溯
+    let token = match jobs::begin(&root, "kernel", &rel, &exec_key) {
+        Ok(t) => t,
+        Err(e) => return KernelOutput::error(e),
+    };
+    jobs::update(&token, "executing", 0, 0, "正在执行 Wolfram 代码…");
+    let worker_token = token.clone();
+    let watch_token = token.clone();
+    let watch_key = exec_key.clone();
+    let cwd = root.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        // 取消监听：内核执行是单次阻塞等待，无法在其中调 check；任务被 cancel 时
+        // 由本线程杀掉子进程，让 run_process_at 返回，worker 再在阶段边界 check 抛错丢弃结果。
+        let done = Arc::new(AtomicBool::new(false));
+        let watch_done = done.clone();
+        thread::spawn(move || {
+            while !watch_done.load(Ordering::Relaxed) {
+                if jobs::is_cancelled(&watch_token) {
+                    kill_exec(&watch_key);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let result = (|| -> Result<KernelOutput, String> {
+            jobs::start(&worker_token)?;
+            let out = exec_wolfram(&lang, &code, &path, Some(&cwd), Some(&exec_key));
+            jobs::check(&worker_token)?;
+            Ok(out)
+        })();
+        done.store(true, Ordering::Relaxed);
+        match result {
+            Ok(out) => {
+                if out.kind == "error" {
+                    jobs::fail(&worker_token, &out.text);
+                } else {
+                    jobs::complete(&worker_token);
+                }
+                out
+            }
+            Err(e) => {
+                // start/check 抛错（多为取消）：cancel 已置 cancelled，fail 自动 no-op
+                jobs::fail(&worker_token, &e);
+                KernelOutput::error(e)
+            }
+        }
+    })
+    .await;
+    match res {
+        Ok(out) => out,
+        Err(e) => KernelOutput::error(format!("执行任务异常：{e}")),
+    }
+}
+
+#[tauri::command]
+pub fn kernel_kill(exec_key: String) -> bool {
+    kill_exec(&exec_key)
+}
+
+#[tauri::command]
+pub fn kernel_detect(path: String) -> KernelDetect {
+    let resolved = resolve_wolfram_cli(&path);
+    KernelDetect { exists: Path::new(&resolved).exists(), resolved, path }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn echo_subprocess_collects_stdout() {
+        let out = run_process_at("echo", &["hello cas"], None, Duration::from_secs(5), None, Some("test-echo"))
+            .expect("echo 应成功");
+        assert!(out.status.success());
+        assert_eq!(output_text(&out), "hello cas");
+        assert!(!kill_exec("test-echo"));
+    }
+
+    #[test]
+    fn stdin_is_fed_to_process() {
+        let out = run_process_at("cat", &[], Some("line1\nline2"), Duration::from_secs(5), None, None)
+            .expect("cat 应成功");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "line1\nline2");
+    }
+
+    #[test]
+    fn timeout_kills_and_reports() {
+        let err = run_process_at("sleep", &["5"], None, Duration::from_millis(300), None, Some("test-sleep"))
+            .expect_err("应超时");
+        assert!(err.contains("超时"));
+        assert!(!kill_exec("test-sleep"));
+    }
+
+    #[test]
+    fn wolfram_split_statements() {
+        assert_eq!(split_wolfram_statements("1+1\n2+2;\n(* 注释 *)\n3+3"), vec!["1+1", "2+2;", "3+3"]);
+        assert_eq!(split_wolfram_statements("1 +\n2"), vec!["1 +\n2"]);
+        assert_eq!(split_wolfram_statements("f[\n1,\n2\n]"), vec!["f[\n1,\n2\n]"]);
+    }
+
+    #[test]
+    fn wolfram_wrap_prints_and_suppresses() {
+        let w = wrap_wolfram_code("1+1\n2+2;");
+        assert!(w.contains("ttR1 = ( 1+1 );"));
+        assert!(w.contains("If[ttR1 =!= Null, Print[ttR1]];"));
+        assert!(w.contains("ttR2 = ( 2+2; );"));
+        assert!(!w.contains("Print[ttR2]"));
+        assert!(w.ends_with("Null;\n"));
+        assert_eq!(wrap_wolfram_code("(* 仅注释 *)"), "Null;\n");
+    }
+
+    #[test]
+    fn wolfram_clean_strips_banner_and_null() {
+        let raw = "Wolfram 15.0.0 Kernel for macOS\nCopyright 1988-2024 Wolfram Research, Inc.\n2\nNull";
+        assert_eq!(clean_wolfram(raw), "2");
+        assert_eq!(clean_wolfram("Null\nNull"), "");
+        assert_eq!(clean_wolfram("In[1]:= 2\n3"), "3");
+    }
+
+    #[test]
+    fn wolfram_suppressed_detection() {
+        assert!(wolfram_stmt_suppressed("x = 1;"));
+        assert!(!wolfram_stmt_suppressed("1+1"));
+        assert!(!wolfram_stmt_suppressed("Print[\";\"]"));
+    }
+
+    #[test]
+    fn home_expansion_when_home_set() {
+        if dirs_home().is_some() {
+            assert!(!expand_home("~/bin/wolframscript").starts_with("~/"));
+        }
+        assert_eq!(expand_home("/usr/local/bin/wolframscript"), "/usr/local/bin/wolframscript");
+    }
+
+    /// 真实内核集成测试（需本机 wolframscript）：默认 ignore，cargo test -- --ignored 运行
+    #[test]
+    #[ignore]
+    fn wolfram_real_exec() {
+        let out = exec_wolfram("wolfram", "1+1", "", None, Some("test-wl-real"));
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert_eq!(out.text.trim(), "2");
+        let multi = exec_wolfram("wolfram", "2+2\n3+3;\n4+4", "", None, None);
+        assert_eq!(multi.kind, "text");
+        assert_eq!(multi.text.lines().collect::<Vec<_>>(), vec!["4", "8"]);
+        let def = exec_wolfram("wolfram", "x = 5;", "", None, None);
+        assert_eq!(def.kind, "text");
+        assert_eq!(def.text, "");
+    }
+
+    /// A3 取消链路：cancel 置标志 → 监听线程杀子进程 → run_process_at 提前返回（非正常退出）
+    #[test]
+    fn kernel_cancel_kills_subprocess() {
+        let root = std::env::temp_dir().join(format!("rf-kernel-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root_str = root.to_string_lossy().to_string();
+        jobs::reset_for_tests(&root_str);
+
+        let token = jobs::begin(&root_str, "kernel", "a.md", "cancel-key").unwrap();
+        jobs::start(&token).unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let watch_done = done.clone();
+        let watch_token = token.clone();
+        let watch_key = "cancel-key".to_string();
+        thread::spawn(move || {
+            while !watch_done.load(Ordering::Relaxed) {
+                if jobs::is_cancelled(&watch_token) {
+                    kill_exec(&watch_key);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let proc_key = "cancel-key".to_string();
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            run_process_at("sleep", &["5"], None, Duration::from_secs(10), None, Some(&proc_key))
+        });
+        thread::sleep(Duration::from_millis(300));
+        assert!(jobs::cancel(&token.id));
+        let out = handle.join().unwrap().expect("被杀进程应返回退出态");
+        done.store(true, Ordering::Relaxed);
+
+        assert!(!out.status.success(), "子进程应被 kill 而非自然结束");
+        assert!(started.elapsed() < Duration::from_secs(3), "取消后应迅速返回，而非等满 5s");
+        assert!(jobs::check(&token).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

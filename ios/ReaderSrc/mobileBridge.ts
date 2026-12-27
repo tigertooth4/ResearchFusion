@@ -16,6 +16,9 @@ declare global {
   }
 }
 
+/** iOS 阅读器包标记：markdownRender.ts 据此把 CAS 等桌面专属渲染降级为默认代码块。 */
+export const isMobileReader = true;
+
 export async function imageDataUrl(root: string, rel: string): Promise<string> {
   const handler = window.webkit?.messageHandlers?.rfImage;
   if (!handler) throw new Error("原生图片桥不可用");

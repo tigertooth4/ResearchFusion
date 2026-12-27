@@ -14,6 +14,9 @@ import NoteDrawer from "./NoteDrawer";
 import OriginalPageLightbox from "./OriginalPageLightbox";
 import OriginalPageView from "./OriginalPageView";
 import { paperFoldKeyOf as foldKeyOf, PAPER_FOLD_KEY as FOLD_KEY, type PaperChrome } from "../lib/paperChrome";
+import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
+import { casScope, disposeCasScope } from "../lib/casBlocks";
+import type { Root } from "react-dom/client";
 
 // —— v0.10.97 标签页浏览位置记忆（会话内）：切标签页后回到上次浏览位置 ——
 // key = 项目根 + 文档相对路径；value = 滚动位置占全文高度的比例。
@@ -801,6 +804,8 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
     };
   }, [splitOn, activeGroup, hoverGroup, railGroups, anchorElOf]);
 
+  // CAS 代码块注水（P1 / C3）：阅读面 .cas-block 挂运行/停止 + 输出，与预览面同 casScope 共享键池/状态。
+  const casRootsRef = useRef<Root[]>([]);
   useEffect(() => {
     const els = pageRefs.current.filter(Boolean) as HTMLElement[];
     if (!els.length) return;
@@ -810,6 +815,10 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
       processedDocRef.current = doc;
       els.forEach((el) => (el.dataset.pp = "1"));
     }
+    // CAS 注水须在 postProcessPaper 之后（fold-code pass 已跳过 .cas-block）；reconcile 复用稳定键保活输出。
+    // path 暂传空串走 Rust 自动解析（E1 接设置项后改读配置路径）。
+    unmountCasRoots(casRootsRef.current);
+    casRootsRef.current = hydrateCasBlocks(scrollerRef.current ?? els[0], root, rel);
     void hydrateImages(els.length === 1 ? els[0] : (scrollerRef.current as HTMLElement), root, rel);
     // v0.12.5：Fusion 高亮注入（Zotero 标注染色，sidecar = <stem>.rfhl.json）
     void (async () => {
@@ -825,7 +834,16 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
         if (folded.has(k)) cand.classList.add("is-folded");
       }
     }
+    return () => {
+      unmountCasRoots(casRootsRef.current);
+    };
   }, [doc, root, rel]);
+  // 切标签/卸载：释放该文档 CAS 键池与状态、取消在飞子进程（仅 root/rel 变化触发，doc 编辑重渲染不清）。
+  useEffect(() => {
+    return () => {
+      disposeCasScope(casScope(root, rel));
+    };
+  }, [root, rel]);
 
   // —— 折叠点击（事件委托） + 持久化 ——
   useEffect(() => {

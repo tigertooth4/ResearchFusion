@@ -35,6 +35,13 @@ export function editableHtmlToBody(container: HTMLElement): string {
   const clone = container.cloneNode(true) as HTMLElement;
   // v0.11.49：列表控制符揭示标记是纯视觉装饰，回写前剥掉（否则字面 "- "/“N. ”会进 md）
   clone.querySelectorAll(".md-li-mark").forEach((el) => el.remove());
+  // CAS 代码块还原：剥掉注水挂载的运行按钮/输出（React 内容不得进 md），
+  // 用 data-cas-lang + .cas-code 原文拼回 ```lang 围栏。须在 turndown 循环前替换为文本节点。
+  clone.querySelectorAll(".cas-block").forEach((el) => {
+    const lang = (el.getAttribute("data-cas-lang") ?? "").trim();
+    const code = el.querySelector(".cas-code code")?.textContent ?? "";
+    el.replaceWith(document.createTextNode("```" + lang + "\n" + code + "\n```"));
+  });
   // KaTeX 公式还原：annotation 里存着原始 TeX，用它替换整个 .katex 结构
   // （.katex-display → $$…$$ 块级；行内 .katex → $…$）
   clone.querySelectorAll(".katex").forEach((el) => {

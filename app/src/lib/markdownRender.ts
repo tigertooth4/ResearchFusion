@@ -8,7 +8,7 @@ import { marked } from "marked";
 import markedKatex from "marked-katex-extension";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { imageDataUrl } from "./bridge";
+import { imageDataUrl, isMobileReader } from "./bridge";
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.76：启发式环境段落提升（连续阅读视图与分页视图块样式一致）
 import { promoteEnvBlocks, stripEnvLead } from "./envBlocks";
@@ -37,6 +37,21 @@ marked.use({
     html({ text }: { text: string }) {
       return markRawHtmlMathContainers(text);
     },
+    // CAS 代码块（Wolfram 等）：命中内核语言标记时输出结构化占位（代码预览 + 输出区），
+    // 运行按钮/结果由渲染后注水挂载；非 CAS 语言 return false 交回 marked 默认渲染。
+    code({ text, lang }: { text: string; lang?: string | null }) {
+      const l = (lang ?? "").trim().toLowerCase();
+      // iOS 阅读器（isMobileReader）与缩略图（thumbDegrade）不做交互：交回 marked 默认代码块。
+      if (!isCasLang(l) || isMobileReader || thumbDegrade) return false;
+      const body = text ?? "";
+      const safeLang = l.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      return (
+        `<div class="cas-block" data-cas-lang="${safeLang}" data-cas-key="${casBlockKey(l, body)}" contenteditable="false">` +
+        `<pre class="cas-code"><code>${escapeHtmlText(body)}</code></pre>` +
+        `<div class="cas-output" data-cas-output></div>` +
+        `</div>`
+      );
+    },
   },
 });
 
@@ -51,6 +66,28 @@ function markRawHtmlMathContainers(text: string): string {
 
 function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** CAS 内核语言标记（P1：Wolfram 家族）。fence 的 ```lang 命中即视为可执行 CAS 块。 */
+const CAS_LANGS = new Set(["wolfram", "mathematica", "wl", "wolframscript", "mma"]);
+
+export function isCasLang(lang: string): boolean {
+  return CAS_LANGS.has(lang.trim().toLowerCase());
+}
+
+// 缩略图静态降级开关：renderMdThumb 同步渲染期间置 true，CAS 围栏退回默认代码块（不挂交互岛）。
+// renderMdHtml 全同步（marked.parse async:false），递归子渲染继承同一开关，作用域安全。
+let thumbDegrade = false;
+
+/** 内容派生的块键（lang + 代码的 FNV-1a 哈希）：同内容稳定，供执行状态与注水定位。 */
+function casBlockKey(lang: string, code: string): string {
+  let h = 0x811c9dc5;
+  const s = `${lang}\u0000${code}`;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
 }
 
 /** 原始 HTML 表格里 MinerU 偶有 `$` 漏写的 TeX 命令（如 `z \in` / `e \wedge e'`）：
@@ -501,7 +538,12 @@ export function renderMdThumb(md: string, limit = 3600): string {
     .replace(/\$([^$\n]+?)\$/g, (_m, tex: string) => `<span class="rf-thumb-eq">${asText(tex)}</span>`)
     // 截断可能留下未闭合公式定界符：全部转义，确保不会触发 KaTeX
     .replace(/\$/g, "&#36;");
-  return renderMdHtml(withMath, { promoteEnv: false });
+  thumbDegrade = true;
+  try {
+    return renderMdHtml(withMath, { promoteEnv: false });
+  } finally {
+    thumbDegrade = false;
+  }
 }
 
 /**

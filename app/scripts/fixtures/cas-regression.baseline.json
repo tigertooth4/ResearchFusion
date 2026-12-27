@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "sourceSha256": "d1073c33d6bd536b86d4727fa8e880fc37f4af1cca8dc5cf2668a24e8d4e1903",
+  "normalizedSha256": "606cb412c73b635b34627d8fd870d60bbe9c04802846032aca157a31219b682a",
+  "idempotent": true,
+  "casBlocks": 3,
+  "casOutputDivs": 3,
+  "casLangs": [
+    "mathematica",
+    "wolfram"
+  ],
+  "wolframFencesPreserved": 2,
+  "theoremFence": true,
+  "displayMath": 1,
+  "katexErrors": 0,
+  "paperCasBlocks": 3,
+  "paperKatexErrors": 0
+}

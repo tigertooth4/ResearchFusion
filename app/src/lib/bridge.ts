@@ -6,6 +6,10 @@ import { loadSettings } from "./settings";
 export const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** 桌面/浏览器演示为 false；iOS 阅读器包经 build.mjs 别名换成 mobileBridge.ts（true），
+ *  markdownRender.ts 据此把 CAS 等桌面专属渲染降级为默认代码块（零成本兼容）。 */
+export const isMobileReader = false;
+
 export interface ProjRef {
   root: string;
 }
@@ -1526,6 +1530,46 @@ export async function listJobs(root: string): Promise<JobSnapshot[]> {
 export async function cancelJob(root: string, id: string): Promise<boolean> {
   if (isTauri) return invoke<boolean>("job_cancel", { root, id });
   return false;
+}
+
+// ——— CAS 内核执行（Wolfram）：与统一任务注册表配套，execKey 既作任务去重键也作终止定位键 ———
+
+/** 内核执行结果：type=text 正常输出，type=error 错误（前端在代码块输出区原位展示）。 */
+export interface KernelOutput {
+  type: "text" | "error";
+  text: string;
+}
+
+/** 内核可用性探测：resolved 为自动解析后的可执行路径，exists 表示是否找到。 */
+export interface KernelDetect {
+  path: string;
+  resolved: string;
+  exists: boolean;
+}
+
+/** 执行一段 CAS 代码。root/rel 供任务注册表登记，execKey 供同 key 去重与终止定位。 */
+export async function kernelExec(
+  root: string,
+  rel: string,
+  lang: string,
+  code: string,
+  path: string,
+  execKey: string,
+): Promise<KernelOutput> {
+  if (isTauri) return invoke<KernelOutput>("kernel_exec", { root, rel, lang, code, path, execKey });
+  return { type: "error", text: "浏览器演示模式不支持 CAS 执行" };
+}
+
+/** 终止某次执行（按 execKey 杀子进程）；无运行进程时返回 false。 */
+export async function kernelKill(execKey: string): Promise<boolean> {
+  if (isTauri) return invoke<boolean>("kernel_kill", { execKey });
+  return false;
+}
+
+/** 探测内核可执行路径是否可用（设置页展示）。 */
+export async function kernelDetect(path: string): Promise<KernelDetect> {
+  if (isTauri) return invoke<KernelDetect>("kernel_detect", { path });
+  return { path, resolved: "", exists: false };
 }
 
 /**

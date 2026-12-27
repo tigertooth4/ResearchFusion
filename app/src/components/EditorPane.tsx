@@ -22,6 +22,9 @@ import FrontMatterEditor from "./FrontMatterEditor";
 import FileTypeIcon from "./FileTypeIcon";
 import { bindBlockRefChips, bumpBlockIndex, findBlockAnchorEl, hlLabelPass, blockRefChipPass, blockRefInsertCtx } from "../lib/blockRefs";
 import { emitOcrDone } from "../lib/proofreadBus";
+import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
+import { casScope, disposeCasScope } from "../lib/casBlocks";
+import type { Root } from "react-dom/client";
 import {
   closeAtPopup,
   getAtPopup,
@@ -2365,6 +2368,29 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     // previewDoc.bodyHtml 变化（输入增量刷新/切文件）后需重新注水
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewOn, previewDoc.bodyHtml, active, project.root]);
+
+  // CAS 代码块注水（P1 / C2）：预览面 .cas-block 挂运行/停止按钮 + 文本输出，订阅 casBlocks 状态机。
+  // bodyHtml 变化（编辑别处/切文件）后重注水；assignCasKeys reconcile 复用稳定键，运行输出跨重渲染保活。
+  // path 暂传空串走 Rust 自动解析（E1 接设置项后改读配置路径）。isMediaTab 声明在后段，仅回调内引用。
+  const casRootsRef = useRef<Root[]>([]);
+  useEffect(() => {
+    if (!previewOn || isMediaTab) return;
+    const el = previewBodyRef.current;
+    if (!el) return;
+    unmountCasRoots(casRootsRef.current);
+    casRootsRef.current = hydrateCasBlocks(el, project.root, active);
+    return () => {
+      unmountCasRoots(casRootsRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewOn, previewDoc.bodyHtml, active, project.root]);
+  // 切标签/卸载：释放该文档 CAS 键池与状态、取消在飞子进程。仅 active/root 变化触发——
+  // 编辑引起的 bodyHtml 重渲染不走这里，输出状态得以保活。
+  useEffect(() => {
+    return () => {
+      disposeCasScope(casScope(project.root, active));
+    };
+  }, [active, project.root]);
 
   // Zotero 目录变化时（如设置里补填）重新预热 @ 补全缓存
   useEffect(() => {
