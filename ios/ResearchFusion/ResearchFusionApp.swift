@@ -23,7 +23,7 @@ struct ResearchFusionApp: App {
             HomeView()
                 .environmentObject(store)
                 .preferredColorScheme(colorScheme)
-                .tint(Color(red: 0.43, green: 0.16, blue: 0.58))
+                .tint(RFTheme.accent)
                 .task {
                     ReaderWebRuntime.warmUp()
                     store.startAutoSyncScheduler()

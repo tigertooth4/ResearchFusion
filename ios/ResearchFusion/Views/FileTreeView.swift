@@ -250,7 +250,7 @@ private struct FileTreeRowView: View {
                 HStack(spacing: 8) {
                     Image(systemName: iconName)
                         .font(.system(size: 15))
-                        .foregroundStyle(node.isBundle ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(node.isBundle ? RFTheme.accent : Color.secondary)
                         .frame(width: 20)
                     Text(node.name)
                         .font(.subheadline)
@@ -273,8 +273,8 @@ private struct FileTreeRowView: View {
         }
         .padding(.leading, CGFloat(depth) * 16)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isCurrent ? Color.accentColor.opacity(0.13) : Color.clear)
+            RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous)
+                .fill(isCurrent ? RFTheme.accent.opacity(0.13) : Color.clear)
         )
     }
 }

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA2500000000000000000002 /* RFTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2500000000000000000001 /* RFTheme.swift */; };
 		AA2300000000000000000002 /* Views/FileTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2300000000000000000001 /* Views/FileTreeView.swift */; };
 		1005ED481B650994AFD22821 /* Views/ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34D046368B7AB6B4BA23A0AA /* Views/ProjectDetailView.swift */; };
 		1367B49A828FDB32D2E32B02 /* Views/LibrarySheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1A2D590F933EF2CA5F817B /* Views/LibrarySheets.swift */; };
@@ -35,6 +36,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AA2500000000000000000001 /* RFTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RFTheme.swift; sourceTree = "<group>"; };
 		AA2300000000000000000001 /* Views/FileTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/FileTreeView.swift; sourceTree = "<group>"; };
 		0F89B18E63F571D12B4305A6 /* ResearchFusionCore/build/ResearchFusionCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ResearchFusionCore/build/ResearchFusionCore.xcframework; sourceTree = "<group>"; };
 		107027595D4B3E4D66873428 /* Services/SearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SearchService.swift; sourceTree = "<group>"; };
@@ -102,6 +104,7 @@
 				AA11CE55E7C0DE0000000001 /* Resources/Assets.xcassets */,
 				D9C20CB68B05CF90056E0AF3 /* Models/LibraryModels.swift */,
 				DD2F0B8DC202D18E24543364 /* ResearchFusionApp.swift */,
+				AA2500000000000000000001 /* RFTheme.swift */,
 				BCFCD8E9EA23302BE84AB65D /* Resources/Assets.xcassets/AccentColor.colorset/Contents.json */,
 				89BC67FD6AD129C6379DF554 /* Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png */,
 				B8D341DDE0C73A08A5D88611 /* Resources/Assets.xcassets/AppIcon.appiconset/Contents.json */,
@@ -205,6 +208,7 @@
 			files = (
 				EFEA627A31B46478644B63C4 /* Models/LibraryModels.swift in Sources */,
 				B53D54AC9B3CE66ED586B649 /* ResearchFusionApp.swift in Sources */,
+				AA2500000000000000000002 /* RFTheme.swift in Sources */,
 				DC673C98D976A1BAA2B6230C /* Services/LibraryStore.swift in Sources */,
 				3CAB418814A0B7AB620C37C2 /* Services/ProjectRepository.swift in Sources */,
 				5811B82554EAB7AD2F4D5639 /* Services/SearchService.swift in Sources */,
@@ -256,7 +260,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.9.9;
+				MARKETING_VERSION = 0.9.10;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",
@@ -298,7 +302,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.9.9;
+				MARKETING_VERSION = 0.9.10;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",

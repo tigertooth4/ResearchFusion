@@ -231,7 +231,7 @@ struct DocumentView: View {
                         }
                     }
                     .padding(2)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                    .background(RFTheme.fill, in: Capsule())
 
                     Spacer(minLength: 0)
 
@@ -259,7 +259,7 @@ struct DocumentView: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, compact ? 5 : 8)
                     .padding(.vertical, 4)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                    .background(RFTheme.fill, in: Capsule())
                     }
                 }
             }
@@ -352,7 +352,7 @@ struct DocumentView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(22)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxl))
             }
         }
     }
@@ -364,7 +364,7 @@ struct DocumentView: View {
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(12)
-                .background(Color(uiColor: .systemBackground))
+                .background(RFTheme.canvas)
                 .toolbar {
                     ToolbarItemGroup(placement: .keyboard) {
                         if hasChanges { Text("有未保存改动").font(.caption).foregroundStyle(.secondary) }
@@ -375,7 +375,7 @@ struct DocumentView: View {
         } else if kind == .markdown, !didLoadText {
             ProgressView("正在加载笔记…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(uiColor: .systemBackground))
+                .background(RFTheme.canvas)
         } else if kind == .markdown, let root = try? store.repository.rootURL(for: project) {
             MarkdownReaderView(
                 source: content,
@@ -398,7 +398,7 @@ struct DocumentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
             }
-            .background(Color(uiColor: .systemBackground))
+            .background(RFTheme.canvas)
         }
     }
 
@@ -617,7 +617,7 @@ struct DocumentView: View {
                     }
                     .foregroundStyle(index == selected ? Color.primary : Color.secondary)
                     .background(
-                        index == selected ? Color(uiColor: .systemBackground) : Color.clear,
+                        index == selected ? RFTheme.canvas : Color.clear,
                         in: Capsule()
                     )
                 }
@@ -626,7 +626,7 @@ struct DocumentView: View {
             }
         }
         .padding(2)
-        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        .background(RFTheme.fill, in: Capsule())
     }
 
     private func compactCapsuleButton(
@@ -647,7 +647,7 @@ struct DocumentView: View {
                         .padding(.vertical, 5)
                 }
             }
-            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            .background(RFTheme.fill, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -823,7 +823,7 @@ private struct ImageDocumentView: View {
                 withAnimation { scale = scale > 1 ? 1 : 2; lastScale = scale }
             }
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(RFTheme.canvas)
     }
 }
 
@@ -1253,7 +1253,7 @@ private struct M2MatrixGrid: View {
                                 } label: {
                                     Text(cell)
                                         .font(.system(size: 12))
-                                        .foregroundStyle(Color.blue)
+                                        .foregroundStyle(RFTheme.link)
                                         .underline()
                                         .frame(width: widths[ci], alignment: .leading)
                                         .padding(6)
@@ -1262,14 +1262,14 @@ private struct M2MatrixGrid: View {
                             } else {
                                 Text(cell)
                                     .font(.system(size: 12, weight: ri == 0 ? .semibold : .regular))
-                                    .foregroundStyle(conflicted ? Color.red : Color.primary)
+                                    .foregroundStyle(conflicted ? RFTheme.error : Color.primary)
                                     .frame(width: widths[ci], alignment: .leading)
                                     .padding(6)
                             }
                         }
                         .background(ri == 0
-                            ? Color(uiColor: .tertiarySystemFill)
-                            : (conflicted ? Color.red.opacity(0.10) : Color.clear))
+                            ? RFTheme.fill
+                            : (conflicted ? RFTheme.error.opacity(0.10) : Color.clear))
                     }
                 }
                 Divider()
@@ -1362,11 +1362,11 @@ private struct M2ReadingGraphView: View {
                     guard let p = pts[n.slug] else { continue }
                     let rect = CGRect(x: p.x - 72, y: p.y - 21, width: 144, height: 42)
                     context.fill(
-                        Path(roundedRect: rect, cornerRadius: 8),
-                        with: .color(Color(uiColor: .secondarySystemBackground))
+                        Path(roundedRect: rect, cornerRadius: RFTheme.Radius.md),
+                        with: .color(RFTheme.surface)
                     )
                     context.stroke(
-                        Path(roundedRect: rect, cornerRadius: 8),
+                        Path(roundedRect: rect, cornerRadius: RFTheme.Radius.md),
                         with: .color(.secondary.opacity(0.35)), lineWidth: 0.7
                     )
                     context.draw(Text("\(i + 1). \(n.slug)").font(.caption2), at: p, anchor: .center)
@@ -1374,7 +1374,7 @@ private struct M2ReadingGraphView: View {
             }
         }
         .frame(height: 220)
-        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        .background(RFTheme.fill, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg))
     }
 }
 
@@ -1626,7 +1626,7 @@ private struct ResearchHubView: View {
                             }
                         }
                         .padding(6)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.md))
                     }
                     Text("候选依赖").font(.headline).padding(.top, 4)
                     if candidates.isEmpty {
@@ -1731,8 +1731,8 @@ private struct ResearchHubView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .background(
-                        selectedRel == card.rel ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 8)
+                        selectedRel == card.rel ? RFTheme.accent.opacity(0.14) : RFTheme.canvas,
+                        in: RoundedRectangle(cornerRadius: RFTheme.Radius.md)
                     )
                 }
                 .buttonStyle(.plain)
@@ -1742,7 +1742,7 @@ private struct ResearchHubView: View {
         .frame(width: 235, alignment: .topLeading)
         .padding(10)
         .frame(height: 300, alignment: .topLeading)
-        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        .background(RFTheme.fill, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg))
         .dropDestination(for: String.self) { items, _ in
             var changed = false
             for rel in items {
@@ -1920,8 +1920,8 @@ private struct M2OriginalPageLightbox: View {
                                     GeometryReader { geo in
                                         ForEach(Array(rects.enumerated()), id: \.offset) { _, rect in
                                             Rectangle()
-                                                .fill(Color.orange.opacity(0.22))
-                                                .overlay(Rectangle().stroke(Color.orange, lineWidth: 2))
+                                                .fill(RFTheme.warning.opacity(0.22))
+                                                .overlay(Rectangle().stroke(RFTheme.warning, lineWidth: 2))
                                                 .frame(
                                                     width: geo.size.width * rect.width,
                                                     height: geo.size.height * rect.height

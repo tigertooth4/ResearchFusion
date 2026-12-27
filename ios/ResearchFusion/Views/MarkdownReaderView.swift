@@ -797,13 +797,13 @@ struct NoteDrawerView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
-                            item == filter ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
+                            item == filter ? RFTheme.accent.opacity(0.16) : Color.secondary.opacity(0.08),
                             in: Capsule()
                         )
-                        .overlay(Capsule().stroke(item == filter ? Color.accentColor.opacity(0.4) : Color.clear, lineWidth: 1))
+                        .overlay(Capsule().stroke(item == filter ? RFTheme.accent.opacity(0.4) : Color.clear, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(item == filter ? Color.accentColor : Color.primary)
+                    .foregroundStyle(item == filter ? RFTheme.accent : Color.primary)
                 }
             }
             .padding(.horizontal, 16)
@@ -913,10 +913,10 @@ struct NoteDrawerView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(typeLabel)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(RFTheme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .background(RFTheme.accent.opacity(0.12), in: Capsule())
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(2)
@@ -948,7 +948,7 @@ struct NoteDrawerView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         }
         .buttonStyle(.plain)
         .opacity(card.anchor == nil ? 0.78 : 1)
@@ -992,7 +992,7 @@ struct NoteDrawerView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
-                        .background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                        .background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: RFTheme.Radius.md))
                     }
                     if proposal.status == "conflict" {
                         Text("目标文件在审阅期间已变化。接受前请先查看最新差异；冲突提案不会覆盖当前内容。")
@@ -1025,7 +1025,7 @@ struct NoteDrawerView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
     }
 
     private func decideProposal(_ proposal: ReaderProposalSummary, accept: Bool) async {
@@ -1046,10 +1046,10 @@ struct NoteDrawerView: View {
     private func badge(_ text: String, warn: Bool) -> some View {
         Text(text)
             .font(.caption2.weight(.medium))
-            .foregroundStyle(warn ? Color.orange : Color.accentColor)
+            .foregroundStyle(warn ? Color.orange : RFTheme.accent)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background((warn ? Color.orange : Color.accentColor).opacity(0.12), in: Capsule())
+            .background((warn ? Color.orange : RFTheme.accent).opacity(0.12), in: Capsule())
     }
 
     private func fullPatch(_ proposal: ReaderProposalSummary) -> String {

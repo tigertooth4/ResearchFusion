@@ -381,7 +381,7 @@ struct ProjectDetailView: View {
             // 内容比提案宽时改取提案宽度，把封面的布局宽度钉回屏幕内（画面仍由 clipped 裁剪）
             .frame(minWidth: 0, maxWidth: .infinity)
             .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             .overlay(alignment: .bottomTrailing) {
                 Button {
                     showCoverPicker = true
@@ -410,9 +410,9 @@ struct ProjectDetailView: View {
                     )
                     .foregroundStyle(.white)
                     .frame(width: 38, height: 38)
-                    .background(Color.accentColor.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(RFTheme.accent.opacity(0.9), in: RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous)
                             .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
                     }
                 }
@@ -617,7 +617,7 @@ struct ProjectDetailView: View {
             }
             .padding(14)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(RFTheme.surface)
         .safeAreaInset(edge: .bottom) {
             if horizontalSizeClass == .compact && padBar == nil {
                 HStack {
@@ -653,7 +653,7 @@ struct ProjectDetailView: View {
             }
         }
         .aspectRatio(210.0 / 297.0, contentMode: .fit)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { bundleContextMenu(node, project: project) }
         .onTapGesture {
@@ -670,7 +670,7 @@ struct ProjectDetailView: View {
         VStack(spacing: 8) {
             Image(systemName: "folder.fill")
                 .font(.system(size: 40))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(RFTheme.accent)
             Text(node.name)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
@@ -680,7 +680,7 @@ struct ProjectDetailView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 158)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { if let project { nodeContextMenu(node, project: project) } }
     }
@@ -689,7 +689,7 @@ struct ProjectDetailView: View {
         VStack(spacing: 8) {
             Image(systemName: node.symbol)
                 .font(.system(size: 34))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(RFTheme.accent)
             Text(node.name)
                 .font(.system(size: 12))
                 .lineLimit(2)
@@ -698,7 +698,7 @@ struct ProjectDetailView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 158)
         .padding(.horizontal, 6)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { if let project { nodeContextMenu(node, project: project) } }
     }
@@ -822,9 +822,9 @@ struct ProjectDetailView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous)
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
@@ -963,10 +963,10 @@ struct SyncPreviewSheet: View {
                     LabeledContent("拉取／覆盖", value: "\(preview.downloads.count)")
                     if preview.mode == .mirrorLocal {
                         LabeledContent("删除远端", value: "\(preview.deleteRemote.count)")
-                            .foregroundStyle(preview.deleteRemote.isEmpty ? Color.primary : Color.red)
+                            .foregroundStyle(preview.deleteRemote.isEmpty ? Color.primary : RFTheme.error)
                     } else {
                         LabeledContent("移入回收站", value: "\(preview.moveToTrash.count)")
-                            .foregroundStyle(preview.moveToTrash.isEmpty ? Color.primary : Color.orange)
+                            .foregroundStyle(preview.moveToTrash.isEmpty ? Color.primary : RFTheme.warning)
                     }
                 } footer: {
                     Text(preview.mode == .mirrorLocal
@@ -977,7 +977,7 @@ struct SyncPreviewSheet: View {
                 if let reason = preview.blockReason {
                     Section("删除警告") {
                         Label(reason, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(RFTheme.warning)
                     }
                 }
                 fileSection("上传", files: preview.uploads)
@@ -1046,8 +1046,8 @@ struct IconPickerSheet: View {
                         } label: {
                             iconGlyph(icon)
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(project.icon == "tabler:\(icon.n)" ? Color.accentColor.opacity(0.18) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(project.icon == "tabler:\(icon.n)" ? RFTheme.accent.opacity(0.18) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1214,7 +1214,7 @@ private struct CoverPickerSheet: View {
                 if let error {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(RFTheme.warning)
                             .font(.footnote)
                     }
                 }
@@ -1253,7 +1253,7 @@ private struct CoverPickerSheet: View {
                                 VStack(spacing: 4) {
                                     CoverStyleArtwork(preset: preset, compact: true)
                                         .frame(height: 58)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous))
                                     Text(preset.name)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -1434,7 +1434,7 @@ private struct ProjectCoverThumbnail: View {
                 }
             }
             .frame(width: 104, height: 64)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: RFTheme.Radius.sm, style: .continuous))
             .overlay(alignment: .bottomLeading) {
                 Text(node.name)
                     .font(.system(size: 8))
@@ -1471,10 +1471,10 @@ private struct BundleCover: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    Color.accentColor.opacity(0.1)
+                    RFTheme.accent.opacity(0.1)
                     Image(systemName: node.bundleKind == "literature" ? "book" : node.bundleKind == "note" ? "note.text" : "shippingbox")
                         .font(.system(size: 30))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(RFTheme.accent)
                 }
             }
         }
@@ -1763,7 +1763,7 @@ struct SubdirGalleryView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(RFTheme.canvas)
     }
 
     /// v0.8.0：命名视图标签条（与桌面视图页签同构；长按可重命名/删除）。
@@ -1778,9 +1778,9 @@ struct SubdirGalleryView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(
-                                Capsule().fill(activeViewID == v.id ? Color.accentColor.opacity(0.18) : Color(uiColor: .systemGroupedBackground))
+                                Capsule().fill(activeViewID == v.id ? RFTheme.accent.opacity(0.18) : RFTheme.surface)
                             )
-                            .overlay(Capsule().stroke(activeViewID == v.id ? Color.accentColor : Color.clear, lineWidth: 1))
+                            .overlay(Capsule().stroke(activeViewID == v.id ? RFTheme.accent : Color.clear, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -1829,7 +1829,7 @@ struct SubdirGalleryView: View {
                             }
                             .padding(14)
                         }
-                        .background(Color(uiColor: .systemGroupedBackground))
+                        .background(RFTheme.surface)
                     } else {
                         tableContent(project: project)
                     }
@@ -2114,7 +2114,7 @@ struct SubdirGalleryView: View {
             }
             .refreshable { reload(project: project) }
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(RFTheme.canvas)
     }
 
     private var tableHeader: some View {
@@ -2162,7 +2162,7 @@ struct SubdirGalleryView: View {
                 if sortKey == key {
                     Text(sortAsc ? "↑" : "↓")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(RFTheme.accent)
                 }
             }
             .contentShape(Rectangle())
@@ -2223,7 +2223,7 @@ struct SubdirGalleryView: View {
             HStack(spacing: 8) {
                 Image(systemName: node.symbol)
                     .font(.system(size: 15))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(RFTheme.accent)
                 Text(node.name)
                     .font(.system(size: 13))
                     .lineLimit(1)
@@ -2256,7 +2256,7 @@ struct SubdirGalleryView: View {
                 .padding(.vertical, 12)
                 .padding(.horizontal, 14)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous)
                         .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
                         .foregroundStyle(.tertiary)
                 )
@@ -2408,7 +2408,7 @@ private struct BundleTableRow: View {
             HStack(spacing: 8) {
                 Image(systemName: iconName)
                     .font(.system(size: 15))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(RFTheme.accent)
                 Text(original.bundleDisplayName)
                     .font(.system(size: 13))
                     .lineLimit(1)
@@ -2480,7 +2480,7 @@ private struct BundleTableRow: View {
                         .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.1), in: Capsule())
+                        .background(RFTheme.accent.opacity(0.1), in: Capsule())
                         .foregroundStyle(.secondary)
                 }
                 if authors.count > 3 {
@@ -2618,7 +2618,7 @@ private struct SubdirBundleCard: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1)
-                                    .background(Color.accentColor.opacity(0.1), in: Capsule())
+                                    .background(RFTheme.accent.opacity(0.1), in: Capsule())
                                     .foregroundStyle(.secondary)
                             }
                             if relatedSlugs.count > 3 {
@@ -2668,7 +2668,7 @@ private struct SubdirBundleCard: View {
         }
         }
         .aspectRatio(210.0 / 297.0, contentMode: .fit)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         .contentShape(Rectangle())
         .task(id: original.relativePath) {
             dateLabel = bundleDateLabel(repository: store.repository, project: project, original: original)
@@ -2756,10 +2756,10 @@ private struct FacetCover: View {
                 MarkdownPageThumbnail(lines: markdownLines)
             } else {
                 ZStack {
-                    Color.accentColor.opacity(0.1)
+                    RFTheme.accent.opacity(0.1)
                     Image(systemName: facet?.kind == "markdown" ? "text.alignleft" : facet?.kind == "pdf" ? "doc.richtext" : "shippingbox")
                         .font(.system(size: 30))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(RFTheme.accent)
                 }
             }
         }

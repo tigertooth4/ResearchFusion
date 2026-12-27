@@ -213,9 +213,9 @@ struct PadDockBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous)
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
@@ -273,7 +273,7 @@ struct PadDockBar: View {
         if showAskAI {
             askAI
                 .id(askAIRequestID)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxxl, style: .continuous))
                 .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
                 .zIndex(20)
         }
@@ -282,7 +282,7 @@ struct PadDockBar: View {
     @ViewBuilder private var quickNoteOverlay: some View {
         if showQuickNote {
             quickNote
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxxl, style: .continuous))
                 .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
                 .zIndex(20)
         }
@@ -315,9 +315,9 @@ struct PadDockBar: View {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
         }
-        .foregroundStyle(active ? Color.accentColor : Color.primary)
+        .foregroundStyle(active ? RFTheme.accent : Color.primary)
         .frame(width: horizontalSizeClass == .compact ? 44 : 58, height: 50)
-        .background(active ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(active ? RFTheme.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
         .contentShape(Rectangle())
     }
 }
@@ -594,7 +594,7 @@ struct HomeView: View {
             quickToolContent(tool)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color(uiColor: .systemBackground))
+                .presentationBackground(RFTheme.canvas)
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -708,7 +708,7 @@ struct HomeView: View {
     private var phoneLayout: some View {
         NavigationStack(path: $phonePath) {
             content
-                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                .background(RFTheme.surface.ignoresSafeArea())
                 .navigationBarHidden(true)
                 .onAppear { phoneContextProjectID = nil }
                 .overlay { PadBarHost(chrome: phoneBarChrome) }
@@ -920,7 +920,7 @@ struct HomeView: View {
         }
         // 文件树侧栏同样不需要系统默认的收起按钮：详情列已有我们自己的 PadSidebarToolbar。
         .toolbar(removing: .sidebarToggle)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(RFTheme.surface)
     }
 
     /// 侧栏：首页入口＋最近（跨项目最近文件）＋最爱＋全部项目，库级操作
@@ -1008,7 +1008,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(RFTheme.fill, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
                 List(selection: $padSelection) {
@@ -1171,7 +1171,7 @@ struct HomeView: View {
                     // v0.8.2：详情列欢迎区去掉圆形图标，只保留文字（用户定案）。
                     VStack(alignment: .leading, spacing: 3) {
                         Text("ResearchFusion")
-                            .font(.system(size: 26, weight: .bold))
+                            .font(RFTheme.Typography.pageTitle)
                         Text("数学科研 / 教学 / 自学工作台")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -1182,12 +1182,13 @@ struct HomeView: View {
                     Button { showNewProject = true } label: {
                         Label("新建项目", systemImage: "plus")
                     }
+                    .buttonStyle(RFPrimaryButtonStyle())
                     Button { showImporter = true } label: {
                         Label("导入项目文件夹", systemImage: "square.and.arrow.down")
                     }
+                    .buttonStyle(RFGhostButtonStyle())
                     Spacer(minLength: 0)
                 }
-                .buttonStyle(.bordered)
 
                 if !recentPageItems.isEmpty {
                     Text("最近打开")
@@ -1201,7 +1202,7 @@ struct HomeView: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: recentSymbol(for: item.file))
                                             .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(Color.accentColor)
+                                            .foregroundStyle(RFTheme.accent)
                                         Text(item.file.name.deletingPathExtension)
                                             .font(.system(size: 15, weight: .medium))
                                             .lineLimit(1)
@@ -1214,7 +1215,7 @@ struct HomeView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 12)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1223,7 +1224,7 @@ struct HomeView: View {
             }
             .padding(28)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(RFTheme.surface)
     }
 
     /// 侧栏项目行：Tabler 图标＋名称＋最爱星标，长按菜单与 iPhone 首页一致。
@@ -1589,9 +1590,9 @@ struct HomeView: View {
         quickToolButtons(axis: axis)
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous)
                     .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
@@ -1740,11 +1741,11 @@ struct HomeView: View {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
         }
-        .foregroundStyle(active ? Color.accentColor : Color.primary)
+        .foregroundStyle(active ? RFTheme.accent : Color.primary)
         .frame(width: horizontalSizeClass == .compact ? 44 : 58, height: 50)
         .background(
-            active ? Color.accentColor.opacity(0.12) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            active ? RFTheme.accent.opacity(0.12) : Color.clear,
+            in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous)
         )
         .contentShape(Rectangle())
     }
@@ -1879,7 +1880,7 @@ private struct NoticeBubble: View {
     var body: some View {
         HStack {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+                .foregroundStyle(RFTheme.success)
             Text(text)
                 .font(.subheadline)
                 .lineLimit(2)

@@ -145,14 +145,14 @@ struct ZoteroLibraryView: View {
                                 item.pdfKey == nil ? "仅元数据" : "含 PDF 附件",
                                 systemImage: item.pdfKey == nil ? "doc.text" : "doc.richtext"
                             )
-                            .font(.caption2).foregroundStyle(item.pdfKey == nil ? .secondary : Color.accentColor)
+                            .font(.caption2).foregroundStyle(item.pdfKey == nil ? .secondary : RFTheme.accent)
                         }
                         Spacer()
                         if importingID == item.key {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: item.pdfKey == nil ? "square.and.arrow.down" : "arrow.down.doc")
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(RFTheme.accent)
                         }
                     }
                     .contentShape(Rectangle())
@@ -188,7 +188,7 @@ struct ZoteroLibraryView: View {
                         Button { Task { await importDavItem(item) } } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.zipper")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(RFTheme.accent)
                                 VStack(alignment: .leading, spacing: 6) {
                                     // v0.6.18：探到 zip 内 PDF 文件名就直接显示「作者 - 年份 - 标题」，
                                     // 探不到才回退等宽字体的附件 key
@@ -205,7 +205,7 @@ struct ZoteroLibraryView: View {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "arrow.down.doc")
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(RFTheme.accent)
                                 }
                             }
                             .contentShape(Rectangle())

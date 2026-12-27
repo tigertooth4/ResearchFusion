@@ -136,7 +136,7 @@ private struct ProjectPickerSheet: View {
             if checked {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(RFTheme.accent)
             }
         }
         .foregroundStyle(.primary)
@@ -180,7 +180,7 @@ struct QuickSearchSheet: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
@@ -212,13 +212,13 @@ struct QuickSearchSheet: View {
                                             icon: result.project.icon,
                                             fallback: String(result.project.name.prefix(1)),
                                             size: 12,
-                                            tint: .accentColor,
+                                            tint: RFTheme.accent,
                                             fallbackSystemImage: result.project.type.symbol
                                         )
                                         Text(result.project.name)
                                     }
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(RFTheme.accent)
                                     Text(result.hit.rel).font(.subheadline.weight(.semibold)).lineLimit(2)
                                     Text(result.hit.snippet.replacingOccurrences(of: "⟦", with: "").replacingOccurrences(of: "⟧", with: ""))
                                         .font(.footnote)
@@ -312,7 +312,7 @@ struct AskAIContent: View {
                     } label: {
                         Image(systemName: voiceInput.isRecording ? "stop.circle.fill" : "mic.circle")
                             .font(.system(size: 22))
-                            .foregroundStyle(voiceInput.isRecording ? Color.red : Color.accentColor)
+                            .foregroundStyle(voiceInput.isRecording ? RFTheme.error : RFTheme.accent)
                             .symbolEffect(.pulse, isActive: voiceInput.isRecording)
                     }
                     .buttonStyle(.plain)
@@ -502,7 +502,7 @@ struct QuickNoteSheet: View {
                                 recorder.isRecording ? stopRecording() : startRecording()
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(recorder.isRecording ? .red : .accentColor)
+                            .tint(recorder.isRecording ? .red : RFTheme.accent)
                             .disabled(project == nil)
                         }
                         .frame(maxWidth: .infinity)
@@ -1039,7 +1039,7 @@ struct PadQuickNotePanel: View {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 26, height: 26)
-                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                .background(RFTheme.fill, in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("关闭速记")
@@ -1051,7 +1051,7 @@ struct PadQuickNotePanel: View {
                 Image(systemName: "doc.viewfinder")
                     .font(.system(size: 17, weight: .medium))
                     .frame(width: 40, height: 40)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                    .background(RFTheme.fill, in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(project == nil || isSaving)
@@ -1087,7 +1087,7 @@ struct PadQuickNotePanel: View {
                 .accessibilityLabel(recorder.isRecording ? "正在录音" : "显示键盘")
             }
             .frame(minHeight: 40)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(RFTheme.fill, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             .background(
                 GeometryReader { proxy in
                     Color.clear
@@ -1095,7 +1095,7 @@ struct PadQuickNotePanel: View {
                         .onChange(of: proxy.size) { _, newSize in inputSize = newSize }
                 }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             // v0.8.2：按住输入框：0.35s 后开始录音并出现上方的取消/保存圆弧；
             // 手指划到左弧（选中）松手＝取消，划到右弧（选中）松手＝保存；未划入任一侧松手＝保存。
             .simultaneousGesture(
@@ -1136,7 +1136,7 @@ struct PadQuickNotePanel: View {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 40, height: 40)
-                    .background(Color.accentColor, in: Circle())
+                    .background(RFTheme.accent, in: Circle())
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
@@ -1152,8 +1152,8 @@ struct PadQuickNotePanel: View {
                 HStack(spacing: 2) {
                     ForEach(0..<12, id: \.self) { index in
                         let level = 4 + abs(sin(t * 6 + Double(index) * 0.7)) * 14
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.red.opacity(0.7))
+                        RoundedRectangle(cornerRadius: RFTheme.Radius.xs)
+                            .fill(RFTheme.error.opacity(0.7))
                             .frame(width: 2.5, height: level)
                     }
                 }
@@ -1207,7 +1207,7 @@ struct PadQuickNotePanel: View {
                 .font(.system(size: 18, weight: .semibold))
                 .frame(width: 52, height: 52)
                 .background(
-                    voiceSelection == kind ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                    voiceSelection == kind ? RFTheme.accent : RFTheme.fill,
                     in: Circle()
                 )
                 .foregroundStyle(voiceSelection == kind ? Color.white : Color.secondary)
@@ -1518,7 +1518,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .semibold))
                 .frame(width: 26, height: 26)
-                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                .background(RFTheme.fill, in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("关闭问 AI")
@@ -1537,7 +1537,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
             HStack(alignment: .top, spacing: 8) {
                 if isUser { Spacer(minLength: 24) }
                 if !isUser {
-                    avatar(symbol: "cpu.fill", background: Color(uiColor: .secondarySystemGroupedBackground))
+                    avatar(symbol: "cpu.fill", background: RFTheme.canvas)
                 }
                 ChatMarkdownView(
                     source: message.content,
@@ -1549,11 +1549,11 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(
-                    isUser ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    isUser ? RFTheme.accent : RFTheme.canvas,
+                    in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous)
                 )
                 if isUser {
-                    avatar(symbol: "person.crop.circle.fill", background: Color.accentColor.opacity(0.18))
+                    avatar(symbol: "person.crop.circle.fill", background: RFTheme.accent.opacity(0.18))
                 } else {
                     Spacer(minLength: 24)
                 }
@@ -1565,7 +1565,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 28, height: 28)
                 .background(background, in: Circle())
-                .foregroundStyle(symbol == "cpu.fill" ? Color.secondary : Color.accentColor)
+                .foregroundStyle(symbol == "cpu.fill" ? Color.secondary : RFTheme.accent)
         }
     }
 
@@ -1589,7 +1589,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                             Image(systemName: "cpu.fill")
                                 .font(.system(size: 16, weight: .semibold))
                                 .frame(width: 28, height: 28)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                                .background(RFTheme.canvas, in: Circle())
                                 .foregroundStyle(.secondary)
                             ProgressView().controlSize(.small)
                             Text("AI 正在检索项目并生成回答…")
@@ -1613,7 +1613,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(8)
-        .background(Color(uiColor: .tertiarySystemFill).opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(RFTheme.fill.opacity(0.6), in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
     }
 
     // MARK: 底部输入
@@ -1624,7 +1624,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 Image(systemName: "tray.and.arrow.down")
                     .font(.system(size: 16, weight: .medium))
                     .frame(width: 40, height: 40)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                    .background(RFTheme.fill, in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(project == nil || isSending || (session?.messages.isEmpty ?? true))
@@ -1660,7 +1660,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 .accessibilityLabel(recorderStarted ? "正在录音" : "显示键盘")
             }
             .frame(minHeight: 40)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(RFTheme.fill, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             .background(
                 GeometryReader { proxy in
                     Color.clear
@@ -1668,7 +1668,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                         .onChange(of: proxy.size) { _, newSize in inputSize = newSize }
                 }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: RFTheme.Radius.lg, style: .continuous))
             .simultaneousGesture(voiceGesture)
             .disabled(project == nil || isSending)
 
@@ -1676,7 +1676,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 40, height: 40)
-                    .background(Color.accentColor, in: Circle())
+                    .background(RFTheme.accent, in: Circle())
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
@@ -1735,7 +1735,7 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 .font(.system(size: 17, weight: .semibold))
                 .frame(width: 50, height: 50)
                 .background(
-                    voiceSelection == kind ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                    voiceSelection == kind ? RFTheme.accent : RFTheme.fill,
                     in: Circle()
                 )
                 .foregroundStyle(voiceSelection == kind ? Color.white : Color.secondary)
@@ -1798,8 +1798,8 @@ $$\mathcal{H}=\frac12\sum_{k=0}^{n}\left(u_k^2+v_k^2\right)$$
                 HStack(spacing: 2) {
                     ForEach(0..<10, id: \.self) { index in
                         let level = 4 + abs(sin(t * 6 + Double(index) * 0.7)) * 12
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.red.opacity(0.7))
+                        RoundedRectangle(cornerRadius: RFTheme.Radius.xs)
+                            .fill(RFTheme.error.opacity(0.7))
                             .frame(width: 2.5, height: level)
                     }
                 }

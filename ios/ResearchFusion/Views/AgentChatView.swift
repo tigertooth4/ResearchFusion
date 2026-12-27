@@ -74,7 +74,7 @@ struct AgentChatView: View {
                 }
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(RFTheme.surface)
         .navigationTitle(session?.title ?? route.title)
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
@@ -121,7 +121,7 @@ struct AgentChatView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Capsule())
+                                .background(RFTheme.surfaceSoft, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .disabled(isSending || session == nil)
@@ -135,14 +135,14 @@ struct AgentChatView: View {
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xl))
             // v0.6.6：语音提问——点按开始说话，实时转写进输入框；再点一次结束，确认后发送
             Button {
                 voiceInput.toggle()
             } label: {
                 Image(systemName: voiceInput.isRecording ? "stop.circle.fill" : "mic.circle.fill")
                     .font(.system(size: 34))
-                    .foregroundStyle(voiceInput.isRecording ? Color.red : Color.accentColor)
+                    .foregroundStyle(voiceInput.isRecording ? RFTheme.error : RFTheme.accent)
                     .symbolEffect(.pulse, isActive: voiceInput.isRecording)
             }
             .disabled(isSending || session == nil)
@@ -181,7 +181,7 @@ struct AgentChatView: View {
     private func approvalCard(_ pending: [AgentPendingAction]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("AI 请求修改项目", systemImage: "hand.raised.fill")
-                .font(.headline).foregroundStyle(.orange)
+                .font(.headline).foregroundStyle(RFTheme.warning)
             ForEach(pending) { action in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(action.title).font(.subheadline.weight(.semibold))
@@ -192,7 +192,7 @@ struct AgentChatView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if action.tool == "run_python" {
                         Text("iOS 不支持本地 Python，提交时会自动拒绝。")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(RFTheme.warning)
                     }
                     HStack(spacing: 12) {
                         Button {
@@ -215,7 +215,7 @@ struct AgentChatView: View {
                     }
                 }
                 .padding(12)
-                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .background(RFTheme.surfaceSoft, in: RoundedRectangle(cornerRadius: RFTheme.Radius.lg))
             }
             Button("提交审批并继续") { submitApprovals() }
                 .buttonStyle(.borderedProminent)
@@ -223,7 +223,7 @@ struct AgentChatView: View {
                 .disabled(isSending || pending.contains { decisions[$0.id] == nil })
         }
         .padding(15)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(RFTheme.canvas, in: RoundedRectangle(cornerRadius: RFTheme.Radius.xl))
         .padding(.horizontal, 14)
     }
 
@@ -332,12 +332,12 @@ private struct MessageBubble: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .background(
-                    message.role == .user ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    message.role == .user ? RFTheme.accent : RFTheme.canvas,
+                    in: RoundedRectangle(cornerRadius: RFTheme.Radius.xxl, style: .continuous)
                 )
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(message.role == .assistant ? Color.teal : Color.white.opacity(0.8))
+                        .fill(message.role == .assistant ? Color.teal : RFTheme.onAccent.opacity(0.8))
                         .frame(width: 3)
                         .padding(.vertical, 11)
                         .offset(x: 5)

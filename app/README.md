@@ -3,7 +3,7 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.9，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.10，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
@@ -15,6 +15,12 @@
 
 - 修复 MinerU 原始 HTML 表格、表注的 KaTeX 渲染：`marked-katex` 不进入 raw HTML token，导致 `$...$` 与漏写 `$` 的 TeX 命令（如 `\wedge`、`\in`）整块显示为字面量。`markdownRender.ts` 的 marked `html` renderer 给 `table/figure/figcaption/div` 原始容器加临时 `data-rf-raw-math` 标记；`marked.parse` 后仅在浏览器中对这些容器的文本节点局部跑 KaTeX，跳过已渲染的 `.katex*` 与 `pre/code`，并跳过已递归渲染过的 `.md-fence`；完成后移除标记。无 `document` 的 Node 环境原样返回，既有 Markdown 公式路径不变。
 - 对表格中漏写定界符的裸 TeX 命令先补 `$...$` 再渲染；新增 `renderRawHtmlMathText` 导出及 `math-regression.mjs` raw HTML math 回归。真实文献同文 `renderMdHtml`：KaTeX 1647→1685，表格含公式单元格 26/41→27/41，裸公式残留 0；唯一 `katex-error` 是原文件第 895 行本来损坏的 `\ $`，与本次无关。
+
+### Notion P2：iOS 集中主题化（iOS v0.9.10）
+
+- 新增 `ios/ResearchFusion/RFTheme.swift`：亮/暗语义色（accent、canvas/surface、三档文字、三档边界、success/warning/error/link）、radius xs–xxxl、Space、6 档字体、主/次按钮样式（44pt 最小触控高度、8px 圆角）。
+- 8 个 iOS View 的系统背景、accent、语义色与圆角统一改用 `RFTheme`；`ResearchFusionApp` 的 global tint 改为 `RFTheme.accent`，`HomeView` 标题使用 `pageTitle`，新建/导入按钮使用 `RFPrimaryButtonStyle` / `RFGhostButtonStyle`。保留 iPhone 紧凑顶栏、iPad 图标顶栏及 44pt 触控目标。
+- 验证：`xcodebuild` iPhone 17 Pro 模拟器与 iPad 设备 Debug **BUILD SUCCEEDED**；通过 `devicectl` 安装到 iPad，App 列表显示 0.9.10；真机前台启动因设备锁屏被拒绝。iPhone 17 Pro 模拟器浅/深色首页与文档、iPad Pro 13-inch (M5) 模拟器浅色首页与文档截图抽查通过。
 
 ## 往期版本：v0.13.26（2026-12-27）
 
