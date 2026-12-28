@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { cancelJob, isTauri, listJobs, type JobSnapshot } from "../lib/bridge";
+import { cancelJob, clearJobs, isTauri, listJobs, type JobSnapshot } from "../lib/bridge";
 
 /** v0.13.0（PaperRead 借鉴 Phase 1）：统一任务注册表胶囊。
  *  真源在 Rust jobs.rs；这里只订阅 job_list 快照，可取消，失败显示原因。 */
@@ -53,6 +53,11 @@ export default function TaskCapsule({ root }: { root: string | null }) {
     await cancelJob(root, id).catch(() => {});
     setTick((n) => n + 1);
   };
+  const doClear = async () => {
+    if (!root) return;
+    await clearJobs(root).catch(() => {});
+    setTick((n) => n + 1);
+  };
 
   return (
     <div className="relative">
@@ -75,9 +80,19 @@ export default function TaskCapsule({ root }: { root: string | null }) {
         >
           <div className="mb-1 flex items-center justify-between">
             <strong>任务中心</strong>
-            <button className="px-1" title="关闭" onClick={() => setOpen(false)}>
-              ×
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                className="rounded border px-1.5 py-0.5 text-[10px]"
+                style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }}
+                title="清除已完成/失败/取消的任务记录（不影响正在运行的任务）"
+                onClick={() => void doClear()}
+              >
+                清除记录
+              </button>
+              <button className="px-1" title="关闭" onClick={() => setOpen(false)}>
+                ×
+              </button>
+            </div>
           </div>
           {latest.map((j) => (
             <div

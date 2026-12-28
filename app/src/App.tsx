@@ -1534,6 +1534,8 @@ export default function App() {
             proposalCount={proposalCount}
             syncBusy={syncBusy}
             syncStatus={activeRoot ? syncStatus[activeRoot] : undefined}
+            onDismissSyncError={() => activeRoot && patchSyncStatus(activeRoot, { error: null })}
+            onDismissSyncPending={() => activeRoot && patchSyncStatus(activeRoot, { pending: 0 })}
           />
         </div>
 

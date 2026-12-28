@@ -127,6 +127,29 @@ pub fn list(root: &str) -> Vec<Job> {
     })
 }
 
+/// 清除已结束的任务记录（done/failed/cancelled），返回清除数量；活动任务（running/queued）保留。
+pub fn clear_terminal(root: &str) -> usize {
+    with_state(|s| {
+        ensure_root(s, root);
+        let before = s.jobs.len();
+        let removed: Vec<String> = s
+            .jobs
+            .iter()
+            .filter(|j| j.state != "running" && j.state != "queued")
+            .map(|j| j.id.clone())
+            .collect();
+        s.jobs.retain(|j| j.state == "running" || j.state == "queued");
+        for id in &removed {
+            s.cancel_flags.remove(id);
+        }
+        let n = before - s.jobs.len();
+        if n > 0 {
+            persist(root, &s.jobs);
+        }
+        n
+    })
+}
+
 /// 提交任务。同 key 有 queued/running 时返回 Err；失败后 60 秒内同 key 不重启。
 pub fn begin(root: &str, kind: &str, scope: &str, key: &str) -> Result<JobToken, String> {
     with_state(|s| {
@@ -359,6 +382,24 @@ mod tests {
         start(&t).unwrap();
         complete(&t);
         assert!(begin(rs, "autolink", "p", "notes").is_ok());
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn clear_terminal_removes_failed_keeps_running() {
+        let _guard = test_lock().lock().unwrap();
+        let r = root("clear-terminal");
+        let rs = r.to_str().unwrap();
+        reset_for_tests(rs);
+        let failed = begin(rs, "kernel", "p", "k1").unwrap();
+        start(&failed).unwrap();
+        fail(&failed, "boom");
+        let running = begin(rs, "kernel", "p", "k2").unwrap();
+        start(&running).unwrap();
+        let n = clear_terminal(rs);
+        assert_eq!(n, 1);
+        let jobs = list(rs);
+        assert!(jobs.iter().all(|j| j.key == "k2" && j.state == "running"), "{jobs:?}");
         let _ = fs::remove_dir_all(&r);
     }
 

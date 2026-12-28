@@ -17,6 +17,8 @@ export default function StatusBar({
   proposalCount = 0,
   syncBusy = false,
   syncStatus,
+  onDismissSyncError,
+  onDismissSyncPending,
 }: {
   project: ProjectMeta | null;
   onOpenSync: () => void;
@@ -25,6 +27,10 @@ export default function StatusBar({
   /** v0.12.39：任一的 WebDAV 检查/执行/git 快照期间为 true */
   syncBusy?: boolean;
   syncStatus?: ProjectSyncStatus;
+  /** v0.13.33：清除「同步异常」提示（下次同步检查若仍失败会再次出现） */
+  onDismissSyncError?: () => void;
+  /** v0.13.33：隐藏「待处理 N」提示（实际待处理项仍会在下次同步检查重新出现） */
+  onDismissSyncPending?: () => void;
 }) {
   const [git, setGit] = useState<GitStatus | null>(null);
   const [pathOpen, setPathOpen] = useState(false);
@@ -92,21 +98,45 @@ export default function StatusBar({
       )}
       <span className="ml-auto flex items-center gap-1">
         {!syncBusy && pending > 0 && (
-          <span
-            className="rounded-full px-2 text-[10px] font-medium"
-            style={{ background: "rgba(217,119,6,0.14)", color: "var(--rf-color-warning)" }}
-            title="有冲突 / 删除未决 / 首次同步等待你在同步中心决定"
-          >
-            待处理 {pending}
+          <span className="flex items-center gap-0.5">
+            <button
+              type="button"
+              className="cursor-pointer rounded-full px-2 text-[10px] font-medium"
+              style={{ background: "rgba(217,119,6,0.14)", color: "var(--rf-color-warning)" }}
+              title="有冲突 / 删除未决 / 首次同步等待你在同步中心决定——点击打开同步中心"
+              onClick={onOpenSync}
+            >
+              待处理 {pending}
+            </button>
+            {onDismissSyncPending && (
+              <button
+                type="button"
+                className="cursor-pointer px-0.5 text-[10px]"
+                style={{ color: "var(--ink-tertiary)" }}
+                title="隐藏该提示（实际待处理项仍会在下次同步检查重新出现）"
+                onClick={onDismissSyncPending}
+              >
+                ×
+              </button>
+            )}
           </span>
         )}
         {!syncBusy && syncStatus?.error && (
-          <span
-            className="text-[10px]"
-            style={{ color: "var(--rf-color-warning)" }}
-            title={syncStatus.error}
-          >
-            同步异常
+          <span className="flex items-center gap-0.5">
+            <span className="text-[10px]" style={{ color: "var(--rf-color-warning)" }} title={syncStatus.error}>
+              同步异常
+            </span>
+            {onDismissSyncError && (
+              <button
+                type="button"
+                className="cursor-pointer px-0.5 text-[10px]"
+                style={{ color: "var(--ink-tertiary)" }}
+                title="清除异常提示（下次同步检查若仍失败会再次出现）"
+                onClick={onDismissSyncError}
+              >
+                ×
+              </button>
+            )}
           </span>
         )}
         <TaskCapsule root={project?.root ?? null} />

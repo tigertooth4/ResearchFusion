@@ -1575,6 +1575,12 @@ export async function cancelJob(root: string, id: string): Promise<boolean> {
   return false;
 }
 
+/** v0.13.33：清除已结束的任务记录（done/failed/cancelled），返回清除数量。 */
+export async function clearJobs(root: string): Promise<number> {
+  if (isTauri) return invoke<number>("jobs_clear", { root });
+  return 0;
+}
+
 // ——— CAS 内核执行（Wolfram）：与统一任务注册表配套，execKey 既作任务去重键也作终止定位键 ———
 
 /** 内核执行结果：type=text 正常输出，type=error 错误（前端在代码块输出区原位展示）。

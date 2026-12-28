@@ -3871,6 +3871,12 @@ fn job_cancel(root: String, id: String) -> bool {
     jobs::cancel(&id)
 }
 
+/// v0.13.33：清除已结束的任务记录（done/failed/cancelled），返回清除数量。
+#[tauri::command]
+fn jobs_clear(root: String) -> usize {
+    jobs::clear_terminal(&root)
+}
+
 #[tauri::command]
 fn research_dir_migrate(root: String) -> Result<bool, String> {
     research_dir::migrate_legacy_research(&root)
@@ -5568,6 +5574,7 @@ fn main() {
             notes_autolink,
             job_list,
             job_cancel,
+            jobs_clear,
             research_dir_migrate,
             proposal_list,
             proposal_decide,
