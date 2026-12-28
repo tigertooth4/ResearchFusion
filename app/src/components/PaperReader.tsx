@@ -15,7 +15,6 @@ import OriginalPageLightbox from "./OriginalPageLightbox";
 import OriginalPageView from "./OriginalPageView";
 import { paperFoldKeyOf as foldKeyOf, PAPER_FOLD_KEY as FOLD_KEY, type PaperChrome } from "../lib/paperChrome";
 import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
-import { casScope, disposeCasScope } from "../lib/casBlocks";
 import type { Root } from "react-dom/client";
 
 // —— v0.10.97 标签页浏览位置记忆（会话内）：切标签页后回到上次浏览位置 ——
@@ -838,12 +837,8 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
       unmountCasRoots(casRootsRef.current);
     };
   }, [doc, root, rel]);
-  // 切标签/卸载：释放该文档 CAS 键池与状态、取消在飞子进程（仅 root/rel 变化触发，doc 编辑重渲染不清）。
-  useEffect(() => {
-    return () => {
-      disposeCasScope(casScope(root, rel));
-    };
-  }, [root, rel]);
+  // 键池与执行状态清理由 EditorPane 中央效应负责（仅切文件/关标签触发）；
+  // PaperReader 在切视图模式时会卸载，此处不可 dispose，否则切模式结果就消失。
 
   // —— 折叠点击（事件委托） + 持久化 ——
   useEffect(() => {
