@@ -1,4 +1,5 @@
 import type { FsItem } from "./types";
+import { pickDisplayMd } from "./bundleNames";
 
 /** v0.13.2（Phase 2 / 3.3）：阅读路径与先修依赖图的纯数据函数。 */
 export const READING_EDGE_KINDS = ["prerequisite", "extends", "contradicts", "compares"] as const;
@@ -28,11 +29,7 @@ export interface ReadingPathSaved {
   edges: ReadingEdge[];
 }
 
-function lower(s: string): string {
-  return s.toLowerCase();
-}
-
-/** 从 literature 目录生成 bundle 级节点：主稿优先 `<slug>-fusion.md`，其后任意 md。 */
+/** 从 literature 目录生成 bundle 级节点：主稿＝与目录 base 同名 .md（旧 -fusion/paper 兼容）。 */
 export function readingNodesFromTree(tree: FsItem[]): ReadingNode[] {
   const findLit = (items: FsItem[]): FsItem | null => {
     for (const it of items) {
@@ -50,8 +47,7 @@ export function readingNodesFromTree(tree: FsItem[]): ReadingNode[] {
   for (const dir of lit.children) {
     if (dir.kind !== "dir") continue;
     const files = (dir.children ?? []).filter((f) => f.kind === "file" && f.rel.toLowerCase().endsWith(".md"));
-    const fusion = files.find((f) => lower(f.name) === `${lower(dir.name)}-fusion.md`);
-    const main = fusion ?? files.find((f) => lower(f.name) === "paper.md" || lower(f.name) === "note.md") ?? files[0];
+    const main = pickDisplayMd(files, dir.name);
     if (!main) continue;
     nodes.push({ slug: dir.name, title: dir.name, paperRel: main.rel });
   }

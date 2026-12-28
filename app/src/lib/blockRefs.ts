@@ -8,6 +8,7 @@
 // 本模块只管前向：索引 → chip 显示编号 → 悬停浮窗 → 点击跳转。
 import { fenceKind, bareCloseCols, BLOCK_KINDS } from "./fenceParse";
 import { ENV_PREFIX, matchBlockStart, envBlockEnd } from "./fenceParse";
+import { isLiteratureDisplayRel } from "./bundleNames";
 import { projList, projRead } from "./bridge";
 import type { FsItem } from "./types";
 import { renderMdHtml } from "./markdownRender";
@@ -29,10 +30,10 @@ export interface BlockLabelInfo {
   contentMd: string;
 }
 
-/** rel → 限定名：论文转换稿（<slug>-fusion.md 或旧 paper.md）用 slug，其余用 rel */
+/** rel → 限定名：论文显示/融合主稿（<base>.md，兼容旧 -fusion/paper）用 slug，其余用 rel */
 export function qualOfRel(rel: string): string {
-  const m = rel.match(/^literature\/([^/]+)\/(?:paper|[^/]+-fusion)\.md$/i);
-  return m ? m[1] : rel;
+  const m = rel.match(/^literature\/([^/]+)\//i);
+  return m && isLiteratureDisplayRel(rel) ? m[1] : rel;
 }
 
 /**

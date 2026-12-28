@@ -25,6 +25,7 @@ import { emitOcrDone } from "../lib/proofreadBus";
 import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
 import { casScope, disposeCasScope } from "../lib/casBlocks";
 import { isCasLang, kernelForLang } from "../lib/kernels";
+import { isLiteratureDisplayRel } from "../lib/bundleNames";
 import type { Root } from "react-dom/client";
 import {
   closeAtPopup,
@@ -1028,9 +1029,9 @@ function pagePos(text: string, target: number): number | null {
 
 /** v0.10.75（用户裁定）：源码模式已开放编辑；isReadOnlyRel 现在只表示「literature 文献稿」
  *  （决定阅读模式默认/融合视图/@补全的文献上下文），不再绑定编辑器只读。批注仍走 notes/ 通道 */
-/** 文献转存稿：literature/<slug>/<slug>-fusion.md（兼容旧 paper.md；阅读模式默认开启） */
+/** 文献转存稿：literature/<dir>/<base>.md（v0.13.29 统一同名；兼容旧 -fusion/paper；阅读模式默认开启） */
 export function isPaperRel(rel: string): boolean {
-  return /(^|\/)literature\/[^/]+\/(?:paper|[^/]+-fusion)\.md$/.test(rel);
+  return isLiteratureDisplayRel(rel);
 }
 
 export function isReadOnlyRel(rel: string): boolean {

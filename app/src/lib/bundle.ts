@@ -2,6 +2,7 @@
 // 磁盘结构不动：literature/<slug>/ 与 notes/<日期-标题>/ 本身就是自包含目录，
 // 这里只定义「哪些目录算条目、条目的主文稿/扫描稿/图/日志是哪几个文件」。
 import type { FsItem } from "./types";
+import { bundleBase, pickDisplayMd } from "./bundleNames";
 
 export interface BundleInfo {
   /** 条目目录 rel */
@@ -42,19 +43,13 @@ export function bundleInfo(item: FsItem): BundleInfo {
   const lower = (n: string) => n.toLowerCase();
   const hidden = (n: string) => n.startsWith(".");
 
-  const mds = files.filter((c) => lower(c.name).endsWith(".md") && !hidden(c.name) && !lower(c.name).endsWith(".raw.md"));
-  const md =
-    // v0.12.9：融合稿优先（literature/<slug>/<slug>-fusion.md）
-    mds.find((c) => lower(c.name) === `${lower(item.name)}-fusion.md`) ??
-    mds.find((c) => lower(c.name) === `${lower(item.name)}.md`) ??
-    mds.find((c) => c.name === "paper.md") ??
-    mds[0] ??
-    null;
+  // v0.13.29：主文稿统一为「与目录 base 同名 .md」（旧 -fusion/paper 兼容），排除 -orig 原稿。
+  const md = pickDisplayMd(files, item.name);
 
   const pdfs = files.filter((c) => lower(c.name).endsWith(".pdf"));
-  // v0.12.26：notes 主 PDF 与目录同 stem（<目录>.pdf），其次旧命名
+  // v0.12.26：notes 主 PDF 与目录同 stem（<目录>.pdf），其次旧命名；v0.13.29 base 去 .md 后缀
   const scan =
-    pdfs.find((c) => lower(c.name) === `${lower(item.name)}.pdf`) ??
+    pdfs.find((c) => lower(c.name) === `${lower(bundleBase(item.name))}.pdf`) ??
     pdfs.find((c) => ["original.pdf", "scan.pdf", "note.pdf"].includes(lower(c.name))) ??
     pdfs[0] ??
     null;

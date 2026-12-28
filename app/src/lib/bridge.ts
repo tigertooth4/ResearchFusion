@@ -139,6 +139,31 @@ export async function projMkdir(root: string, rel: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_mkdir", { root, rel });
 }
 
+/** 新建 bundle（v0.13.29）：目录 <name>.md/ + 内层同名 <name>.md（默认显示稿）。
+ *  重名目录追加 -2/-3；返回内层 md 的 rel。body 为初始正文（模板骨架或空）。 */
+export async function createBundle(root: string, parentRel: string, name: string, body: string): Promise<string> {
+  const base = name.replace(/\.md$/i, "").trim();
+  if (!base) throw new Error("名称不能为空");
+  const tree = await projList(root);
+  const findDir = (items: FsItem[], rel: string): FsItem | null => {
+    for (const it of items) {
+      if (it.rel === rel && it.kind === "dir") return it;
+      const hit = it.children ? findDir(it.children, rel) : null;
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const siblings = parentRel ? (findDir(tree, parentRel)?.children ?? []) : tree;
+  const taken = new Set(siblings.map((c) => c.name));
+  let dirName = `${base}.md`;
+  for (let n = 2; taken.has(dirName); n++) dirName = `${base}-${n}.md`;
+  const dirRel = parentRel ? `${parentRel}/${dirName}` : dirName;
+  await projMkdir(root, dirRel);
+  const mdRel = `${dirRel}/${dirName}`;
+  await projWrite(root, mdRel, body);
+  return mdRel;
+}
+
 export async function projRemove(root: string, rel: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_remove", { root, rel });
 }

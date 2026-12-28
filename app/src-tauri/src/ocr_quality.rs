@@ -203,7 +203,8 @@ fn pick_pdf(dir: &Path, slug: &str) -> Option<PathBuf> {
 }
 
 fn pick_markdown(dir: &Path, slug: &str) -> Option<PathBuf> {
-    let preferred = [format!("{slug}.md"), format!("{slug}-fusion.md"), "paper.md".into()];
+    // v0.13.29：OCR/转换原稿统一为 <slug>-orig.md；旧布局转换稿占 <slug>.md，回退兼容。
+    let preferred = [format!("{slug}-orig.md"), format!("{slug}.md"), format!("{slug}-fusion.md"), "paper.md".into()];
     for name in preferred {
         let p = dir.join(&name);
         if p.is_file() {

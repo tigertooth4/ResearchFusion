@@ -3,6 +3,7 @@
 // 磁盘结构不动；旧的 bundle.ts 继续服务文件树，后续再迁移。
 
 import type { FsItem } from "./types";
+import { bundleBase, pickDisplayMd } from "./bundleNames";
 
 export type BundleKind =
   | "literature"
@@ -161,13 +162,11 @@ function earliestMtime(item: FsItem): number | undefined {
   return best;
 }
 
-/** v0.12.5：与 facet 同口径的「主文稿」选择（Fusion 高亮落点）——annotations.md 永不参与 */
+/** v0.12.5：与 facet 同口径的「主文稿」选择（Fusion 高亮落点）——annotations.md 永不参与；
+ *  v0.13.29：统一为「与目录 base 同名 .md」优先（旧 -fusion/paper 兼容），排除 -orig 原稿。 */
 export function mainMdItem(item: FsItem): FsItem | null {
   const files = item.kind === "dir" ? (item.children ?? []).filter((c) => c.kind === "file" && !hidden(c.name)) : [item];
-  const mds = files.filter(
-    (c) => lower(c.name).endsWith(".md") && !lower(c.name).endsWith(".raw.md") && lower(c.name) !== "annotations.md",
-  );
-  return prefer(mds, [`${lower(item.name)}-fusion.md`, `${lower(item.name)}.md`, "paper.md", "note.md", "main.md"]);
+  return pickDisplayMd(files, item.name);
 }
 
 function itemNode(item: FsItem, parentRel: string): BundleNode {
@@ -185,7 +184,7 @@ function itemNode(item: FsItem, parentRel: string): BundleNode {
 
   // 注：md 的选择口径已收进 mainMdItem（annotations.md 恒为附加文件，不进 facet/主文稿候选）
   // v0.12.26：notes bundle 主 PDF 与目录同 stem（<目录>.pdf），其次旧命名
-  const pdf = prefer(pdfs, [`${lower(item.name)}.pdf`, "original.pdf", "paper.pdf", "scan.pdf", "note.pdf"]);
+  const pdf = prefer(pdfs, [`${lower(bundleBase(item.name))}.pdf`, "original.pdf", "paper.pdf", "scan.pdf", "note.pdf"]);
   const image = images[0] ?? null;
   const video = videos[0] ?? null;
   const audio = audios[0] ?? null;

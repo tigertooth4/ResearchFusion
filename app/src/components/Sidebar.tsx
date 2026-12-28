@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   isTauri,
   bundleExport,
+  createBundle,
   imageEnhance,
   ocrImportedGroup,
   handwritingImport,
@@ -11,7 +12,6 @@ import {
   projMkdir,
   projRemove,
   projRename,
-  projWrite,
   projDuplicate,
   revealInFinder,
   refsSync,
@@ -594,8 +594,8 @@ export default function Sidebar(props: Props) {
       } else if (ed.mode === "newDir") {
         await projMkdir(activeRoot, ed.rel ? `${ed.rel}/${name}` : name);
       } else {
-        const rel = ed.rel ? `${ed.rel}/${name}` : name;
-        await projWrite(activeRoot, rel, "");
+        // v0.13.29：新建文件即 bundle（<name>.md/ + 内层同名 md）
+        const rel = await createBundle(activeRoot, ed.rel, name, "");
         onOpenFile(rel);
       }
       onMutate();

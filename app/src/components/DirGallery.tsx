@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent a
 import {
   bundleExport,
   bundleExportSelection,
+  createBundle,
   imageDataUrl,
   mediaDataUrl,
   noteTemplateSkeleton,
@@ -13,7 +14,6 @@ import {
   pickFolder,
   projList,
   projRename,
-  projWrite,
 } from "../lib/bridge";
 import { importFilesIntoDir } from "../lib/importFlow";
 import { bundleNodes, kindForRel, type BundleFacet, type BundleNode } from "../lib/bundleModel";
@@ -924,15 +924,14 @@ export default function DirGallery(props: Props) {
       setCreateDraft({ ...createDraft, error: "请输入名称" });
       return;
     }
-    const fname = `${clean}.md`;
-    const rel = dirRel ? `${dirRel}/${fname}` : fname;
     setCreateDraft({ ...createDraft, busy: true, error: undefined });
     try {
       const body =
         createDraft.mode === "template"
           ? await noteTemplateSkeleton(createDraft.templateKind ?? "concept", clean)
           : "";
-      await projWrite(root, rel, body);
+      // v0.13.29：新建即 bundle（<name>.md/ 目录 + 内层同名 md）
+      const rel = await createBundle(root, dirRel, clean, body);
       await stampImportedMetadata(root, rel, kindForRel(rel), false);
       setCreateDraft(null);
       onMutate();

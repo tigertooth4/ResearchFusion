@@ -52,6 +52,7 @@ import {
 } from "./lib/bridge";
 import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
 import { migrateLiteratureFusion } from "./lib/literatureFusion";
+import { isLiteratureDisplayRel } from "./lib/bundleNames";
 import ProofreadDialog from "./components/ProofreadDialog";
 import ProposalCenter from "./components/ProposalCenter";
 import ConvertBanner from "./components/ConvertBanner";
@@ -787,8 +788,9 @@ export default function App() {
             msg += hit.proposed
               ? `；已生成融合稿提案 ${hit.paper}（${hit.bubbles} 处笔记气泡，待审阅）`
               : `；已写入融合稿 ${hit.paper}（${hit.bubbles} 处笔记气泡）`;
-            if (!hit.proposed && activeFileRef.current?.includes("-fusion.md")) {
-              setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+            const curRel = activeFileRef.current;
+            if (!hit.proposed && curRel && isLiteratureDisplayRel(curRel)) {
+              setOpenFileReq({ rel: curRel, n: Date.now() });
             }
           }
         } catch {
@@ -944,8 +946,9 @@ export default function App() {
             try {
               const r = await notesAutolink(activeRoot, undefined, loadSettings().autolinkAsProposal !== false);
               bumpTree();
-              if (activeFileRef.current?.includes("-fusion.md")) {
-                setOpenFileReq({ rel: activeFileRef.current, n: Date.now() });
+              const curRel = activeFileRef.current;
+              if (curRel && isLiteratureDisplayRel(curRel)) {
+                setOpenFileReq({ rel: curRel, n: Date.now() });
               }
               setInfo(
                 r.proposals
@@ -986,7 +989,7 @@ export default function App() {
   };
   useEffect(() => {
     // OCR 完成后，转换稿还会被块标签回填、环境识别、引用对账等步骤多次改写。
-    // 这些写盘动作完成后，把 `<slug>.md` 的全文同步回 `<slug>-fusion.md`。
+    // 这些写盘动作完成后，把 `<base>-orig.md` 的全文同步回显示稿 `<base>.md`。
     // 串行执行，避免并发的两次迁移用旧内容覆盖刚写入的结果。
     let fusionSync: Promise<void> = Promise.resolve();
     const syncConvertedFusion = (root: string): Promise<void> => {

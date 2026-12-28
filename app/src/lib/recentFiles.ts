@@ -1,4 +1,5 @@
 // v0.11.71：Recent 区改为「最近访问的项目内文件」（最多 5 个，跨项目，持久化 localStorage）
+import { bundleBase } from "./bundleNames";
 export interface RecentFile {
   /** 所属项目根目录 */
   root: string;
@@ -30,8 +31,8 @@ export function pushRecentFile(list: RecentFile[], root: string, rel: string): R
   return [{ root, rel, at: Date.now() }, ...list.filter((f) => !(f.root === root && f.rel === rel))].slice(0, MAX);
 }
 
-/** v0.12.9：literature/<slug>/paper.md → literature/<slug>/<slug>-fusion.md */
+/** 旧主稿 rel（paper.md / <slug>-fusion.md）→ 统一显示稿 literature/<slug>/<base>.md */
 export function remapFusedRel(rel: string): string {
-  const m = rel.match(/^literature\/([^/]+)\/paper\.md$/);
-  return m ? `literature/${m[1]}/${m[1]}-fusion.md` : rel;
+  const m = rel.match(/^literature\/([^/]+)\/(paper|[^/]+-fusion)\.md$/i);
+  return m ? `literature/${m[1]}/${bundleBase(m[1])}.md` : rel;
 }
