@@ -36,7 +36,7 @@ use std::process::Command;
 
 const PROJECT_DIRS: [&str; 6] = ["literature", "notes", "ai-chats", "ideas", "computation", "writing"];
 
-const GITIGNORE: &str = "# ResearchFusion 派生数据与编译产物\n.researchfusion/\n.research-hub/\n!.research-hub/skills/\n**/build/\n.DS_Store\nnode_modules/\n# 调试日志（AI 质检/引用增强产出）\n.log\n";
+const GITIGNORE: &str = "# ResearchFusion 派生数据与编译产物\n.researchfusion/\n.research-hub/\n!.research-hub/skills/\n**/build/\n.DS_Store\nnode_modules/\n# 调试日志（AI 质检/引用增强产出）\n.log\n# CAS 图形/输出产物（可重跑生成，不进 git 快照）\ncas/\n";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -759,6 +759,185 @@ fn git_snapshot(root: String, message: Option<String>) -> Result<GitStatus, Stri
         let _ = git_stdout(&root, &["commit", "-m", &msg])?;
     }
     status_of(&root)
+}
+
+/// v0.13.32：老项目 .gitignore 幂等补 `cas/` 规则（CAS 产物可重跑生成，不进 git 快照）。
+#[tauri::command]
+fn ensure_gitignore_cas(root: String) -> Result<bool, String> {
+    let gi = proj_abs(&root, ".gitignore")?;
+    let text = fs::read_to_string(&gi).unwrap_or_default();
+    if text.lines().any(|l| {
+        let t = l.trim();
+        t == "cas/" || t == "**/cas/" || t == "/cas/"
+    }) {
+        return Ok(false);
+    }
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&gi)
+        .map_err(|e| e.to_string())?;
+    let prefix = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    f.write_all(format!("{prefix}# CAS 图形/输出产物（可重跑生成，不进 git 快照）\ncas/\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanCasReport {
+    removed: usize,
+    bytes: u64,
+}
+
+fn dir_size(p: &Path) -> u64 {
+    fn walk(dir: &Path, acc: &mut u64) {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, acc);
+                } else if let Ok(m) = e.metadata() {
+                    *acc += m.len();
+                }
+            }
+        }
+    }
+    let mut acc = 0;
+    walk(p, &mut acc);
+    acc
+}
+
+fn clean_cas_dir(cas_dir: &Path, removed: &mut usize, bytes: &mut u64) {
+    let Ok(rd) = fs::read_dir(cas_dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        // 仅删我们创建的产物目录（含控制文件），避免误删用户同名 cas/ 目录里的自有文件
+        let ours = ["status.txt", "output.txt", "artifacts.txt"]
+            .iter()
+            .any(|f| p.join(f).is_file());
+        if !ours {
+            continue;
+        }
+        *bytes += dir_size(&p);
+        if fs::remove_dir_all(&p).is_ok() {
+            *removed += 1;
+        }
+    }
+    if fs::read_dir(cas_dir).map(|mut rd| rd.next().is_none()).unwrap_or(false) {
+        let _ = fs::remove_dir(cas_dir);
+    }
+}
+
+/// 清理项目内所有 CAS 产物目录（<bundle>/cas/<id>/ 与根 cas/<id>/），返回删除数量与释放字节。
+#[tauri::command]
+fn clean_cas_artifacts(root: String) -> Result<CleanCasReport, String> {
+    let base = proj_abs(&root, "")?;
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+    fn walk(dir: &Path, removed: &mut usize, bytes: &mut u64) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if name == ".git" || name == ".researchfusion" || name == "node_modules" {
+                continue;
+            }
+            if name == "cas" {
+                clean_cas_dir(&p, removed, bytes);
+                continue;
+            }
+            walk(&p, removed, bytes);
+        }
+    }
+    walk(&base, &mut removed, &mut bytes);
+    Ok(CleanCasReport { removed, bytes })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NormalizeBundlesReport {
+    /// 被改名目录的 [旧rel, 新rel]（不带 .md 后缀的新旧目录相对路径，供最近打开/Tab 修正）
+    renamed: Vec<[String; 2]>,
+    /// 重写路径引用的文本文件数
+    rewritten: usize,
+}
+
+fn rewrite_bundle_refs(base: &Path, pairs: &[(String, String)]) -> usize {
+    fn walk(dir: &Path, pairs: &[(String, String)], count: &mut usize) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name == ".git" || name == ".researchfusion" || name == "node_modules" || name == "cas" {
+                    continue;
+                }
+                walk(&p, pairs, count);
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !(lower.ends_with(".md") || lower.ends_with(".json")) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else { continue };
+            let mut next = text.clone();
+            for (from, to) in pairs {
+                if next.contains(from.as_str()) {
+                    next = next.replace(from.as_str(), to.as_str());
+                }
+            }
+            if next != text && fs::write(&p, next).is_ok() {
+                *count += 1;
+            }
+        }
+    }
+    let mut count = 0;
+    walk(base, pairs, &mut count);
+    count
+}
+
+/// v0.13.32：可选目录规范化（用户手动触发，调用前应先 git 快照）——
+/// 把 literature/<dir>/ 与 notes/<dir>/ 改名为 <dir>.md/，并重写 md/json 里的路径引用。
+/// 幂等：已是 <dir>.md/ 的目录跳过；重名/失败不覆盖。
+#[tauri::command]
+fn normalize_bundle_dirs(root: String) -> Result<NormalizeBundlesReport, String> {
+    let base = proj_abs(&root, "")?;
+    let mut renamed: Vec<[String; 2]> = Vec::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for top in ["literature", "notes"] {
+        let container = base.join(top);
+        let Ok(rd) = fs::read_dir(&container) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let old = e.file_name().to_string_lossy().to_string();
+            if old.starts_with('.') || old.to_ascii_lowercase().ends_with(".md") {
+                continue;
+            }
+            let new_name = format!("{old}.md");
+            let dest = container.join(&new_name);
+            if dest.exists() {
+                continue;
+            }
+            if fs::rename(&p, &dest).is_err() {
+                continue;
+            }
+            pairs.push((format!("{top}/{old}/"), format!("{top}/{new_name}/")));
+            renamed.push([format!("{top}/{old}"), format!("{top}/{new_name}")]);
+        }
+    }
+    let rewritten = if pairs.is_empty() { 0 } else { rewrite_bundle_refs(&base, &pairs) };
+    Ok(NormalizeBundlesReport { renamed, rewritten })
 }
 
 // ---------- OCR 质检（v0.12.9，桌面） ----------
@@ -1922,7 +2101,7 @@ fn ref_backlinks(root: String, slug: String) -> Result<Vec<Backlink>, String> {
             .strip_prefix(proj_abs(&root, "").unwrap_or(p.clone()))
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| p.to_string_lossy().into_owned());
-        if rel.starts_with(&format!("literature/{slug}/")) {
+        if rel.starts_with(&format!("literature/{slug}/")) || rel.starts_with(&format!("literature/{slug}.md/")) {
             continue; // 文献自身与它的附属文件不算反向链接
         }
         let Ok(text) = fs::read_to_string(&p) else { continue };
@@ -2175,17 +2354,18 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
             if !p.is_dir() || p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
                 continue;
             }
-            let slug = e.file_name().to_string_lossy().to_string();
+            let dir_name = e.file_name().to_string_lossy().to_string();
+            let slug = bundle_base(&dir_name);
             let fusion = p.join(format!("{slug}-fusion.md"));
             let legacy = p.join("paper.md");
             let converted = p.join(format!("{slug}.md"));
             let (rel, md) = if fusion.exists() {
-                (format!("literature/{slug}/{slug}-fusion.md"), fusion)
+                (format!("literature/{dir_name}/{slug}-fusion.md"), fusion)
             } else if legacy.exists() {
-                (format!("literature/{slug}/paper.md"), legacy)
+                (format!("literature/{dir_name}/paper.md"), legacy)
             } else if converted.exists() {
                 // v0.12.27：直接导入/转换的 bundle 以 <slug>.md 为主文稿
-                (format!("literature/{slug}/{slug}.md"), converted)
+                (format!("literature/{dir_name}/{slug}.md"), converted)
             } else {
                 continue;
             };
@@ -2210,7 +2390,8 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
                 continue;
             }
             let dir = e.file_name().to_string_lossy().to_string();
-            let md = [format!("{dir}.md"), "note.md".to_string()]
+            let dir_base = bundle_base(&dir);
+            let md = [format!("{dir_base}.md"), "note.md".to_string()]
                 .iter()
                 .map(|n| p.join(n))
                 .find(|f| f.is_file())
@@ -2228,10 +2409,10 @@ fn ref_candidates(root: String) -> Result<Vec<RefCandidate>, String> {
             let title = fs::read_to_string(&md)
                 .ok()
                 .and_then(|t| title_of_text(&t))
-                .unwrap_or_else(|| dir.clone());
+                .unwrap_or_else(|| dir_base.clone());
             out.push(RefCandidate {
                 rel: format!("notes/{dir}/{}", md.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
-                slug: dir.clone(),
+                slug: dir_base,
                 title,
                 kind: "note".into(),
             });
@@ -2925,7 +3106,7 @@ fn ref_fusion(root: String, slug: String) -> Result<Vec<FusionNote>, String> {
             .strip_prefix(&base)
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| p.to_string_lossy().into_owned());
-        if rel.starts_with(&format!("literature/{slug}/")) {
+        if rel.starts_with(&format!("literature/{slug}/")) || rel.starts_with(&format!("literature/{slug}.md/")) {
             continue; // 文献自身不算
         }
         let Ok(text) = fs::read_to_string(&p) else { continue };
@@ -3042,22 +3223,25 @@ fn literature_metas(root: &str) -> Result<Vec<LitMeta>, String> {
         if !dir.is_dir() {
             continue;
         }
-        let slug = e.file_name().to_string_lossy().to_string();
-        if slug.starts_with('.') {
+        let dir_name = e.file_name().to_string_lossy().to_string();
+        if dir_name.starts_with('.') {
             continue;
         }
-        let fusion = dir.join(format!("{slug}-fusion.md"));
-        let main = if fusion.is_file() {
-            fusion.clone()
+        // v0.13.32：目录可带 .md 后缀（<slug>.md/）；slug 取 base，主稿候选按 base 命名。
+        let slug = bundle_base(&dir_name);
+        let legacy_fusion = dir.join(format!("{slug}-fusion.md"));
+        let display = dir.join(format!("{slug}.md"));
+        let main = if legacy_fusion.is_file() {
+            legacy_fusion.clone()
+        } else if display.is_file() {
+            display.clone()
         } else {
-            let Some(m) = [format!("{slug}.md"), "paper.md".to_string()]
-                .iter()
-                .map(|n| dir.join(n))
-                .find(|f| f.is_file())
-            else {
+            let paper = dir.join("paper.md");
+            if paper.is_file() {
+                paper
+            } else {
                 continue;
-            };
-            m
+            }
         };
         let text = fs::read_to_string(&main).unwrap_or_default();
         let title = front_matter_field(&text, "title")
@@ -3071,12 +3255,8 @@ fn literature_metas(root: &str) -> Result<Vec<LitMeta>, String> {
             .strip_prefix(&base)
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let fusion_rel = fusion.is_file().then(|| {
-            fusion
-                .strip_prefix(&base)
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default()
-        });
+        // fusion 稿：旧 <slug>-fusion.md 或新同名显示稿（<slug>.md / 目录 slug.md/ 内）
+        let fusion_rel = (main == legacy_fusion || main == display).then(|| main_rel.clone());
         out.push(LitMeta { slug, title, year, fusion_rel, main_rel });
     }
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
@@ -5207,6 +5387,16 @@ fn build_menu(app: &tauri::AppHandle) -> Result<tauri::menu::Menu<tauri::Wry>, S
                 .build(app)
                 .map_err(|e| e.to_string())?,
         )
+        .item(
+            &MenuItemBuilder::with_id("clean-cas", "清理 CAS 产物")
+                .build(app)
+                .map_err(|e| e.to_string())?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("normalize-bundles", "规范化为 name.md 目录")
+                .build(app)
+                .map_err(|e| e.to_string())?,
+        )
         .separator()
         .item(&PredefinedMenuItem::about(app, Some("ResearchFusion"), None).map_err(|e| e.to_string())?)
         .separator()
@@ -5319,6 +5509,9 @@ fn main() {
             git_init,
             git_status,
             git_snapshot,
+            ensure_gitignore_cas,
+            clean_cas_artifacts,
+            normalize_bundle_dirs,
             zotero_list,
             zotero_lookup,
             zotero_import,
@@ -6140,6 +6333,61 @@ $$
         assert_eq!(target_slugs("notes/foo.md/foo.md"), vec!["foo".to_string()]);
         assert_eq!(target_slugs("literature/bar.md/bar.md"), vec!["bar".to_string()]);
         assert!(target_slugs("literature/bkp/paper.pdf").is_empty());
+    }
+
+    #[test]
+    fn clean_cas_artifacts_removes_only_our_dirs() {
+        let root = std::env::temp_dir().join(format!("rf-clean-cas-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cas_id = root.join("notes/bundle/cas/abc123");
+        fs::create_dir_all(&cas_id).unwrap();
+        fs::write(cas_id.join("status.txt"), "text").unwrap();
+        fs::write(cas_id.join("plot-1.png"), b"x").unwrap();
+        let user_cas = root.join("notes/bundle/cas/userdir");
+        fs::create_dir_all(&user_cas).unwrap();
+        fs::write(user_cas.join("keep.txt"), "keep").unwrap();
+        let rep = clean_cas_artifacts(root.to_string_lossy().to_string()).unwrap();
+        assert_eq!(rep.removed, 1);
+        assert!(!cas_id.exists());
+        assert!(user_cas.join("keep.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalize_bundle_dirs_renames_and_rewrites() {
+        let root = std::env::temp_dir().join(format!("rf-norm-bundles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let lit = root.join("literature/foo");
+        fs::create_dir_all(&lit).unwrap();
+        fs::write(lit.join("foo.md"), "# foo\n").unwrap();
+        fs::write(lit.join("foo-orig.md"), "orig").unwrap();
+        let notes = root.join("notes/my-note");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("my-note.md"), "note").unwrap();
+        fs::write(
+            root.join("project.md"),
+            "see [x](literature/foo/foo.md) and notes/my-note/my-note.md\n",
+        )
+        .unwrap();
+        let rep = normalize_bundle_dirs(root.to_string_lossy().to_string()).unwrap();
+        assert_eq!(rep.renamed.len(), 2);
+        assert!(root.join("literature/foo.md/foo.md").is_file());
+        assert!(root.join("notes/my-note.md/my-note.md").is_file());
+        let proj = fs::read_to_string(root.join("project.md")).unwrap();
+        assert!(proj.contains("literature/foo.md/foo.md"), "{proj}");
+        assert!(proj.contains("notes/my-note.md/my-note.md"), "{proj}");
+        // 规范化后：引用候选与文献元数据仍以 base 为 slug、以实际路径为主稿
+        let cands = ref_candidates(root.to_string_lossy().to_string()).unwrap();
+        assert!(cands.iter().any(|c| c.slug == "foo" && c.rel == "literature/foo.md/foo.md"));
+        assert!(cands.iter().any(|c| c.slug == "my-note" && c.rel == "notes/my-note.md/my-note.md"));
+        let metas = literature_metas(&root.to_string_lossy()).unwrap();
+        assert!(metas.iter().any(|m| m.slug == "foo"
+            && m.main_rel == "literature/foo.md/foo.md"
+            && m.fusion_rel.as_deref() == Some("literature/foo.md/foo.md")));
+        // 幂等：再跑一次无改名
+        let rep2 = normalize_bundle_dirs(root.to_string_lossy().to_string()).unwrap();
+        assert!(rep2.renamed.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

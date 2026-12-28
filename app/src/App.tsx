@@ -23,6 +23,9 @@ import {
   envRefine,
   gitInit,
   gitSnapshot,
+  ensureGitignoreCas,
+  cleanCasArtifacts,
+  normalizeBundleDirs,
   isTauri,
   loadDavConfig,
   loadLlmConfig,
@@ -588,6 +591,8 @@ export default function App() {
     for (const project of projects) {
       if (migratedRoots.current.has(project.root)) continue;
       migratedRoots.current.add(project.root);
+      // v0.13.32：老项目 .gitignore 补 cas/ 规则（CAS 产物不进 git 快照）
+      void ensureGitignoreCas(project.root).catch(() => {});
       void migrateLiteratureFusion(project.root)
         .then((changed) => {
           if (!changed) return;
@@ -959,6 +964,53 @@ export default function App() {
               setError(`自动链接失败：${errText(err)}`);
             }
           })();
+        // v0.13.32：菜单「清理 CAS 产物」——删除所有 cas/<id>/ 产物目录（图形/输出/代码）
+        else if (e.payload === "clean-cas" && activeRoot) {
+          if (window.confirm("将删除项目中所有 CAS 产物目录（图形、输出、代码）。继续？")) {
+            void cleanCasArtifacts(activeRoot)
+              .then((r) => {
+                bumpTree();
+                const size = r.bytes >= 1048576 ? `${(r.bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(r.bytes / 1024))} KB`;
+                setInfo(`已清理 ${r.removed} 个 CAS 产物目录（释放 ${size}）`);
+              })
+              .catch((err) => setError(`清理 CAS 产物失败：${errText(err)}`));
+          }
+        }
+        // v0.13.32：菜单「规范化为 name.md 目录」——可选迁移（先 git 快照，可回滚）
+        else if (e.payload === "normalize-bundles" && activeRoot) {
+          if (window.confirm("将把 literature/notes 下的目录改名为 <name>.md/ 并重写路径引用（先打 git 快照，可回滚）。继续？")) {
+            void (async () => {
+              try {
+                await gitSnapshot(activeRoot, "目录规范化前快照");
+                const r = await normalizeBundleDirs(activeRoot);
+                if (r.renamed.length) {
+                  const mapRel = (rel: string): string => {
+                    for (const [from, to] of r.renamed) {
+                      if (rel === from || rel.startsWith(`${from}/`)) return `${to}${rel.slice(from.length)}`;
+                    }
+                    return rel;
+                  };
+                  const curRel = activeFileRef.current;
+                  setRecentFiles((list) => {
+                    const next = list.map((f) => (f.root === activeRoot ? { ...f, rel: mapRel(f.rel) } : f));
+                    saveRecentFiles(next);
+                    return next;
+                  });
+                  bumpTree();
+                  const nextCur = curRel ? mapRel(curRel) : curRel;
+                  if (nextCur && curRel && nextCur !== curRel) setOpenFileReq({ rel: nextCur, n: Date.now() });
+                }
+                setInfo(
+                  r.renamed.length
+                    ? `已规范化 ${r.renamed.length} 个目录，重写 ${r.rewritten} 个文件的路径引用`
+                    : "没有需要规范化的目录",
+                );
+              } catch (err) {
+                setError(`目录规范化失败：${errText(err)}`);
+              }
+            })();
+          }
+        }
         // ⌘W 关闭当前标签页（菜单 accelerator 先于 WebView 收到按键，必须在菜单层接管）
         else if (e.payload === "close-tab") setCloseTabReq((x) => ({ n: x.n + 1 }));
         else if (e.payload === "close-window") void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().close());

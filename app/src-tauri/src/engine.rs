@@ -12838,6 +12838,10 @@ fn normalize_library_names_work(root: &str) -> Result<String, String> {
                 continue;
             }
             let slug = entry.file_name().to_string_lossy().to_string();
+            // v0.13.32：已规范化为 <slug>.md/ 的目录跳过（不把 .md 当文件后缀改名）
+            if slug.starts_with('.') || slug.to_ascii_lowercase().ends_with(".md") {
+                continue;
+            }
             lit_dirs += 1;
             let (r, _) = normalize_literature_dir(&dir, &slug)?;
             lit_renamed += r;

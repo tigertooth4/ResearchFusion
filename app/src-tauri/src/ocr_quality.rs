@@ -1249,10 +1249,16 @@ pub fn audit(root: &str, dir_rel: &str) -> Result<OcrHealth, String> {
     if !dir.is_dir() {
         return Err(format!("条目目录不存在：{dir_rel}"));
     }
-    let slug = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let slug = {
+        let raw = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        raw.strip_suffix(".md")
+            .or_else(|| raw.strip_suffix(".MD"))
+            .unwrap_or(&raw)
+            .to_string()
+    };
     let pdf_path = pick_pdf(&dir, &slug).ok_or_else(|| "条目目录里没有 PDF".to_string())?;
     let md_path = pick_markdown(&dir, &slug).ok_or_else(|| "条目目录里没有 Markdown".to_string())?;
 
@@ -1562,10 +1568,16 @@ fn strip_chrome_lines(text: &str, targets: &HashSet<String>) -> (String, u32, Ve
 /// 应用「去页眉/页脚残留」：删除最终稿里雷同于跑动页眉/页脚的独立行，然后重新质检。
 pub fn apply_chrome_fix(root: &str, dir_rel: &str) -> Result<ChromeFix, String> {
     let dir = dir_of(root, dir_rel)?;
-    let slug = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let slug = {
+        let raw = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        raw.strip_suffix(".md")
+            .or_else(|| raw.strip_suffix(".MD"))
+            .unwrap_or(&raw)
+            .to_string()
+    };
     let health = read(root, dir_rel)?.ok_or_else(|| "还没有质检报告，请先运行质检".to_string())?;
     let targets: HashSet<String> = health
         .chrome
@@ -1944,7 +1956,10 @@ mod tests {
         let health = audit(&root, &dir).expect("audit");
         println!("{}", serde_json::to_string_pretty(&health).unwrap());
         if let Ok(dir_path) = dir_of(&root, &dir) {
-            let slug = dir_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let slug = {
+                let raw = dir_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                raw.strip_suffix(".md").or_else(|| raw.strip_suffix(".MD")).unwrap_or(&raw).to_string()
+            };
             if let Some(pdf) = pick_pdf(&dir_path, &slug) {
                 if let Ok((_, texts)) = extract_pdf_text(&pdf) {
                     let sample: String = texts.first().map(|t| t.chars().take(400).collect()).unwrap_or_default();

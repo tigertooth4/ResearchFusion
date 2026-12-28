@@ -965,20 +965,24 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     if lit_root.is_dir() {
         for entry in std::fs::read_dir(&lit_root).map_err(|e| format!("读取 literature 目录失败：{e}"))? {
             let Ok(entry) = entry else { continue };
-            let slug = entry.file_name().to_string_lossy().to_string();
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            let slug = crate::bundle_base(&dir_name);
             let fusion = entry.path().join(format!("{slug}-fusion.md"));
+            let display = entry.path().join(format!("{slug}.md"));
             let legacy = entry.path().join("paper.md");
             let (name, path) = if fusion.is_file() {
                 (format!("{slug}-fusion.md"), fusion)
-            } else {
+            } else if legacy.is_file() {
                 ("paper.md".to_string(), legacy)
+            } else {
+                (format!("{slug}.md"), display)
             };
             if !path.is_file() {
                 continue;
             }
             if let Ok(md) = std::fs::read_to_string(&path) {
                 if md.contains(&format!("zotero-webdav:{clean}")) {
-                    let rel_dir = format!("literature/{slug}");
+                    let rel_dir = format!("literature/{dir_name}");
                     return Ok(ImportResult {
                         slug: slug.clone(),
                         rel_paper: format!("{rel_dir}/{name}"),
@@ -1032,11 +1036,15 @@ pub(crate) fn zotero_dav_import_work(cfg: &ZotWebConfig, root: &str, path: &str)
     };
     let slug = crate::lit_slug(&author_slug_part(&creators), &year, &title, None);
     let lit_rel = |s: &str| format!("literature/{s}");
-    if crate::proj_abs(root, &lit_rel(&slug))?.is_dir() {
-        let rel_dir = lit_rel(&slug);
+    let existing_dir = [lit_rel(&slug), lit_rel(&format!("{slug}.md"))]
+        .into_iter()
+        .find(|r| crate::proj_abs(root, r).map(|p| p.is_dir()).unwrap_or(false));
+    if let Some(rel_dir) = existing_dir {
         let dir = crate::proj_abs(root, &rel_dir)?;
         let name = if dir.join(format!("{slug}-fusion.md")).exists() {
             format!("{slug}-fusion.md")
+        } else if dir.join(format!("{slug}.md")).exists() {
+            format!("{slug}.md")
         } else {
             "paper.md".to_string()
         };
@@ -1134,11 +1142,15 @@ pub(crate) fn zotero_web_import_work(cfg: &ZotWebConfig, root: &str, key: &str) 
         data["shortTitle"].as_str().map(str::trim).filter(|s| !s.is_empty()),
     );
     let lit_rel = |s: &str| format!("literature/{s}");
-    if crate::proj_abs(root, &lit_rel(&slug))?.is_dir() {
-        let rel_dir = lit_rel(&slug);
+    let existing_dir = [lit_rel(&slug), lit_rel(&format!("{slug}.md"))]
+        .into_iter()
+        .find(|r| crate::proj_abs(root, r).map(|p| p.is_dir()).unwrap_or(false));
+    if let Some(rel_dir) = existing_dir {
         let dir = crate::proj_abs(root, &rel_dir)?;
         let name = if dir.join(format!("{slug}-fusion.md")).exists() {
             format!("{slug}-fusion.md")
+        } else if dir.join(format!("{slug}.md")).exists() {
+            format!("{slug}.md")
         } else {
             "paper.md".to_string()
         };

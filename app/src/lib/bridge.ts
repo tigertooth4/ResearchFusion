@@ -1385,6 +1385,24 @@ export async function gitSnapshot(root: string, message?: string): Promise<GitSt
   return gitStatus(root);
 }
 
+/** v0.13.32：老项目 .gitignore 幂等补 cas/ 规则（CAS 产物不进 git 快照）。 */
+export async function ensureGitignoreCas(root: string): Promise<boolean> {
+  if (isTauri) return invoke<boolean>("ensure_gitignore_cas", { root });
+  return false;
+}
+
+/** v0.13.32：清理项目内所有 CAS 产物目录（<bundle>/cas/<id>/），返回删除数与释放字节。 */
+export async function cleanCasArtifacts(root: string): Promise<{ removed: number; bytes: number }> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持清理 CAS 产物");
+  return invoke<{ removed: number; bytes: number }>("clean_cas_artifacts", { root });
+}
+
+/** v0.13.32：可选目录规范化——literature/notes 目录改名为 <name>.md/ 并重写路径引用（调用前先 git 快照）。 */
+export async function normalizeBundleDirs(root: string): Promise<{ renamed: [string, string][]; rewritten: number }> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持目录规范化");
+  return invoke<{ renamed: [string, string][]; rewritten: number }>("normalize_bundle_dirs", { root });
+}
+
 // —— 派生索引（FTS5）与 git 历史 ——
 
 export async function indexRebuild(root: string): Promise<IndexStats> {

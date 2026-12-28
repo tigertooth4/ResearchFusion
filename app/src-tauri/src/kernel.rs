@@ -1325,6 +1325,25 @@ mod tests {
         dir
     }
 
+    /// P3 真实图形捕获（需本机 python3 + matplotlib）：plot → plot-1.png
+    #[test]
+    #[ignore]
+    fn python_plot_captures_png() {
+        let dir = plot_tmp("py");
+        let d = dir.to_string_lossy().to_string();
+        let out = exec_kernel(
+            "python",
+            "import matplotlib.pyplot as plt\nplt.plot([0, 1], [0, 1])",
+            "",
+            Some(&d),
+            Some("test-py-plot"),
+            true,
+        );
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(dir.join("plot-1.png").is_file(), "应导出 plot-1.png，实际输出：{}", out.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// P3 真实图形捕获（需本机 wolframscript）：Plot → plot-1.png
     #[test]
     #[ignore]
