@@ -2620,6 +2620,14 @@ fn excerpt_for_ref(text: &str, slug: &str) -> String {
     lines[start..=end.min(start + 11)].join("\n")
 }
 
+/// bundle 目录名 → base（去尾部 .md，兼容 <name>.md/ 新目录与 <name>/ 旧目录）。
+pub(crate) fn bundle_base(dir: &str) -> String {
+    dir.strip_suffix(".md")
+        .or_else(|| dir.strip_suffix(".MD"))
+        .unwrap_or(dir)
+        .to_string()
+}
+
 /// 目标 rel 的可被 @ 引用的 slug 集合。
 fn target_slugs(rel: &str) -> Vec<String> {
     let lower = rel.to_lowercase();
@@ -2631,13 +2639,13 @@ fn target_slugs(rel: &str) -> Vec<String> {
         && parts[0] == "literature"
         && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
     {
-        return vec![parts[1].to_string()];
+        return vec![bundle_base(parts[1])];
     }
     if parts.len() == 3
         && parts[0] == "notes"
         && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
     {
-        return vec![parts[1].to_string()];
+        return vec![bundle_base(parts[1])];
     }
     rel.rsplit('/')
         .next()
@@ -6128,6 +6136,9 @@ $$
         assert_eq!(target_slugs("literature/bkp/paper.md"), vec!["bkp".to_string()]);
         assert_eq!(target_slugs("notes/20261113-2131/note.md"), vec!["20261113-2131".to_string()]);
         assert_eq!(target_slugs("drafts/idea.md"), vec!["idea".to_string()]);
+        // v0.13.31：新建 <name>.md/ 目录与同名 md → slug 去 .md
+        assert_eq!(target_slugs("notes/foo.md/foo.md"), vec!["foo".to_string()]);
+        assert_eq!(target_slugs("literature/bar.md/bar.md"), vec!["bar".to_string()]);
         assert!(target_slugs("literature/bkp/paper.pdf").is_empty());
     }
 

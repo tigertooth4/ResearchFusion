@@ -418,6 +418,25 @@ function casFenceCodeStart(text: string, lang: string, code: string, ordinal: nu
   return fences[Math.min(ordinal, fences.length - 1)].pos;
 }
 
+/** 定位 CAS 围栏结束（闭合 ``` 行尾）偏移，供插入产物引用紧跟围栏之后。 */
+function casFenceInsertPos(text: string, lang: string, code: string, ordinal: number): number | null {
+  const re = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
+  const norm = (s: string) => s.replace(/\s+$/g, "").trim();
+  const target = norm(code);
+  const kid = kernelForLang(lang)?.id ?? lang;
+  const fences: { end: number; lang: string; code: string }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const l = m[1].trim().toLowerCase();
+    if (!isCasLang(l)) continue;
+    fences.push({ end: m.index + m[0].length, lang: l, code: m[2] });
+  }
+  if (!fences.length) return null;
+  const matches = fences.filter((f) => norm(f.code) === target && (kernelForLang(f.lang)?.id ?? f.lang) === kid);
+  if (matches.length >= 1) return matches[Math.min(ordinal, matches.length - 1)].end;
+  return fences[Math.min(ordinal, fences.length - 1)].end;
+}
+
 /** @ 补全的运行时上下文：组件渲染时注入，模块函数调用时读取（避开闭包陈旧值） */
 const atCtx = {
   root: "",
@@ -2612,6 +2631,41 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     pane.addEventListener("dblclick", onDblClick);
     return () => pane.removeEventListener("dblclick", onDblClick);
   }, [activateView]);
+
+  // 产物「插入」：把 ![](cas/<id>/plot-N.png)（或视频链接）追加到对应 CAS 围栏之后的正文。
+  useEffect(() => {
+    const onInsert = (e: Event) => {
+      const d = (e as CustomEvent<{ rel?: string; lang?: string; code?: string; mdImage?: string; isVideo?: boolean }>).detail;
+      if (!d || !d.lang || !d.code || !d.mdImage) return;
+      if (d.rel && d.rel !== active) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const text = view.state.doc.toString();
+      let ordinal = 0;
+      const pane = paneRef.current;
+      if (pane) {
+        const blocks = Array.from(pane.querySelectorAll<HTMLElement>(".cas-block"));
+        const idx = blocks.findIndex(
+          (b) =>
+            (b.getAttribute("data-cas-lang") ?? "").toLowerCase() === d.lang!.toLowerCase() &&
+            (b.querySelector(".cas-code code")?.textContent ?? "") === d.code,
+        );
+        if (idx >= 0) ordinal = idx;
+      }
+      const pos = casFenceInsertPos(text, d.lang, d.code, ordinal);
+      if (pos == null) return;
+      const insert = d.isVideo ? `\n\n[视频](${d.mdImage})\n` : `\n\n![](${d.mdImage})\n`;
+      view.dispatch({ changes: { from: pos, insert }, selection: { anchor: pos + insert.length } });
+      // 立即刷新当前渲染视图（连续/分页/预览各自的状态；代码模式无需刷）
+      const updated = view.state.doc.toString();
+      if (notionOnRef.current) setNotionMd(updated);
+      if (readModeRef.current || compareOnRef.current) setReadMd(updated);
+      if (previewOnRef.current) setPreviewDoc(renderPreviewDoc(updated));
+    };
+    window.addEventListener("rf-cas-insert-artifact", onInsert);
+    return () => window.removeEventListener("rf-cas-insert-artifact", onInsert);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
 
   // —— Notion 式可编辑渲染面 ——
   /** 渲染面正文 → Markdown 回写 CodeMirror（单一事实源；脏标记/自动保存沿用原管线） */

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createProposal, projList, projRead, projWrite } from "../lib/bridge";
 import type { FsItem } from "../lib/types";
-import { isLiteratureDisplayRel, isOrigMd } from "../lib/bundleNames";
+import { bundleBase, isLiteratureDisplayRel, isOrigMd } from "../lib/bundleNames";
 import {
   MATRIX_COLUMNS,
   MATRIX_END,
@@ -68,7 +68,7 @@ export default function TopicMatrixPanel({ root, onClose }: { root: string; onCl
       for (const f of files) {
         const m = f.rel.match(/^literature\/([^/]+)\/([^/]+)\.md$/i);
         if (!m) continue;
-        const slug = m[1];
+        const slug = bundleBase(m[1]);
         if (isOrigMd(f.name)) continue;
         if (!srel[slug] || isLiteratureDisplayRel(f.rel)) srel[slug] = f.rel;
       }

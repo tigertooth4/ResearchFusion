@@ -1712,6 +1712,8 @@ a.xref { text-decoration: none; }
 }
 .cas-result[data-status="error"] { color: var(--rf-color-error); }
 .cas-result[data-status="cancelled"] { color: var(--rf-color-warning); }
+.cas-result.cas-matrix { font: inherit; text-align: center; overflow-x: auto; }
+.cas-result.cas-matrix .katex-display { margin: 0; }
 .cas-media {
   display: flex; flex-wrap: wrap; gap: 10px;
   padding: 10px 12px;
@@ -1725,6 +1727,29 @@ a.xref { text-decoration: none; }
   background: var(--bg);
   display: block;
 }
+.cas-media-fig { margin: 0; display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+.cas-media-cap { display: flex; align-items: center; gap: 8px; font: 400 10px/1.4 var(--rf-font-sans); color: var(--ink-tertiary, var(--ink-secondary)); }
+.cas-media-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cas-media-insert {
+  font: 500 11px/1.3 var(--rf-font-sans);
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: var(--rf-radius-sm);
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.cas-media-insert:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.cas-artifact-code {
+  width: 100%;
+  border: 1px solid var(--hairline, var(--paper-hairline));
+  border-radius: var(--rf-radius-sm);
+  background: var(--bg);
+  font: 400 12px/1.5 var(--rf-font-sans);
+  color: var(--ink);
+}
+.cas-artifact-code > summary { cursor: pointer; padding: 4px 8px; font-size: 11px; color: var(--ink-secondary); }
+.cas-artifact-code > pre { margin: 0; padding: 6px 10px; border-top: 1px solid var(--hairline, var(--paper-hairline)); overflow-x: auto; white-space: pre-wrap; word-break: break-word; font: 400 11.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
 /* —— CAS 卡片底部临时 AI 对话（对标 TinyTalk BlockChat）—— */
 .cas-chat-foot {

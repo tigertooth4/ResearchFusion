@@ -598,18 +598,26 @@ struct ProjectRepository {
     }
 
     /// v0.6.0：@引文本地解析——literature/<slug>/ 下的主文稿；
-    /// v0.8.2：优先 <slug>-fusion.md（融合稿），旧 paper.md 兜底，再退第一个 .md
+    /// v0.13.31：与桌面统一——显示稿 <base>.md（base=目录名去 .md），兼容旧 -fusion/paper；排除 -orig；
+    /// 目录既可能是 literature/<slug> 也可能是 literature/<slug>.md。
     func citePaper(project: ResearchProject, slug: String) throws -> FileNode? {
         let root = try rootURL(for: project)
-        let relDir = "literature/\(slug)"
-        let dir = root.appendingPathComponent(relDir)
         var isDirectory: ObjCBool = false
+        var dir = root.appendingPathComponent("literature/\(slug).md")
+        if !(fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory) && isDirectory.boolValue) {
+            dir = root.appendingPathComponent("literature/\(slug)")
+        }
         guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        let relDir = "literature/\(dir.lastPathComponent)"
         guard let names = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return nil }
-        let mds = names.filter { $0.hasSuffix(".md") && !$0.hasPrefix(".") }
-        let fusion = "\(slug)-fusion.md"
-        guard let name = mds.first(where: { $0 == fusion })
+        let dirName = dir.lastPathComponent
+        let dirBase = dirName.hasSuffix(".md") ? String(dirName.dropLast(3)) : dirName
+        let mds = names.filter { $0.hasSuffix(".md") && !$0.hasPrefix(".") && !$0.hasSuffix("-orig.md") }
+        let legacyFusion = "\(dirBase)-fusion.md"
+        let display = "\(dirBase).md"
+        guard let name = mds.first(where: { $0 == legacyFusion })
             ?? mds.first(where: { $0 == "paper.md" })
+            ?? mds.first(where: { $0 == display })
             ?? mds.sorted().first else { return nil }
         return FileNode(relativePath: "\(relDir)/\(name)", name: name, isDirectory: false, children: nil)
     }

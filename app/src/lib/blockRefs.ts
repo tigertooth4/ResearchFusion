@@ -9,6 +9,7 @@
 import { fenceKind, bareCloseCols, BLOCK_KINDS } from "./fenceParse";
 import { ENV_PREFIX, matchBlockStart, envBlockEnd } from "./fenceParse";
 import { isLiteratureDisplayRel } from "./bundleNames";
+import { bundleBase } from "./bundleNames";
 import { projList, projRead } from "./bridge";
 import type { FsItem } from "./types";
 import { renderMdHtml } from "./markdownRender";
@@ -33,7 +34,7 @@ export interface BlockLabelInfo {
 /** rel → 限定名：论文显示/融合主稿（<base>.md，兼容旧 -fusion/paper）用 slug，其余用 rel */
 export function qualOfRel(rel: string): string {
   const m = rel.match(/^literature\/([^/]+)\//i);
-  return m && isLiteratureDisplayRel(rel) ? m[1] : rel;
+  return m && isLiteratureDisplayRel(rel) ? bundleBase(m[1]) : rel;
 }
 
 /**

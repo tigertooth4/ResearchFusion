@@ -12550,6 +12550,14 @@ fn normalize_note_dir(dir: &Path, short_override: Option<&str>) -> Result<NoteNo
     if old_name.is_empty() {
         return Ok(NoteNorm { changed, touched, dir: dir.to_path_buf(), md: None, pdf: None });
     }
+    // v0.13.31：新建 bundle 目录以 <name>.md 结尾（内层同名 <name>.md，已是新规范）——不再按日期重命名。
+    if old_name.to_ascii_lowercase().ends_with(".md") {
+        let md = {
+            let p = dir.join(&old_name);
+            if p.is_file() { Some(p) } else { None }
+        };
+        return Ok(NoteNorm { changed: 0, touched: 0, dir: dir.to_path_buf(), md, pdf: None });
+    }
     // 主 md：<目录>.md → note.md（旧） → 其它普通 md
     let mut md_names: Vec<String> = vec![format!("{old_name}.md"), "note.md".into(), "note-ocr.md".into()];
     let mut others: Vec<String> = fs::read_dir(dir)

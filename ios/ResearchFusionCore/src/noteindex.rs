@@ -290,6 +290,14 @@ fn excerpt_for_ref(text: &str, slug: &str) -> String {
     lines[start..=end.min(start + 11)].join("\n")
 }
 
+/// 目录名 → bundle base（去尾部 .md，兼容 <name>.md/ 新目录）。
+fn dir_base(dir: &str) -> String {
+    dir.strip_suffix(".md")
+        .or_else(|| dir.strip_suffix(".MD"))
+        .unwrap_or(dir)
+        .to_string()
+}
+
 /// 目标 rel 的可被 @ 引用的 slug 集合。
 fn target_slugs(rel: &str) -> Vec<String> {
     let lower = rel.to_lowercase();
@@ -301,13 +309,13 @@ fn target_slugs(rel: &str) -> Vec<String> {
         && parts[0] == "literature"
         && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
     {
-        return vec![parts[1].to_string()];
+        return vec![dir_base(parts[1])];
     }
     if parts.len() == 3
         && parts[0] == "notes"
         && (parts[2].ends_with(".md") || parts[2].ends_with(".MD"))
     {
-        return vec![parts[1].to_string()];
+        return vec![dir_base(parts[1])];
     }
     rel.rsplit('/')
         .next()

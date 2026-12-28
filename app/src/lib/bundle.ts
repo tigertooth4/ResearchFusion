@@ -66,8 +66,10 @@ export function bundleInfo(item: FsItem): BundleInfo {
   const top = item.rel.split("/")[0];
   const kind: BundleInfo["kind"] = top === "literature" ? "literature" : top === "notes" ? "note" : "generic";
 
-  // notes/26-11-13-0930-标题 → 卡片隐去日期前缀（yy-mm-dd- / 旧 YYMMDD-）
-  const displayName = kind === "note" ? item.name.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : item.name;
+  // notes/26-11-13-0930-标题 → 卡片隐去日期前缀（yy-mm-dd- / 旧 YYMMDD-）；
+  // v0.13.31：目录名 <name>.md/ 时先剥 .md 后缀显示
+  const baseName = bundleBase(item.name);
+  const displayName = kind === "note" ? baseName.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : baseName;
 
   return {
     rel: item.rel,

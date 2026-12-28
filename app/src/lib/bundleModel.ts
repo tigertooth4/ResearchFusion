@@ -235,8 +235,9 @@ function itemNode(item: FsItem, parentRel: string): BundleNode {
 
   const visualFacet = facets.find((f) => f.kind !== "markdown") ?? facets[0] ?? null;
   const defaultFacet = facets.find((f) => f.kind === "markdown") ?? facets[0] ?? null;
-  // v0.12.26：隐去日期前缀（yy-mm-dd- / 旧 YYMMDD- / YYYYMMDD-）
-  const displayName = kind === "note" ? item.name.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : item.name;
+  // v0.12.26：隐去日期前缀（yy-mm-dd- / 旧 YYMMDD- / YYYYMMDD-）；v0.13.31 目录 <name>.md/ 先剥 .md
+  const baseName = bundleBase(item.name);
+  const displayName = kind === "note" ? baseName.replace(/^(?:\d{2}-\d{2}-\d{2}|\d{6}|\d{8})-/, "") : baseName;
 
   return {
     rel: item.rel,

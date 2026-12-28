@@ -251,6 +251,14 @@ fn is_media_artifact(name: &str) -> bool {
         .any(|e| n.ends_with(e))
 }
 
+/// 产物目录内内核写出的代码/文本产物（展示用；不含 output/status/artifacts 控制文件）。
+fn is_code_artifact(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".wl", ".wls", ".nb", ".py", ".m", ".sage", ".spad", ".sh", ".js", ".ts", ".c", ".cpp", ".java", ".ti"]
+        .iter()
+        .any(|e| n.ends_with(e))
+}
+
 /// 内核可用性探测结果：resolved 为自动解析后的可执行路径，exists 表示是否找到。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -762,12 +770,24 @@ fn wrap_sage_capture(code: &str) -> String {
     lines.join("\n")
 }
 
-fn exec_python(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
-    let wrapped = wrap_python(code);
+fn exec_python(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
+    let wrapped = if capture { wrap_python_capture(code) } else { wrap_python(code) };
     match run_process_at(resolved, &["-I", "-c", wrapped.as_str()], None, Duration::from_secs(60), cwd, exec_key) {
         Ok(out) => plain_output(&out),
         Err(e) => KernelOutput::error(e),
     }
+}
+
+/// P3：Python/SymPy 图形捕获——强制 matplotlib 无头 Agg 后端（须在 pyplot 导入前），
+/// 执行后若有图窗则 savefig 成 plot-N.png（写入 cwd = cas/<id>/）；无 matplotlib/无图静默。
+fn wrap_python_capture(code: &str) -> String {
+    let mut out = String::new();
+    out.push_str("try:\n    import matplotlib\n    matplotlib.use('Agg')\nexcept Exception:\n    pass\n");
+    out.push_str(&wrap_python(code));
+    out.push_str(
+        "\ntry:\n    import matplotlib.pyplot as _rf_plt\n    for _rf_i, _rf_num in enumerate(_rf_plt.get_fignums()):\n        _rf_plt.figure(_rf_num)\n        _rf_plt.savefig(f'plot-{_rf_i+1}.png', bbox_inches='tight')\nexcept Exception:\n    pass\n",
+    );
+    out
 }
 
 fn exec_octave(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
@@ -893,7 +913,7 @@ fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: 
     let cwd_ref = cwd_path.as_deref();
     match id {
         "wolfram" => exec_wolfram(lang, code, path, cwd, exec_key, capture),
-        "python" => exec_python(code, &resolved, cwd_ref, exec_key),
+        "python" => exec_python(code, &resolved, cwd_ref, exec_key, capture),
         "octave" => exec_octave(code, &resolved, cwd_ref, exec_key, capture),
         "fricas" => exec_fricas(code, &resolved, cwd_ref, exec_key),
         "sagemath" => exec_sagemath(code, &resolved, &expand_home(path), cwd_ref, exec_key, capture),
@@ -962,7 +982,7 @@ pub async fn kernel_exec(
                     .map(|rd| {
                         rd.flatten()
                             .filter_map(|e| e.file_name().into_string().ok())
-                            .filter(|n| is_media_artifact(n))
+                            .filter(|n| is_media_artifact(n) || is_code_artifact(n))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1276,6 +1296,26 @@ mod tests {
         let out = exec_kernel("sage", "factor(x^2 - 1)", "", None, Some("test-sage-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert!(out.text.contains("(x + 1)") && out.text.contains("(x - 1)"), "实际：{}", out.text);
+    }
+
+    #[test]
+    fn wrap_capture_variants() {
+        // Python 图形捕获：前置 Agg 后端 + 末尾 savefig，且保留末行裸表达式回显
+        let py = wrap_python_capture("x = 1");
+        assert!(py.contains("matplotlib.use('Agg')"));
+        assert!(py.contains("savefig("));
+        let py2 = wrap_python_capture("2+2");
+        assert!(py2.contains("print(2+2)"));
+        // Sage 捕获：末个裸表达式包 try 保存/回退 print
+        let sg = wrap_sage_capture("plot(sin(x))");
+        assert!(sg.contains("_rf = (plot(sin(x)))"));
+        assert!(sg.contains("_rf.save('plot-1.png')"));
+        assert!(sg.contains("print(_rf)"));
+        // 产物分类
+        assert!(is_media_artifact("plot-1.png") && is_media_artifact("anim-1.gif") && is_media_artifact("clip.mp4"));
+        assert!(!is_media_artifact("code.wl"));
+        assert!(is_code_artifact("code.wl") && is_code_artifact("gen.py") && is_code_artifact("x.m"));
+        assert!(!is_code_artifact("output.txt"));
     }
 
     fn plot_tmp(tag: &str) -> std::path::PathBuf {

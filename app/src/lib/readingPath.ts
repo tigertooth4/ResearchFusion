@@ -1,5 +1,5 @@
 import type { FsItem } from "./types";
-import { pickDisplayMd } from "./bundleNames";
+import { bundleBase, pickDisplayMd } from "./bundleNames";
 
 /** v0.13.2（Phase 2 / 3.3）：阅读路径与先修依赖图的纯数据函数。 */
 export const READING_EDGE_KINDS = ["prerequisite", "extends", "contradicts", "compares"] as const;
@@ -49,7 +49,8 @@ export function readingNodesFromTree(tree: FsItem[]): ReadingNode[] {
     const files = (dir.children ?? []).filter((f) => f.kind === "file" && f.rel.toLowerCase().endsWith(".md"));
     const main = pickDisplayMd(files, dir.name);
     if (!main) continue;
-    nodes.push({ slug: dir.name, title: dir.name, paperRel: main.rel });
+    const base = bundleBase(dir.name);
+    nodes.push({ slug: base, title: base, paperRel: main.rel });
   }
   return nodes;
 }
