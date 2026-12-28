@@ -8,6 +8,7 @@
 //     这样失败后的同 key 60s 冷却不会挡住「改代码立刻重跑」，去重由前端 running 守卫负责。
 //  4) 切标签/块删除时清理状态并取消仍在跑的子进程，避免孤儿内核进程。
 import { kernelExec, kernelKill, listJobs, cancelJob, type KernelOutput } from "./bridge";
+import { disposeChat } from "./casChat";
 
 export type CasStatus = "idle" | "running" | "done" | "error" | "cancelled";
 
@@ -106,6 +107,7 @@ function cleanupKey(key: string): void {
   killed.delete(key);
   states.delete(key);
   listeners.delete(key);
+  disposeChat(key);
 }
 
 /**

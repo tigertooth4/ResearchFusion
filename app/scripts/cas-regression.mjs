@@ -135,7 +135,16 @@ try {
   const emptyHtml = desk.renderMdHtml("```wolfram\n```");
   check("boundary: 空 CAS 块成岛且代码为空", emptyHtml.includes("cas-block") && /<pre class="cas-code"><code><\/code><\/pre>/.test(emptyHtml));
   const unclosed = desk.renderMdHtml("```wolfram\n2+2");
-  check("boundary: 未闭合 fence 不崩溃且保留代码", typeof unclosed === "string" && unclosed.includes("2+2"));
+  check("boundary: 未闭合 fence 不崩溃且保留代码", typeof unclosed === "string" && unclosed.replace(/<[^>]+>/g, "").includes("2+2"));
+
+  // TinyTalk 卡片结构：每块一个头部（语言标签 + 运行按钮挂载点），代码语法高亮，输出区常驻。
+  check("card: 头部数量与 CAS 块一致", count(html, /class="cas-head"/g) === actual.casBlocks);
+  check("card: 运行按钮挂载点与 CAS 块一致", count(html, /data-cas-actions/g) === actual.casBlocks);
+  check("card: 语言标签大写呈现", html.includes('class="cas-lang" data-kernel="wolfram">WOLFRAM</span>'));
+  check("card: 语言标签按内核着色（python→python）", html.includes('data-kernel="python">PYTHON</span>'));
+  check("card: 非空代码语法高亮（数字 tok-number）", desk.renderMdHtml("```wolfram\n2 + 2\n```").includes('class="tok-number"'));
+  check("card: 高亮不破坏代码原文（textContent 还原）", /<code>.*2.*\+.*2.*<\/code>/s.test(desk.renderMdHtml("```wolfram\n2 + 2\n```")));
+  check("card: 空块不高亮（无 tok- span）", !emptyHtml.includes("tok-"));
 
   process.exitCode = failures.length || checks.some((ok) => !ok) ? 1 : 0;
 } finally {

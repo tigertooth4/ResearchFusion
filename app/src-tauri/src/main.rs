@@ -5287,6 +5287,7 @@ fn main() {
             kernel::kernel_exec,
             kernel::kernel_kill,
             kernel::kernel_detect,
+            kernel::cas_block_chat,
             proj_create,
             proj_exists,
             proj_list,

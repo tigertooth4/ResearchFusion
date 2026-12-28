@@ -1,10 +1,10 @@
-// CAS 块注水（P1 / C2/C3 共用）：遍历渲染容器里的 .cas-block，按文档顺序 reconcile 稳定键，
-// 给每块输出区 createRoot 挂载 CasBlockControls。返回 Root[] 由调用方在重注水/切标签前 unmount。
-// 预览面（EditorPane）与阅读面（paper.postProcessPaper）传同一 casScope(root, rel)，键与状态跨视图一致。
+// CAS 块注水（TinyTalk 卡片式）：遍历渲染容器里的 .cas-block，按文档顺序 reconcile 稳定键，
+// 每块挂两个 root——头部 [data-cas-actions]（运行/停止）与底部 .cas-output（结果 + 临时 AI 对话）。
+// 返回 Root[] 由调用方在重注水/切标签前 unmount。预览面与阅读面传同一 casScope(root, rel)，键与状态跨视图一致。
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { assignCasKeys, casScope } from "./casBlocks";
-import { CasBlockControls } from "../components/CasBlock";
+import { CasRunButton, CasOutput } from "../components/CasBlock";
 
 /** 注水容器内全部 CAS 块；无块时返回空数组（不触碰键池）。内核路径由组件运行时读设置，不在此传入。 */
 export function hydrateCasBlocks(container: HTMLElement, root: string, rel: string): Root[] {
@@ -19,11 +19,19 @@ export function hydrateCasBlocks(container: HTMLElement, root: string, rel: stri
   blocks.forEach((b, i) => {
     const key = keys[i];
     b.setAttribute("data-cas-key", key);
+    const props = { blockKey: key, root, rel, lang: inputs[i].lang, code: inputs[i].code };
+    const actions = b.querySelector<HTMLElement>("[data-cas-actions]");
+    if (actions) {
+      const r = createRoot(actions);
+      r.render(createElement(CasRunButton, props));
+      roots.push(r);
+    }
     const out = b.querySelector<HTMLElement>(".cas-output");
-    if (!out) return;
-    const r = createRoot(out);
-    r.render(createElement(CasBlockControls, { blockKey: key, root, rel, lang: inputs[i].lang, code: inputs[i].code }));
-    roots.push(r);
+    if (out) {
+      const r = createRoot(out);
+      r.render(createElement(CasOutput, props));
+      roots.push(r);
+    }
   });
   return roots;
 }

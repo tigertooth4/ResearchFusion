@@ -9,7 +9,8 @@ import markedKatex from "marked-katex-extension";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { imageDataUrl, isMobileReader } from "./bridge";
-import { isCasLang } from "./kernels";
+import { isCasLang, kernelForLang } from "./kernels";
+import { highlightCas } from "./casHighlight";
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.76：启发式环境段落提升（连续阅读视图与分页视图块样式一致）
 import { promoteEnvBlocks, stripEnvLead } from "./envBlocks";
@@ -38,17 +39,22 @@ marked.use({
     html({ text }: { text: string }) {
       return markRawHtmlMathContainers(text);
     },
-    // CAS 代码块（Wolfram 等）：命中内核语言标记时输出结构化占位（代码预览 + 输出区），
-    // 运行按钮/结果由渲染后注水挂载；非 CAS 语言 return false 交回 marked 默认渲染。
+    // CAS 代码块（Wolfram 等）：命中内核语言标记时输出 TinyTalk 式卡片占位——
+    // 头部（语言标签 + 运行按钮挂载点）→ 高亮代码 → 输出区（结果 + 临时 AI 对话挂载点）。
+    // 运行/结果/对话由渲染后注水挂载；非 CAS 语言 return false 交回 marked 默认渲染。
     code({ text, lang }: { text: string; lang?: string | null }) {
       const l = (lang ?? "").trim().toLowerCase();
       // iOS 阅读器（isMobileReader）与缩略图（thumbDegrade）不做交互：交回 marked 默认代码块。
       if (!isCasLang(l) || isMobileReader || thumbDegrade) return false;
-      const body = text ?? "";
+      // 裁掉围栏内首尾空行（` ```lang\n\ncode\n\n``` ` 常由回写/粘贴带入）：渲染与回写都不留多余空行。
+      const body = (text ?? "").replace(/^(?:[ \t]*\r?\n)+/, "").replace(/(?:\r?\n[ \t]*)+$/, "");
       const safeLang = l.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      const kid = kernelForLang(l)?.id ?? l;
       return (
         `<div class="cas-block" data-cas-lang="${safeLang}" data-cas-key="${casBlockKey(l, body)}" contenteditable="false">` +
-        `<pre class="cas-code"><code>${escapeHtmlText(body)}</code></pre>` +
+        `<div class="cas-head"><span class="cas-lang" data-kernel="${kid}">${escapeHtmlText(l.toUpperCase())}</span>` +
+        `<span class="cas-head-actions" data-cas-actions></span></div>` +
+        `<pre class="cas-code"><code>${highlightCas(body, l)}</code></pre>` +
         `<div class="cas-output" data-cas-output></div>` +
         `</div>`
       );

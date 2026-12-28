@@ -24,6 +24,7 @@ import { bindBlockRefChips, bumpBlockIndex, findBlockAnchorEl, hlLabelPass, bloc
 import { emitOcrDone } from "../lib/proofreadBus";
 import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
 import { casScope, disposeCasScope } from "../lib/casBlocks";
+import { isCasLang, kernelForLang } from "../lib/kernels";
 import type { Root } from "react-dom/client";
 import {
   closeAtPopup,
@@ -395,6 +396,25 @@ function renderPreviewDoc(text: string): { bodyHtml: string } {
       `${pre}<span class="md-mention">@${slug}${label ?? ""}</span>`,
   );
   return { bodyHtml: html };
+}
+
+/** 在源码里定位 CAS 围栏的代码起始偏移：优先按 lang+代码内容唯一匹配，多块同码按序号取，兜底按序号。 */
+function casFenceCodeStart(text: string, lang: string, code: string, ordinal: number): number | null {
+  const re = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
+  const norm = (s: string) => s.replace(/\s+$/g, "").trim();
+  const target = norm(code);
+  const kid = kernelForLang(lang)?.id ?? lang;
+  const fences: { pos: number; lang: string; code: string }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const l = m[1].trim().toLowerCase();
+    if (!isCasLang(l)) continue;
+    fences.push({ pos: m.index + 3 + m[1].length + 1, lang: l, code: m[2] });
+  }
+  if (!fences.length) return null;
+  const matches = fences.filter((f) => norm(f.code) === target && (kernelForLang(f.lang)?.id ?? f.lang) === kid);
+  if (matches.length >= 1) return matches[Math.min(ordinal, matches.length - 1)].pos;
+  return fences[Math.min(ordinal, fences.length - 1)].pos;
 }
 
 /** @ 补全的运行时上下文：组件渲染时注入，模块函数调用时读取（避开闭包陈旧值） */
@@ -2053,6 +2073,19 @@ function NotionPage({
     if (element) void hydrateImages(element, root, rel);
   }, [page.bodyHtml, root, rel]);
 
+  // CAS 代码块注水：连续阅读面 .cas-block 挂运行/停止 + 输出 + 临时 AI 对话，
+  // 与预览/分页同 casScope(root, rel) 共享键池/状态。scope 清理由 EditorPane 中央效应负责。
+  const casRootsRef = useRef<Root[]>([]);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    unmountCasRoots(casRootsRef.current);
+    casRootsRef.current = hydrateCasBlocks(el, root, rel);
+    return () => {
+      unmountCasRoots(casRootsRef.current);
+    };
+  }, [page.bodyHtml, root, rel]);
+
   // v0.11.72：块引用 chip 绑定/悬停浮窗/点击跳转（正文渲染后注入，幂等）
   // v0.11.76：正文参考文献条目索引（[@ref-1] 悬停浮窗用：key → 条目文本）
   const citeEntries = useMemo(() => {
@@ -2549,6 +2582,35 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     }, 120);
     return () => clearInterval(tm);
   }, [previewOn, readMode, compareOn, scrollElOf]);
+
+  // 双击 CAS 卡片（代码区/语言标签）→ 切代码模式并把光标定位到对应 ```lang 围栏。
+  // 单击不拦截（仍可选中文本）；运行按钮/对话区/输出区的双击不触发跳转。
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const onDblClick = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      const block = t.closest<HTMLElement>(".cas-block");
+      if (!block) return;
+      if (t.closest(".cas-head-actions, .cas-chat, .cas-result, button, input, a")) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const lang = (block.getAttribute("data-cas-lang") ?? "").trim();
+      const code = block.querySelector(".cas-code code")?.textContent ?? "";
+      const blocks = Array.from(pane.querySelectorAll<HTMLElement>(".cas-block"));
+      const ordinal = Math.max(0, blocks.indexOf(block));
+      const pos = casFenceCodeStart(view.state.doc.toString(), lang, code, ordinal);
+      if (pos == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activateView("code");
+      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      view.focus();
+    };
+    pane.addEventListener("dblclick", onDblClick);
+    return () => pane.removeEventListener("dblclick", onDblClick);
+  }, [activateView]);
 
   // —— Notion 式可编辑渲染面 ——
   /** 渲染面正文 → Markdown 回写 CodeMirror（单一事实源；脏标记/自动保存沿用原管线） */

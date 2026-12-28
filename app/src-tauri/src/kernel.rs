@@ -906,6 +906,53 @@ pub fn kernel_detect(id: String, path: String) -> KernelDetect {
     KernelDetect { exists: Path::new(&resolved).exists(), resolved, path }
 }
 
+/// 单个 CAS 代码块的临时 AI 对话：把代码 + 最近一次运行输出作为上下文，就用户提问作答。
+/// 复用 engine::openai_chat（Rust 侧发请求，避开 WebView CORS/混合内容限制）；非流式。
+/// history 为旧→新的 {role, content} 列表，仅取最近 8 条控制上下文长度。
+#[tauri::command]
+pub async fn cas_block_chat(
+    base_url: String,
+    api_key: String,
+    model: String,
+    lang: String,
+    code: String,
+    output: String,
+    history: Vec<serde_json::Value>,
+    question: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut messages: Vec<serde_json::Value> = Vec::new();
+        messages.push(serde_json::json!({
+            "role": "system",
+            "content": "你是 ResearchFusion 的 CAS 代码助手。用户会就一个可运行的计算代码块（Wolfram / Python SymPy / GNU Octave / FriCAS / SageMath）提问。请结合给出的代码与运行输出，用简洁中文解释数学含义、推导结果、排查错误或给出改进建议。回答可用 Markdown 与 LaTeX（$...$ / $$...$$）。不要编造未给出的运行输出。"
+        }));
+        let out_desc = if output.trim().is_empty() { "（尚未运行或无输出）".to_string() } else { output };
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": format!("当前代码块（语言：{lang}）：\n```{lang}\n{code}\n```\n最近一次运行输出：\n{out_desc}")
+        }));
+        messages.push(serde_json::json!({
+            "role": "assistant",
+            "content": "好的，我已了解这段代码及其输出，请提问。"
+        }));
+        let start = history.len().saturating_sub(8);
+        for h in &history[start..] {
+            messages.push(h.clone());
+        }
+        messages.push(serde_json::json!({ "role": "user", "content": question }));
+        let (content, _finish) = crate::engine::openai_chat(
+            &base_url,
+            &api_key,
+            &model,
+            serde_json::Value::Array(messages),
+            2048,
+        )?;
+        Ok(content)
+    })
+    .await
+    .map_err(|e| format!("AI 对话任务异常：{e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

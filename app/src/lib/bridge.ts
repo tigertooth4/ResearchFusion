@@ -1572,6 +1572,33 @@ export async function kernelDetect(id: string, path: string): Promise<KernelDete
   return { path, resolved: "", exists: false };
 }
 
+/** 单个 CAS 代码块的临时 AI 对话请求参数。history 旧→新，仅取最近若干条。 */
+export interface CasBlockChatReq {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  lang: string;
+  code: string;
+  output: string;
+  history: { role: string; content: string }[];
+  question: string;
+}
+
+/** 就某个 CAS 代码块（代码 + 输出上下文）向 LLM 提问，返回回答文本。Rust 侧发请求避开 CORS。 */
+export async function casBlockChat(req: CasBlockChatReq): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持 AI 对话");
+  return invoke<string>("cas_block_chat", {
+    baseUrl: req.baseUrl,
+    apiKey: req.apiKey,
+    model: req.model,
+    lang: req.lang,
+    code: req.code,
+    output: req.output,
+    history: req.history,
+    question: req.question,
+  });
+}
+
 /**
  * v0.11.40：手写导入支持 多张图片 或 扫描 PDF——系统对话框（Rust）选文件后按类型分流：
  * 图片走原管线（按拍摄时间分组）；PDF 由 pdf.js 逐页渲染为 JPEG（长边≈2200、短边≥736、≤4x），
