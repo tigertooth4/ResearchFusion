@@ -225,20 +225,30 @@ pub fn output_text(out: &Output) -> String {
 // ——— Wolfram 内核适配（P1：纯文本输出；图形导出留待后续阶段）———
 
 /// 内核执行结果：type=text 正常输出，type=error 错误（前端在输出区原位展示，不抛异常）。
+/// artifacts：本次执行落入 cas/<id>/ 的媒体产物（项目相对路径，png/gif/mp4 等），供卡片内展示。
 #[derive(Serialize)]
 pub struct KernelOutput {
     #[serde(rename = "type")]
     pub kind: String,
     pub text: String,
+    pub artifacts: Vec<String>,
 }
 
 impl KernelOutput {
     fn text(t: String) -> Self {
-        Self { kind: "text".into(), text: t }
+        Self { kind: "text".into(), text: t, artifacts: Vec::new() }
     }
     fn error(t: String) -> Self {
-        Self { kind: "error".into(), text: t }
+        Self { kind: "error".into(), text: t, artifacts: Vec::new() }
     }
+}
+
+/// 产物目录内可展示的媒体文件（图形/动画）。
+fn is_media_artifact(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"]
+        .iter()
+        .any(|e| n.ends_with(e))
 }
 
 /// 内核可用性探测结果：resolved 为自动解析后的可执行路径，exists 表示是否找到。
@@ -444,8 +454,31 @@ fn wrap_wolfram_code(code: &str) -> String {
     out
 }
 
-/// 滤掉 Wolfram 内核 banner（"Wolfram … Kernel …"、"Copyright …"）与 REPL 提示符（"In[…]"），
-/// 只保留真实计算结果；结尾的 Null 行是包装器收尾的回显，剥掉避免每块输出末尾挂一行 Null。
+/// P3：带图形/动画捕获的 Wolfram 包装——语句结果为 Graphics/Graphics3D/Image 就 Export 成
+/// plot-N.png，Animation 就 Export anim-N.gif（写入 cwd = cas/<id>/）；导出失败回退文本打印。
+fn wrap_wolfram_code_capture(code: &str) -> String {
+    let stmts = split_wolfram_statements(code);
+    let mut out = String::new();
+    for (idx, s) in stmts.iter().enumerate() {
+        let n = idx + 1;
+        let v = format!("ttR{n}");
+        let g = format!("ttG{n}");
+        out.push_str(&format!("{v} = ( {s} );\n"));
+        if wolfram_stmt_suppressed(s) {
+            continue;
+        }
+        out.push_str(&format!("{g} = False;\n"));
+        out.push_str(&format!(
+            "If[{v} =!= Null && MatchQ[{v}, _Graphics | _Graphics3D | _Image], Quiet[Check[Export[\"plot-{n}.png\", {v}]; {g} = True, Null]]];\n"
+        ));
+        out.push_str(&format!(
+            "If[{v} =!= Null && MatchQ[{v}, _Animation], Quiet[Check[Export[\"anim-{n}.gif\", {v}]; {g} = True, Null]]];\n"
+        ));
+        out.push_str(&format!("If[{v} =!= Null && !{g}, Print[{v}]];\n"));
+    }
+    out.push_str("Null;\n");
+    out
+}
 fn clean_wolfram(text: &str) -> String {
     let mut lines: Vec<&str> = text
         .lines()
@@ -465,7 +498,7 @@ fn clean_wolfram(text: &str) -> String {
 
 /// 执行一段 Wolfram 代码（同步，调用方在 spawn_blocking 内运行）。
 /// cwd 为项目绝对路径，代码内相对路径读写落在项目内；exec_key 供终止按钮定位进程。
-fn exec_wolfram(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>) -> KernelOutput {
+fn exec_wolfram(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
     if !is_wolfram_lang(lang) {
         return KernelOutput::error(format!("暂不支持的内核：{lang}（当前仅 Wolfram）"));
     }
@@ -474,7 +507,7 @@ fn exec_wolfram(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key:
         return KernelOutput::error("Wolfram 内核未找到（设置 → 内核路径配置 wolframscript）".into());
     }
     let cwd_path = cwd.map(std::path::PathBuf::from).filter(|p| p.is_dir());
-    let wrapped = wrap_wolfram_code(code);
+    let wrapped = if capture { wrap_wolfram_code_capture(code) } else { wrap_wolfram_code(code) };
     // -charset UTF8：GUI 子进程无终端语言环境，非 ASCII 输出默认会被转义成乱码，显式锁定 UTF-8
     let args = ["-code", wrapped.as_str(), "-charset", "UTF8"];
     match run_process_at(&resolved, &args, None, Duration::from_secs(120), cwd_path.as_deref(), exec_key) {
@@ -699,6 +732,36 @@ fn wrap_sage(code: &str) -> String {
     lines.join("\n")
 }
 
+/// P3：带图形/动画捕获的 Sage 包装——最后一个裸表达式若是 Graphics/Graphics3d 就 save 成
+/// plot-1.png，Animation 就 save 成 anim-1.gif（写入 cwd）；否则保持 print 回显。
+fn wrap_sage_capture(code: &str) -> String {
+    let mut lines: Vec<String> = code.lines().map(|s| s.to_string()).collect();
+    if let Some(idx) = lines.iter().rposition(|l| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('#')
+    }) {
+        let t = lines[idx].trim().to_string();
+        let bare = !t.starts_with("print")
+            && !t.starts_with("import")
+            && !t.starts_with("from")
+            && !t.starts_with("def")
+            && !t.starts_with("class")
+            && !t.starts_with("if")
+            && !t.starts_with("for")
+            && !t.starts_with("while")
+            && !t.starts_with("return")
+            && !t.ends_with(':')
+            && !t.contains('=');
+        if bare {
+            lines[idx] = format!(
+                "_rf = ({t})\ntry:\n    _c = type(_rf).__name__\n    if _c == 'Animation' and hasattr(_rf, 'save'):\n        _rf.save('anim-1.gif')\n    elif _c in ('Graphics', 'Graphics3d') and hasattr(_rf, 'save'):\n        _rf.save('plot-1.png')\n    else:\n        print(_rf)\nexcept Exception:\n    try:\n        print(_rf)\n    except Exception:\n        pass",
+                t = t
+            );
+        }
+    }
+    lines.join("\n")
+}
+
 fn exec_python(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
     let wrapped = wrap_python(code);
     match run_process_at(resolved, &["-I", "-c", wrapped.as_str()], None, Duration::from_secs(60), cwd, exec_key) {
@@ -707,9 +770,14 @@ fn exec_python(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<
     }
 }
 
-fn exec_octave(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+fn exec_octave(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
     let src = temp_script("m");
-    if let Err(e) = std::fs::write(&src, code) {
+    let mut body = code.to_string();
+    if capture {
+        // P3：执行后若有图窗则把当前图导出为 png（写入 cwd = cas/<id>/）；无图或导出失败静默。
+        body.push_str("\ntry\n  _rfh = gcf();\n  if (ishandle(_rfh) && !isempty(get(_rfh, 'children')))\n    print(_rfh, '-dpng', '-r150', 'plot-1.png');\n  endif\ncatch\nend_try_catch\n");
+    }
+    if let Err(e) = std::fs::write(&src, body) {
         return KernelOutput::error(format!("写临时文件失败: {e}"));
     }
     let out = run_process_at(resolved, &["--no-gui", "--quiet", src.to_str().unwrap_or("")], None, Duration::from_secs(120), cwd, exec_key);
@@ -720,9 +788,10 @@ fn exec_octave(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<
     }
 }
 
-fn exec_sagemath(code: &str, resolved: &str, configured: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+fn exec_sagemath(code: &str, resolved: &str, configured: &str, cwd: Option<&Path>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
     let src = temp_script("sage");
-    if let Err(e) = std::fs::write(&src, wrap_sage(code)) {
+    let body = if capture { wrap_sage_capture(code) } else { wrap_sage(code) };
+    if let Err(e) = std::fs::write(&src, body) {
         return KernelOutput::error(format!("写临时文件失败: {e}"));
     }
     let out = run_process_at(resolved, &[src.to_str().unwrap_or("")], None, Duration::from_secs(180), cwd, exec_key);
@@ -811,7 +880,7 @@ fn clean_fricas(text: &str) -> String {
 }
 
 /// 多内核统一执行入口：lang → id → 解析路径 → 各内核适配。同步，调用方在 spawn_blocking 内运行。
-fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>) -> KernelOutput {
+fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
     let id = match kernel_id_for_lang(lang) {
         Some(id) => id,
         None => return KernelOutput::error(format!("暂不支持的内核语言：{lang}")),
@@ -823,11 +892,11 @@ fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: 
     let cwd_path = cwd.map(std::path::PathBuf::from).filter(|p| p.is_dir());
     let cwd_ref = cwd_path.as_deref();
     match id {
-        "wolfram" => exec_wolfram(lang, code, path, cwd, exec_key),
+        "wolfram" => exec_wolfram(lang, code, path, cwd, exec_key, capture),
         "python" => exec_python(code, &resolved, cwd_ref, exec_key),
-        "octave" => exec_octave(code, &resolved, cwd_ref, exec_key),
+        "octave" => exec_octave(code, &resolved, cwd_ref, exec_key, capture),
         "fricas" => exec_fricas(code, &resolved, cwd_ref, exec_key),
-        "sagemath" => exec_sagemath(code, &resolved, &expand_home(path), cwd_ref, exec_key),
+        "sagemath" => exec_sagemath(code, &resolved, &expand_home(path), cwd_ref, exec_key, capture),
         _ => KernelOutput::error(format!("暂不支持的内核：{id}")),
     }
 }
@@ -840,6 +909,7 @@ pub async fn kernel_exec(
     code: String,
     path: String,
     exec_key: String,
+    artifact_dir: String,
 ) -> KernelOutput {
     // 接入统一任务注册表：同 key 重入拒绝、失败 60s 冷却、快照可回溯
     let token = match jobs::begin(&root, "kernel", &rel, &exec_key) {
@@ -850,7 +920,8 @@ pub async fn kernel_exec(
     let worker_token = token.clone();
     let watch_token = token.clone();
     let watch_key = exec_key.clone();
-    let cwd = root.clone();
+    let root_for_cwd = root.clone();
+    let artifact_rel = artifact_dir.trim().to_string();
     let res = tauri::async_runtime::spawn_blocking(move || {
         // 取消监听：内核执行是单次阻塞等待，无法在其中调 check；任务被 cancel 时
         // 由本线程杀掉子进程，让 run_process_at 返回，worker 再在阶段边界 check 抛错丢弃结果。
@@ -865,9 +936,43 @@ pub async fn kernel_exec(
                 thread::sleep(Duration::from_millis(100));
             }
         });
+        // v0.13.30：CAS 产物落盘——bundle 内 cas/<id>/ 作 cwd，内核相对写文件落入其中；
+        // 文本输出写 output.txt(+status.txt) 供跨重启恢复。artifact_dir 为空则回退 root（旧行为）。
+        let artifact_abs = if artifact_rel.is_empty() {
+            None
+        } else {
+            crate::proj_abs(&root_for_cwd, &artifact_rel).ok()
+        };
+        let cwd = match &artifact_abs {
+            Some(p) => {
+                // 每次运行清空产物目录，避免上一次的图形/输出残留被当作本次结果。
+                let _ = std::fs::remove_dir_all(p);
+                let _ = std::fs::create_dir_all(p);
+                p.to_string_lossy().to_string()
+            }
+            None => root_for_cwd.clone(),
+        };
+        let capture = artifact_abs.is_some();
         let result = (|| -> Result<KernelOutput, String> {
             jobs::start(&worker_token)?;
-            let out = exec_kernel(&lang, &code, &path, Some(&cwd), Some(&exec_key));
+            let mut out = exec_kernel(&lang, &code, &path, Some(&cwd), Some(&exec_key), capture);
+            if let Some(dir) = &artifact_abs {
+                // 扫描本次落入 cas/<id>/ 的媒体产物（图形/动画），回传项目相对路径并落盘供跨重启恢复。
+                let mut names: Vec<String> = std::fs::read_dir(dir)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter_map(|e| e.file_name().into_string().ok())
+                            .filter(|n| is_media_artifact(n))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                names.sort();
+                let prefix = artifact_rel.trim_end_matches('/');
+                out.artifacts = names.into_iter().map(|n| format!("{prefix}/{n}")).collect();
+                let _ = std::fs::write(dir.join("output.txt"), &out.text);
+                let _ = std::fs::write(dir.join("status.txt"), &out.kind);
+                let _ = std::fs::write(dir.join("artifacts.txt"), out.artifacts.join("\n"));
+            }
             jobs::check(&worker_token)?;
             Ok(out)
         })();
@@ -997,6 +1102,12 @@ mod tests {
         assert!(!w.contains("Print[ttR2]"));
         assert!(w.ends_with("Null;\n"));
         assert_eq!(wrap_wolfram_code("(* 仅注释 *)"), "Null;\n");
+        // P3 捕获包装：Graphics 导出 png、Animation 导出 gif，抑制语句仍不导出
+        let cap = wrap_wolfram_code_capture("Plot[x, {x, 0, 1}]\n1+1;\nAnimate[Plot[x,{x,0,1}],{t,0,1}]");
+        assert!(cap.contains("Export[\"plot-1.png\""));
+        assert!(cap.contains("_Graphics | _Graphics3D | _Image"));
+        assert!(cap.contains("Export[\"anim-3.gif\""));
+        assert!(!cap.contains("If[ttR2"), "行尾 ; 抑制的语句不应打印/导出");
     }
 
     #[test]
@@ -1026,13 +1137,13 @@ mod tests {
     #[test]
     #[ignore]
     fn wolfram_real_exec() {
-        let out = exec_wolfram("wolfram", "1+1", "", None, Some("test-wl-real"));
+        let out = exec_wolfram("wolfram", "1+1", "", None, Some("test-wl-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert_eq!(out.text.trim(), "2");
-        let multi = exec_wolfram("wolfram", "2+2\n3+3;\n4+4", "", None, None);
+        let multi = exec_wolfram("wolfram", "2+2\n3+3;\n4+4", "", None, None, false);
         assert_eq!(multi.kind, "text");
         assert_eq!(multi.text.lines().collect::<Vec<_>>(), vec!["4", "8"]);
-        let def = exec_wolfram("wolfram", "x = 5;", "", None, None);
+        let def = exec_wolfram("wolfram", "x = 5;", "", None, None, false);
         assert_eq!(def.kind, "text");
         assert_eq!(def.text, "");
     }
@@ -1126,7 +1237,7 @@ mod tests {
     #[test]
     #[ignore]
     fn python_real_exec() {
-        let out = exec_kernel("python", "2+2", "", None, Some("test-py-real"));
+        let out = exec_kernel("python", "2+2", "", None, Some("test-py-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert_eq!(out.text.trim(), "4");
     }
@@ -1135,7 +1246,7 @@ mod tests {
     #[test]
     #[ignore]
     fn sympy_real_exec() {
-        let sym = exec_kernel("sympy", "factor(x**2 - 1)", "", None, Some("test-sympy-real"));
+        let sym = exec_kernel("sympy", "factor(x**2 - 1)", "", None, Some("test-sympy-real"), false);
         assert_eq!(sym.kind, "text", "错误：{}", sym.text);
         assert!(sym.text.contains("(x - 1)*(x + 1)"), "实际：{}", sym.text);
     }
@@ -1144,7 +1255,7 @@ mod tests {
     #[test]
     #[ignore]
     fn octave_real_exec() {
-        let out = exec_kernel("octave", "disp(2+2)", "", None, Some("test-oct-real"));
+        let out = exec_kernel("octave", "disp(2+2)", "", None, Some("test-oct-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert!(out.text.contains('4'), "实际：{}", out.text);
     }
@@ -1153,7 +1264,7 @@ mod tests {
     #[test]
     #[ignore]
     fn fricas_real_exec() {
-        let out = exec_kernel("fricas", "2+2", "", None, Some("test-fri-real"));
+        let out = exec_kernel("fricas", "2+2", "", None, Some("test-fri-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert!(out.text.contains('4'), "实际：{}", out.text);
     }
@@ -1162,8 +1273,51 @@ mod tests {
     #[test]
     #[ignore]
     fn sagemath_real_exec() {
-        let out = exec_kernel("sage", "factor(x^2 - 1)", "", None, Some("test-sage-real"));
+        let out = exec_kernel("sage", "factor(x^2 - 1)", "", None, Some("test-sage-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert!(out.text.contains("(x + 1)") && out.text.contains("(x - 1)"), "实际：{}", out.text);
+    }
+
+    fn plot_tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rf-plot-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// P3 真实图形捕获（需本机 wolframscript）：Plot → plot-1.png
+    #[test]
+    #[ignore]
+    fn wolfram_plot_captures_png() {
+        let dir = plot_tmp("wl");
+        let d = dir.to_string_lossy().to_string();
+        let out = exec_kernel("wolfram", "Plot[Sin[x], {x, 0, 2 Pi}]", "", Some(&d), Some("test-wl-plot"), true);
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(dir.join("plot-1.png").is_file(), "应导出 plot-1.png，实际输出：{}", out.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P3 真实图形捕获（需本机 octave）：plot → plot-1.png
+    #[test]
+    #[ignore]
+    fn octave_plot_captures_png() {
+        let dir = plot_tmp("oct");
+        let d = dir.to_string_lossy().to_string();
+        let out = exec_kernel("octave", "x = 0:0.1:6.28;\nplot(x, sin(x));", "", Some(&d), Some("test-oct-plot"), true);
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(dir.join("plot-1.png").is_file(), "应导出 plot-1.png，实际输出：{}", out.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P3 真实图形捕获（需本机 sage）：plot → plot-1.png
+    #[test]
+    #[ignore]
+    fn sage_plot_captures_png() {
+        let dir = plot_tmp("sage");
+        let d = dir.to_string_lossy().to_string();
+        let out = exec_kernel("sage", "plot(sin(x), (x, 0, 2*pi))", "", Some(&d), Some("test-sage-plot"), true);
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(dir.join("plot-1.png").is_file(), "应导出 plot-1.png，实际输出：{}", out.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

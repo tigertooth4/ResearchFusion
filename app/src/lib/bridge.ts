@@ -1559,10 +1559,12 @@ export async function cancelJob(root: string, id: string): Promise<boolean> {
 
 // ——— CAS 内核执行（Wolfram）：与统一任务注册表配套，execKey 既作任务去重键也作终止定位键 ———
 
-/** 内核执行结果：type=text 正常输出，type=error 错误（前端在代码块输出区原位展示）。 */
+/** 内核执行结果：type=text 正常输出，type=error 错误（前端在代码块输出区原位展示）。
+ *  artifacts：本次落入 cas/<id>/ 的媒体产物（项目相对路径：png/gif/mp4 等），供卡片内展示。 */
 export interface KernelOutput {
   type: "text" | "error";
   text: string;
+  artifacts?: string[];
 }
 
 /** 内核可用性探测：resolved 为自动解析后的可执行路径，exists 表示是否找到。 */
@@ -1572,7 +1574,8 @@ export interface KernelDetect {
   exists: boolean;
 }
 
-/** 执行一段 CAS 代码。root/rel 供任务注册表登记，execKey 供同 key 去重与终止定位。 */
+/** 执行一段 CAS 代码。root/rel 供任务注册表登记，execKey 供同 key 去重与终止定位。
+ *  artifactDir：bundle 内 cas/<id>/ 相对路径——内核 cwd 与输出落盘位置（空串则 cwd=root，不落盘）。 */
 export async function kernelExec(
   root: string,
   rel: string,
@@ -1580,8 +1583,9 @@ export async function kernelExec(
   code: string,
   path: string,
   execKey: string,
+  artifactDir = "",
 ): Promise<KernelOutput> {
-  if (isTauri) return invoke<KernelOutput>("kernel_exec", { root, rel, lang, code, path, execKey });
+  if (isTauri) return invoke<KernelOutput>("kernel_exec", { root, rel, lang, code, path, execKey, artifactDir });
   return { type: "error", text: "浏览器演示模式不支持 CAS 执行" };
 }
 

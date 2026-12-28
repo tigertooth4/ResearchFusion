@@ -7,15 +7,57 @@
 //     稳定键只作前端状态映射；execKey 每次运行新生成，传 kernelExec 作注册表登记 + 杀进程定位。
 //     这样失败后的同 key 60s 冷却不会挡住「改代码立刻重跑」，去重由前端 running 守卫负责。
 //  4) 切标签/块删除时清理状态并取消仍在跑的子进程，避免孤儿内核进程。
-import { kernelExec, kernelKill, listJobs, cancelJob, type KernelOutput } from "./bridge";
+import { kernelExec, kernelKill, listJobs, cancelJob, projRead, type KernelOutput } from "./bridge";
 import { disposeChat } from "./casChat";
+import { casBlockKey } from "./casIds";
+
+/** 该文档 CAS 产物目录（相对项目根）：<bundleDir>/cas/<块内容哈希>。根目录平铺 md 用 cas/<id>。
+ *  目录名取内容哈希而非运行期稳定键，跨重启可复现，供 hydrate 恢复 output.txt。 */
+export function casArtifactDir(rel: string, lang: string, code: string): string {
+  const slash = rel.lastIndexOf("/");
+  const bundleDir = slash >= 0 ? rel.slice(0, slash) : "";
+  const id = casBlockKey(lang.trim().toLowerCase(), code);
+  return bundleDir ? `${bundleDir}/cas/${id}` : `cas/${id}`;
+}
+
+/** 从落盘产物恢复该块结果（仅内存里尚无状态时）：读 output.txt + status.txt。
+ *  跨重启/切文件回来时先 load 再显示；出错/缺失静默忽略（保持 idle）。 */
+export async function restoreCasState(root: string, key: string, artifactDir: string): Promise<void> {
+  if (!root || !artifactDir || getCasState(key).status !== "idle") return;
+  try {
+    let text = "";
+    try {
+      text = await projRead(root, `${artifactDir}/output.txt`);
+    } catch {
+      /* 纯图形块可能无 output.txt */
+    }
+    let artifacts: string[] = [];
+    try {
+      artifacts = (await projRead(root, `${artifactDir}/artifacts.txt`)).split("\n").map((s) => s.trim()).filter(Boolean);
+    } catch {
+      /* 无媒体产物 */
+    }
+    if (!text && artifacts.length === 0) return;
+    if (getCasState(key).status !== "idle") return; // 期间已运行
+    let kind = "text";
+    try {
+      kind = (await projRead(root, `${artifactDir}/status.txt`)).trim();
+    } catch {
+      /* status 缺失按成功处理 */
+    }
+    setState(key, { status: kind === "error" ? "error" : "done", text, artifacts });
+  } catch {
+    /* 尚无落盘结果 */
+  }
+}
 
 export type CasStatus = "idle" | "running" | "done" | "error" | "cancelled";
 
-/** 单个 CAS 块的执行状态。text 为输出文本或错误/终止提示。 */
+/** 单个 CAS 块的执行状态。text 为输出文本或错误/终止提示；artifacts 为 cas/<id>/ 下的媒体产物相对路径。 */
 export interface CasExecState {
   status: CasStatus;
   text: string;
+  artifacts?: string[];
 }
 
 const IDLE: CasExecState = { status: "idle", text: "" };
@@ -221,7 +263,8 @@ export async function runBlock(opts: RunCasOptions): Promise<void> {
 
   let out: KernelOutput;
   try {
-    out = await kernelExec(root, rel, lang, code, path, execKey);
+    const artifactDir = casArtifactDir(rel, lang, code);
+    out = await kernelExec(root, rel, lang, code, path, execKey, artifactDir);
   } catch (e) {
     out = { type: "error", text: String(e) };
   }
@@ -234,12 +277,13 @@ export async function runBlock(opts: RunCasOptions): Promise<void> {
     setState(key, { status: "cancelled", text: "已终止：内核进程已被强制结束" });
     return;
   }
+  const artifacts = out.artifacts ?? [];
   if (out.type === "error") {
     // 注册表取消后 worker 边界 check 返回 CANCELLED_MESSAGE，据此区分取消与真错误。
     const cancelled = out.text.includes("任务已取消");
-    setState(key, { status: cancelled ? "cancelled" : "error", text: out.text });
+    setState(key, { status: cancelled ? "cancelled" : "error", text: out.text, artifacts });
   } else {
-    setState(key, { status: "done", text: out.text });
+    setState(key, { status: "done", text: out.text, artifacts });
   }
 }
 

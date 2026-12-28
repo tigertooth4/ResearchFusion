@@ -3,7 +3,7 @@
 // 返回 Root[] 由调用方在重注水/切标签前 unmount。预览面与阅读面传同一 casScope(root, rel)，键与状态跨视图一致。
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { assignCasKeys, casScope } from "./casBlocks";
+import { assignCasKeys, casArtifactDir, casScope, restoreCasState } from "./casBlocks";
 import { CasRunButton, CasOutput } from "../components/CasBlock";
 
 /** 注水容器内全部 CAS 块；无块时返回空数组（不触碰键池）。内核路径由组件运行时读设置，不在此传入。 */
@@ -32,6 +32,8 @@ export function hydrateCasBlocks(container: HTMLElement, root: string, rel: stri
       r.render(createElement(CasOutput, props));
       roots.push(r);
     }
+    // 跨重启/切文件回来：内存空闲时从 bundle 内 cas/<id>/output.txt 恢复上次结果。
+    void restoreCasState(root, key, casArtifactDir(rel, inputs[i].lang, inputs[i].code));
   });
   return roots;
 }

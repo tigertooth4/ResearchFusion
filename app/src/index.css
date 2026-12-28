@@ -1712,6 +1712,19 @@ a.xref { text-decoration: none; }
 }
 .cas-result[data-status="error"] { color: var(--rf-color-error); }
 .cas-result[data-status="cancelled"] { color: var(--rf-color-warning); }
+.cas-media {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--hairline, var(--paper-hairline));
+  background: color-mix(in srgb, var(--ink-secondary, var(--paper-ink-2)) 4%, transparent);
+}
+.cas-media-item {
+  max-width: 100%; max-height: 360px;
+  border: 1px solid var(--hairline, var(--paper-hairline));
+  border-radius: var(--rf-radius-md);
+  background: var(--bg);
+  display: block;
+}
 
 /* —— CAS 卡片底部临时 AI 对话（对标 TinyTalk BlockChat）—— */
 .cas-chat-foot {

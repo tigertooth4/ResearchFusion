@@ -3,8 +3,9 @@
 //  CasOutput    → 底部 .cas-output（文本结果 + 临时 AI 对话 footer）。
 // 两者订阅同一稳定块键的执行状态（casBlocks），跨重渲染/切视图保活。
 // 按钮 onMouseDown preventDefault：预览面是 contenteditable，点按钮不能夺焦触发 blur 回写重渲染。
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { getCasState, runBlock, stopBlock, subscribeCas, type CasStatus } from "../lib/casBlocks";
+import { imageDataUrl, mediaDataUrl } from "../lib/bridge";
 import { kernelForLang } from "../lib/kernels";
 import { loadSettings } from "../lib/settings";
 import { CasBlockChat } from "./CasBlockChat";
@@ -79,9 +80,47 @@ export function CasRunButton({ blockKey, root, rel, lang, code }: Props) {
   );
 }
 
-/** 底部：文本输出（有结果时）+ 临时 AI 对话 footer（常驻）。 */
+const EMPTY_ARTIFACTS: string[] = [];
+const VIDEO_RE = /\.(mp4|webm)$/i;
+
+/** P3：CAS 产物媒体（图形/动画）——按项目相对路径加载为 data URL 并内嵌展示。 */
+function CasMedia({ root, artifacts }: { root: string; artifacts: string[] }) {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const key = artifacts.join("\n");
+  useEffect(() => {
+    let dead = false;
+    for (const rel of artifacts) {
+      const load = VIDEO_RE.test(rel) ? mediaDataUrl : imageDataUrl;
+      void load(root, rel)
+        .then((u) => {
+          if (!dead) setUrls((m) => ({ ...m, [rel]: u }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, key]);
+  return (
+    <div className="cas-media">
+      {artifacts.map((rel) => {
+        const url = urls[rel];
+        if (!url) return null;
+        return VIDEO_RE.test(rel) ? (
+          <video key={rel} className="cas-media-item" src={url} controls playsInline />
+        ) : (
+          <img key={rel} className="cas-media-item" src={url} alt="" />
+        );
+      })}
+    </div>
+  );
+}
+
+/** 底部：文本输出（有结果时）+ 媒体产物 + 临时 AI 对话 footer（常驻）。 */
 export function CasOutput({ blockKey, root, rel, lang, code }: Props) {
   const state = useCasState(blockKey);
+  const artifacts = state.artifacts ?? EMPTY_ARTIFACTS;
   return (
     <div className="cas-ui" contentEditable={false}>
       {state.text ? (
@@ -89,6 +128,7 @@ export function CasOutput({ blockKey, root, rel, lang, code }: Props) {
           {state.text}
         </pre>
       ) : null}
+      {artifacts.length > 0 ? <CasMedia root={root} artifacts={artifacts} /> : null}
       <CasBlockChat blockKey={blockKey} root={root} rel={rel} lang={lang} code={code} />
     </div>
   );

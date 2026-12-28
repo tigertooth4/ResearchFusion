@@ -11,6 +11,7 @@ import "katex/dist/katex.min.css";
 import { imageDataUrl, isMobileReader } from "./bridge";
 import { isCasLang, kernelForLang } from "./kernels";
 import { highlightCas } from "./casHighlight";
+import { casBlockKey } from "./casIds";
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
 // v0.11.76：启发式环境段落提升（连续阅读视图与分页视图块样式一致）
 import { promoteEnvBlocks, stripEnvLead } from "./envBlocks";
@@ -81,17 +82,6 @@ export { isCasLang } from "./kernels";
 // 缩略图静态降级开关：renderMdThumb 同步渲染期间置 true，CAS 围栏退回默认代码块（不挂交互岛）。
 // renderMdHtml 全同步（marked.parse async:false），递归子渲染继承同一开关，作用域安全。
 let thumbDegrade = false;
-
-/** 内容派生的块键（lang + 代码的 FNV-1a 哈希）：同内容稳定，供执行状态与注水定位。 */
-function casBlockKey(lang: string, code: string): string {
-  let h = 0x811c9dc5;
-  const s = `${lang}\u0000${code}`;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-}
 
 /** 原始 HTML 表格里 MinerU 偶有 `$` 漏写的 TeX 命令（如 `z \in` / `e \wedge e'`）：
  *  只兜底明显的 `\command` 片段，不猜结构，交 KaTeX 渲染；修不了的内容仍按原文显示。 */
