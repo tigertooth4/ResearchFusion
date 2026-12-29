@@ -1740,6 +1740,29 @@ a.xref { text-decoration: none; }
   cursor: pointer;
 }
 .cas-media-insert:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.cas-stl-fig { flex: 1 1 420px; width: min(100%, 560px); }
+.cas-stl-viewer-wrap {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-md);
+  overflow: hidden;
+  background: var(--rf-color-surface-soft);
+}
+.cas-stl-viewer { width: 100%; min-width: 0; }
+.cas-stl-viewer canvas { display: block; width: 100%; height: 100%; }
+.cas-stl-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  pointer-events: none;
+  padding: 2px 7px;
+  border-radius: var(--rf-radius-sm);
+  background: color-mix(in srgb, var(--rf-color-canvas) 82%, transparent);
+  color: var(--rf-color-ink-tertiary);
+  font: 400 10px/1.4 var(--rf-font-sans);
+}
+.cas-stl-error { padding: 22px 14px; color: var(--rf-color-error); font: 400 12px/1.6 var(--rf-font-sans); }
 .cas-artifact-code {
   width: 100%;
   border: 1px solid var(--hairline, var(--paper-hairline));
@@ -3700,4 +3723,316 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rf-quick-action { transition: none; }
+}
+
+/* —— v0.13.35 P0/P1: 问 AI 气泡动作、保存确认、/ 命令与 @ 文件上下文 —— */
+.notion-ai-drag-title {
+  overflow: hidden;
+  color: var(--rf-color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notion-ai-drag-sub {
+  flex: 0 0 auto;
+  color: var(--rf-color-ink-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.notion-ai-drag-sub::before {
+  margin-right: 6px;
+  content: "·";
+}
+.notion-ai-header-action {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: var(--rf-radius-sm);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.notion-ai-header-action:hover:not(:disabled) {
+  background: var(--rf-color-hairline-soft);
+  color: var(--rf-color-ink);
+}
+.notion-ai-header-action:disabled { opacity: 0.45; cursor: default; }
+
+.notion-ai-options {
+  margin-bottom: 8px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+}
+.notion-ai-options > summary {
+  width: fit-content;
+  cursor: pointer;
+  list-style-position: inside;
+  user-select: none;
+}
+.notion-ai-options > summary:hover { color: var(--rf-color-ink); }
+.notion-ai-options-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-md);
+  background: var(--rf-color-canvas);
+}
+.notion-ai-options-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.notion-ai-status {
+  margin: 0 0 8px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.notion-ai-save-trigger { margin-left: auto; }
+.rf-quick-action.is-active {
+  border-color: color-mix(in oklab, var(--accent) 48%, var(--rf-color-hairline));
+  background: color-mix(in oklab, var(--accent) 12%, var(--rf-color-canvas));
+  color: color-mix(in oklab, var(--accent) 78%, var(--rf-color-ink));
+}
+.notion-ai-save-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-md);
+  background: var(--rf-color-canvas);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.notion-ai-save-confirm > p { min-width: 0; flex: 1 1 220px; margin: 0; overflow-wrap: anywhere; }
+.notion-ai-save-confirm code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--rf-color-hairline-soft);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+}
+
+.notion-ai-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+}
+.notion-ai-chip-label {
+  color: var(--rf-color-ink-tertiary);
+  font-size: 10px;
+}
+.notion-ai-action-chip {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  padding: 0 9px;
+  border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--rf-color-hairline));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--accent) 10%, var(--rf-color-canvas));
+  color: color-mix(in oklab, var(--accent) 78%, var(--rf-color-ink));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+.notion-ai-context-chip {
+  display: inline-flex;
+  max-width: 220px;
+  min-height: 24px;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px 0 8px;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-sm);
+  background: var(--rf-color-canvas);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1;
+}
+.notion-ai-context-chip > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.notion-ai-chip-x {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: var(--rf-radius-sm);
+  color: var(--ink-secondary);
+  font-size: 14px;
+  line-height: 1;
+}
+.notion-ai-chip-x:hover { background: var(--rf-color-hairline-soft); color: var(--ink); }
+
+.notion-ai-action-tag {
+  display: inline-flex;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--rf-color-hairline));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--accent) 9%, var(--rf-color-canvas));
+  color: color-mix(in oklab, var(--accent) 75%, var(--rf-color-ink));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.notion-ai-prompt-details {
+  margin-top: 6px;
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+}
+.notion-ai-prompt-details > summary {
+  width: fit-content;
+  cursor: pointer;
+  user-select: none;
+}
+.notion-ai-prompt-details > pre {
+  max-height: 120px;
+  margin: 5px 0 0;
+  padding: 5px 7px;
+  overflow: auto;
+  border-left: 2px solid var(--rf-color-hairline);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notion-ai-composer { position: relative; }
+.notion-ai-input {
+  display: block;
+  height: auto;
+  min-height: 38px;
+  max-height: 120px;
+  padding: 8px 12px;
+  line-height: 1.45;
+}
+.notion-ai-suggestion-menu {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  display: flex;
+  max-height: 248px;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-lg);
+  background: var(--rf-color-canvas);
+  box-shadow: var(--rf-shadow-3);
+}
+.notion-ai-suggestion {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px;
+  border-radius: var(--rf-radius-sm);
+  color: var(--ink);
+  text-align: left;
+}
+.notion-ai-suggestion:hover,
+.notion-ai-suggestion.is-active { background: var(--rf-color-surface); }
+.notion-ai-suggestion-label {
+  flex: 0 0 auto;
+  color: var(--rf-color-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.notion-ai-suggestion-hint {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--rf-color-ink-tertiary);
+  font-size: 10px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notion-ai-composer-hint {
+  margin: 5px 0 0;
+  color: var(--rf-color-ink-tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+/* v0.13.36 P2：macOS 原生语音输入 */
+.notion-ai-voice-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--rf-color-hairline));
+  border-radius: var(--rf-radius-lg);
+  background: color-mix(in oklab, var(--accent) 8%, var(--rf-color-canvas));
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.notion-ai-voice-pulse {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: rf-voice-pulse 1s ease-in-out infinite;
+}
+.notion-ai-voice-status-recording .notion-ai-voice-pulse {
+  background: var(--rf-color-error);
+}
+.notion-ai-voice-btn {
+  display: flex;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--rf-color-hairline);
+  border-radius: var(--rf-radius-sm);
+  background: var(--rf-color-canvas);
+  color: var(--rf-color-ink-secondary);
+}
+.notion-ai-voice-btn:hover:not(:disabled) {
+  background: var(--rf-color-surface);
+  color: var(--rf-color-ink);
+}
+.notion-ai-voice-btn:disabled { cursor: not-allowed; opacity: 0.48; }
+.notion-ai-voice-btn.is-active {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 13%, var(--rf-color-canvas));
+  color: var(--accent);
+}
+@keyframes rf-voice-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.72); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notion-ai-voice-pulse { animation: none; }
 }

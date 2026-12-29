@@ -1,5 +1,6 @@
-// v0.12.5：Annotation Fusion——把 Zotero 拉来的 annotations.md 里的高亮引文，
-// 匹配进 PDF 转换得到的主文稿 Markdown，阅读/预览时按 Zotero 标注颜色染色。
+// v0.12.5：Annotation Fusion——把 Zotero 拉来的 annotations.md 与 AI 批注源
+// ai-notes.md 里的高亮引文，匹配进 PDF 转换得到的主文稿 Markdown，阅读/预览时按
+// Zotero 标注颜色（AI 批注用固定紫色）染色。
 //
 // 设计要点（用户定案 2026-12-16）：
 // - annotations.md 是【数据源】，永远只作附加文件，不进 facet（bundleModel 同步排除）；
@@ -51,6 +52,9 @@ const DOT_HEX: Record<string, string> = {
 /** 参与染色的标注类型（删除线/截图/笔记/墨迹不进正文高亮） */
 const FUSE_TYPES = new Set(["高亮", "下划线", "文本框"]);
 
+/** AI 批注（「保存到笔记 → 文档 AI 批注」）在 Fusion 里的独立高亮色。 */
+export const AI_NOTE_COLOR = "#7c6ff0";
+
 // u 标志必须带：颜色 Emoji 是代理对，不带 u 字符类只吃掉半个码元，类型分组会被污染。
 // 类型标签可选：v0.12.5 之前拉取的 annotations.md 写作「- 🟡 ：「引文」」（无类型词），
 // 现在写作「- 🟡 高亮：「引文」」——两种都要认，空类型按高亮处理。
@@ -78,6 +82,50 @@ export function parseAnnotations(text: string): FusionQuote[] {
   return out;
 }
 
+/**
+ * 解析 `ai-notes.md`（`chat_append_doc_note_work` 写入的文档 AI 批注源）。
+ * 每条批注的选区以紧跟着「来源：…」的连续 Markdown 引用行保存；只读取选区引文，
+ * 不把回答正文里的引用块误当成新的 Fusion 引文。没有选区的动作（如润色）不产生
+ * Fusion 高亮。
+ */
+export function parseAiNotes(text: string): FusionQuote[] {
+  const out: FusionQuote[] = [];
+  const seen = new Set<string>();
+  let block: string[] | null = null;
+  const flush = () => {
+    if (!block) return;
+    const sourceAt = block.findIndex((line) => /^来源[:：]/.test(line));
+    if (sourceAt < 0) return;
+    const quoteLines: string[] = [];
+    let started = false;
+    for (let i = sourceAt + 1; i < block.length; i++) {
+      const line = block[i];
+      if (/^>\s?/.test(line)) {
+        started = true;
+        quoteLines.push(line.replace(/^>\s?/, ""));
+      } else if (started || line.startsWith("**提问**")) {
+        break;
+      }
+    }
+    const quote = quoteLines.join("\n").replace(/\s+/gu, " ").trim();
+    if (quote.length < 4) return;
+    const key = quote.replace(/\s+/gu, "");
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ quote, color: AI_NOTE_COLOR, type: "AI批注" });
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("## ")) {
+      flush();
+      block = [];
+    } else if (block) {
+      block.push(line);
+    }
+  }
+  flush();
+  return out;
+}
+
 /** 匹配归一化：去掉全部空白（吸收 PDF↔md 的换行/折行差异） */
 const normOf = (s: string): string => s.replace(/\s+/gu, "");
 
@@ -102,7 +150,7 @@ export function hlSidecarRel(mdRel: string): string {
   return mdRel.replace(/\.md$/i, ".rfhl.json");
 }
 
-/** 全项目 Fusion：扫所有含 annotations.md 的目录，匹配进主文稿并写 sidecar */
+/** 全项目 Fusion：扫含 annotations.md / ai-notes.md 的目录，匹配进主文稿并写 sidecar */
 export async function runProjectFusion(root: string): Promise<FusionReport> {
   const tree = await projList(root, false);
   const report: FusionReport = { bundles: 0, quotes: 0, matched: 0, unmatched: 0, written: [] };
@@ -115,23 +163,30 @@ export async function runProjectFusion(root: string): Promise<FusionReport> {
     done.add(it.rel);
     stack.push(...(it.children ?? []));
     const hasAnn = (it.children ?? []).some((c) => c.kind === "file" && c.name === "annotations.md");
-    if (!hasAnn) continue;
+    const hasAi = (it.children ?? []).some((c) => c.kind === "file" && c.name === "ai-notes.md");
+    if (!hasAnn && !hasAi) continue;
     const target = mainMdItem(it);
     if (!target) continue;
     let annText = "";
+    let aiText = "";
     let targetText = "";
     try {
-      annText = await projRead(root, `${it.rel}/annotations.md`);
       targetText = await projRead(root, target.rel);
+      if (hasAnn) annText = await projRead(root, `${it.rel}/annotations.md`);
+      if (hasAi) aiText = await projRead(root, `${it.rel}/ai-notes.md`);
     } catch {
       continue; // 读取失败跳过该篇，不影响其余
     }
-    const quotes = parseAnnotations(annText);
+    const quotes = [...parseAnnotations(annText), ...parseAiNotes(aiText)];
     if (!quotes.length) continue;
     const highlights = quotes.map((q) => ({ ...q, ok: countMatches(targetText, q.quote) > 0 }));
+    const sources = [
+      hasAnn ? `${it.rel}/annotations.md` : "",
+      hasAi ? `${it.rel}/ai-notes.md` : "",
+    ].filter(Boolean);
     const sidecar = {
       version: 1,
-      source: `${it.rel}/annotations.md`,
+      source: sources.join(" + "),
       fusedAt: new Date().toISOString(),
       highlights,
     };

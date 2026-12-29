@@ -246,7 +246,7 @@ impl KernelOutput {
 /// 产物目录内可展示的媒体文件（图形/动画）。
 fn is_media_artifact(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"]
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".stl"]
         .iter()
         .any(|e| n.ends_with(e))
 }
@@ -254,7 +254,10 @@ fn is_media_artifact(name: &str) -> bool {
 /// 产物目录内内核写出的代码/文本产物（展示用；不含 output/status/artifacts 控制文件）。
 fn is_code_artifact(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    [".wl", ".wls", ".nb", ".py", ".m", ".sage", ".spad", ".sh", ".js", ".ts", ".c", ".cpp", ".java", ".ti"]
+    [
+        ".wl", ".wls", ".nb", ".py", ".m", ".sage", ".spad", ".sh", ".js", ".ts", ".c", ".cpp", ".java", ".ti",
+        ".scad", ".lean", ".gap",
+    ]
         .iter()
         .any(|e| n.ends_with(e))
 }
@@ -561,6 +564,13 @@ fn kernel_id_for_lang(lang: &str) -> Option<&'static str> {
         "octave" | "matlab" => Some("octave"),
         "fricas" => Some("fricas"),
         "sagemath" | "sage" => Some("sagemath"),
+        "openscad" | "scad" => Some("openscad"),
+        "lean" => Some("lean"),
+        "magma" => Some("magma"),
+        "singular" => Some("singular"),
+        "gap" => Some("gap"),
+        "manimgl" | "manim-gl" => Some("manimgl"),
+        "manimce" | "manim" | "manim-ce" => Some("manimce"),
         _ => None,
     }
 }
@@ -573,6 +583,13 @@ fn kernel_name(id: &str) -> &'static str {
         "octave" => "Octave",
         "fricas" => "FriCAS",
         "sagemath" => "SageMath",
+        "openscad" => "OpenSCAD",
+        "lean" => "Lean 4",
+        "magma" => "Magma",
+        "singular" => "Singular",
+        "gap" => "GAP",
+        "manimgl" => "ManimGL",
+        "manimce" => "Manim Community",
         _ => "未知",
     }
 }
@@ -669,6 +686,144 @@ fn resolve_sage_cli(path: &str) -> String {
     find_on_path("sage").unwrap_or_default()
 }
 
+fn resolve_openscad_cli(path: &str) -> String {
+    resolve_cli(
+        path,
+        &[
+            "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD",
+            "/Applications/OpenSCAD.app/Contents/MacOS/openscad",
+            "/opt/homebrew/bin/openscad",
+            "/usr/local/bin/openscad",
+            "/usr/bin/openscad",
+        ],
+        "openscad",
+    )
+}
+
+/// elan 的 `bin/lean` / `bin/lake` 只是代理：当 settings.toml 的 default_toolchain
+/// 未安装时它会尝试联网下载并卡住（例如 default_toolchain="stable" 而本机只装了
+/// 版本化 toolchain）。直接选一个已安装的 toolchain 内的 lean 二进制，绕开代理。
+fn elan_installed_lean() -> Option<String> {
+    let home = dirs_home()?;
+    let root = Path::new(&home).join(".elan").join("toolchains");
+    let mut found: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("bin").join(if cfg!(windows) { "lean.exe" } else { "lean" });
+            if candidate.is_file() {
+                found.push(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    found.sort();
+    found.pop()
+}
+
+fn resolve_lean_cli(path: &str) -> String {
+    let expanded = expand_home(path);
+    let is_elan_shim = Path::new(&expanded)
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(|p| p.replace('\\', "/").ends_with("/.elan/bin"))
+        .unwrap_or(false);
+    if is_elan_shim {
+        if let Some(lean) = elan_installed_lean() {
+            return lean;
+        }
+    }
+    if Path::new(&expanded).exists() {
+        return expanded;
+    }
+    if let Some(lean) = elan_installed_lean() {
+        return lean;
+    }
+    for c in ["/usr/local/bin/lean", "/opt/homebrew/bin/lean", "/usr/bin/lean"] {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    find_on_path("lean").or_else(|| find_on_path("lake")).unwrap_or_default()
+}
+
+fn resolve_magma_cli(path: &str) -> String {
+    magma_candidates(&expand_home(path))
+        .into_iter()
+        .find(|c| Path::new(c).is_file())
+        .unwrap_or_default()
+}
+
+/// Magma 候选顺序与 TinyTalk 一致：配置路径、macOS/Linux 常见安装目录、用户目录、PATH。
+fn magma_candidates(configured: &str) -> Vec<String> {
+    let mut out = vec![configured.to_string()];
+    for c in [
+        "/Applications/Magma/magma",
+        "/Applications/magma/magma",
+        "/usr/local/magma/magma",
+        "/opt/magma/magma",
+    ] {
+        if !out.iter().any(|x| x.as_str() == c) {
+            out.push(c.to_string());
+        }
+    }
+    if let Some(home) = dirs_home() {
+        for suffix in ["magma/magma", "Magma/magma"] {
+            let c = format!("{home}/{suffix}");
+            if !out.iter().any(|x| x.as_str() == c) {
+                out.push(c);
+            }
+        }
+    }
+    if let Some(found) = find_on_path("magma") {
+        if !out.iter().any(|x| x.as_str() == found) {
+            out.push(found);
+        }
+    }
+    out
+}
+
+fn resolve_singular_cli(path: &str) -> String {
+    let resolved = resolve_cli(
+        path,
+        &[
+            "/opt/homebrew/bin/Singular",
+            "/usr/local/bin/Singular",
+            "/usr/bin/Singular",
+            "/opt/homebrew/bin/singular",
+        ],
+        "Singular",
+    );
+    if resolved.is_empty() {
+        find_on_path("singular").unwrap_or_default()
+    } else {
+        resolved
+    }
+}
+
+fn resolve_gap_cli(path: &str) -> String {
+    resolve_cli(path, &["/opt/homebrew/bin/gap", "/usr/local/bin/gap", "/usr/bin/gap"], "gap")
+}
+
+fn resolve_manim_cli(id: &str, path: &str) -> String {
+    let bin = if id == "manimgl" { "manimgl" } else { "manim" };
+    let home_bin = dirs_home()
+        .map(|h| format!("{h}/.local/bin/{bin}"))
+        .unwrap_or_default();
+    let mut candidates: Vec<String> = Vec::new();
+    if !home_bin.is_empty() {
+        candidates.push(home_bin);
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        candidates.push(format!("{dir}/{bin}"));
+    }
+    let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    let resolved = resolve_cli(path, &refs, bin);
+    if resolved.is_empty() {
+        find_on_path(if id == "manimgl" { "manimgl" } else { "manimce" }).unwrap_or_default()
+    } else {
+        resolved
+    }
+}
+
 fn resolve_kernel(id: &str, path: &str) -> String {
     match id {
         "wolfram" => resolve_wolfram_cli(path),
@@ -676,6 +831,12 @@ fn resolve_kernel(id: &str, path: &str) -> String {
         "octave" => resolve_octave_cli(path),
         "fricas" => resolve_fricas_cli(path),
         "sagemath" => resolve_sage_cli(path),
+        "openscad" => resolve_openscad_cli(path),
+        "lean" => resolve_lean_cli(path),
+        "magma" => resolve_magma_cli(path),
+        "singular" => resolve_singular_cli(path),
+        "gap" => resolve_gap_cli(path),
+        "manimgl" | "manimce" => resolve_manim_cli(id, path),
         _ => String::new(),
     }
 }
@@ -899,6 +1060,474 @@ fn clean_fricas(text: &str) -> String {
     filtered.join("\n")
 }
 
+fn clean_gap(text: &str) -> String {
+    let filtered: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            // 提示符可能粘在结果前面："gap> 24" 或独立成行
+            let t = l.trim_start_matches("gap>").trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        })
+        .collect();
+    if filtered.is_empty() {
+        "（无输出）".into()
+    } else {
+        filtered.join("\n")
+    }
+}
+
+/// 按顶层分号 / `}` 拆分 OpenSCAD 源码（跟踪括号、字符串与转义）。
+fn split_top_level(code: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut depth: i32 = 0;
+    let mut in_str = false;
+    let mut prev = '\0';
+    for ch in code.chars() {
+        if in_str {
+            cur.push(ch);
+            if ch == '"' && prev != '\\' {
+                in_str = false;
+            }
+            prev = ch;
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_str = true;
+                cur.push(ch);
+            }
+            '{' | '(' | '[' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            '}' | ')' | ']' => {
+                depth -= 1;
+                cur.push(ch);
+                if ch == '}' && depth == 0 {
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                    cur.clear();
+                }
+            }
+            ';' if depth == 0 => {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+        prev = ch;
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+    out
+}
+
+fn openscad_is_preamble(stmt: &str) -> bool {
+    let s = stmt.trim_start();
+    if s.starts_with("module ")
+        || s.starts_with("function ")
+        || s.starts_with("use ")
+        || s.starts_with("include ")
+        || s.starts_with("use<")
+        || s.starts_with("include<")
+    {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && bytes[i] == b'$' {
+        i += 1;
+    }
+    let start = i;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i > start {
+        let rest = s[i..].trim_start();
+        if rest.starts_with('=') && !rest.starts_with("==") {
+            return true;
+        }
+    }
+    false
+}
+
+fn leading_openscad_color(stmt: &str) -> Option<String> {
+    let rest = stmt.trim_start().strip_prefix("color")?.trim_start();
+    let rest = rest.strip_prefix('(')?.trim_start();
+    if let Some(inner) = rest.strip_prefix('"') {
+        let end = inner.find('"')?;
+        return Some(inner[..end].to_string());
+    }
+    if let Some(inner) = rest.strip_prefix('[') {
+        let end = inner.find(']')?;
+        let vals: Vec<f64> = inner[..end]
+            .split(',')
+            .filter_map(|v| v.trim().parse::<f64>().ok())
+            .collect();
+        if vals.len() >= 3 {
+            let scale = if vals[0] <= 1.0 && vals[1] <= 1.0 && vals[2] <= 1.0 { 255.0 } else { 1.0 };
+            return Some(format!(
+                "#{:02x}{:02x}{:02x}",
+                (vals[0] * scale).round().clamp(0.0, 255.0) as u8,
+                (vals[1] * scale).round().clamp(0.0, 255.0) as u8,
+                (vals[2] * scale).round().clamp(0.0, 255.0) as u8
+            ));
+        }
+    }
+    None
+}
+
+fn split_openscad_colors(code: &str) -> Vec<(Option<String>, String)> {
+    let stmts = split_top_level(code);
+    let mut preamble: Vec<String> = Vec::new();
+    let mut order: Vec<Option<String>> = Vec::new();
+    let mut bodies: HashMap<Option<String>, Vec<String>> = HashMap::new();
+    for st in &stmts {
+        if openscad_is_preamble(st) {
+            preamble.push(st.clone());
+            continue;
+        }
+        let color = leading_openscad_color(st);
+        if !bodies.contains_key(&color) {
+            order.push(color.clone());
+            bodies.insert(color.clone(), Vec::new());
+        }
+        bodies.get_mut(&color).unwrap().push(format!("{st};"));
+    }
+    let has_color = order.iter().any(|c| c.is_some());
+    if order.len() < 2 || !has_color {
+        return vec![(None, code.to_string())];
+    }
+    let pre = preamble.iter().map(|p| format!("{p};")).collect::<Vec<_>>().join("\n");
+    order
+        .into_iter()
+        .map(|c| {
+            let body = bodies.get(&c).unwrap().join("\n");
+            (c, format!("{pre}\n{body}"))
+        })
+        .collect()
+}
+
+fn openscad_color_slug(color: &str) -> String {
+    let slug: String = color
+        .trim()
+        .trim_start_matches('#')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if slug.is_empty() { "default".into() } else { slug }
+}
+
+fn exec_openscad(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
+    let groups = split_openscad_colors(code);
+    let multi = groups.len() > 1;
+    let mut names: Vec<String> = Vec::new();
+    for (idx, (color, source)) in groups.iter().enumerate() {
+        let src = temp_script("scad");
+        if let Err(e) = std::fs::write(&src, source) {
+            return KernelOutput::error(format!("写临时文件失败: {e}"));
+        }
+        let keep = capture && cwd.is_some();
+        let out_path = if capture {
+            let dir = cwd.unwrap();
+            if multi {
+                let slug = color.as_deref().map(openscad_color_slug).unwrap_or_else(|| "default".into());
+                dir.join(format!("model-{}-{}.stl", idx + 1, slug))
+            } else {
+                dir.join("model.stl")
+            }
+        } else {
+            temp_script("stl")
+        };
+        let src_s = src.to_string_lossy().to_string();
+        let out_s = out_path.to_string_lossy().to_string();
+        let result = run_process_at(
+            resolved,
+            &["-o", &out_s, "--export-format", "stl", &src_s],
+            None,
+            Duration::from_secs(120),
+            cwd,
+            exec_key,
+        );
+        let _ = std::fs::remove_file(&src);
+        match result {
+            Ok(out) if out.status.success() => {
+                if keep {
+                    if let Some(name) = out_path.file_name().and_then(|n| n.to_str()) {
+                        names.push(name.to_string());
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&out_path);
+                }
+            }
+            Ok(out) => {
+                let _ = std::fs::remove_file(&out_path);
+                return KernelOutput::error(format!("OpenSCAD 导出失败：{}", plain_output(&out).text));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&out_path);
+                return KernelOutput::error(e);
+            }
+        }
+    }
+    if names.is_empty() {
+        KernelOutput::text("OpenSCAD 渲染完成".into())
+    } else {
+        KernelOutput::text(format!("OpenSCAD 已导出：{}", names.join("、")))
+    }
+}
+
+fn exec_lean(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let mut program = resolved.to_string();
+    let mut args: Vec<String> = vec!["--stdin".into()];
+    let is_lake = Path::new(resolved)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("lake") || n.eq_ignore_ascii_case("lake.exe"))
+        .unwrap_or(false);
+    if is_lake {
+        let sibling = Path::new(resolved).with_file_name(if cfg!(windows) { "lean.exe" } else { "lean" });
+        if sibling.is_file() {
+            program = sibling.to_string_lossy().to_string();
+        } else {
+            args = vec!["env".into(), "lean".into(), "--stdin".into()];
+        }
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match run_process_at(&program, &arg_refs, Some(code), Duration::from_secs(120), cwd, exec_key) {
+        Ok(out) => plain_output(&out),
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn exec_magma(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let src = temp_script("m");
+    if let Err(e) = std::fs::write(&src, code) {
+        return KernelOutput::error(format!("写临时文件失败: {e}"));
+    }
+    let src_arg = src.to_string_lossy().to_string();
+    let mut result: Option<(Output, String)> = None;
+    let mut saw_not_cas = false;
+    for prog in magma_candidates(resolved) {
+        if prog.is_empty() {
+            continue;
+        }
+        let out = match run_process_at(&prog, &["-b", &src_arg], None, Duration::from_secs(120), cwd, exec_key) {
+            Ok(o) => o,
+            Err(_) => continue,
+        };
+        if !magma_not_cas(&out) {
+            result = Some((out, prog));
+            break;
+        }
+        saw_not_cas = true;
+        if let Ok(out2) = run_process_at(&prog, &[&src_arg], None, Duration::from_secs(120), cwd, exec_key) {
+            if !magma_not_cas(&out2) {
+                result = Some((out2, prog));
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&src);
+    match result {
+        Some((out, prog)) => {
+            let mut ko = plain_output(&out);
+            if ko.kind == "text" && prog != resolved {
+                ko.text.push_str(&format!("\n（已自动改用探测到的 Magma：{prog}，可在 设置 → 内核路径 中更新）"));
+            }
+            ko
+        }
+        None => {
+            if saw_not_cas {
+                KernelOutput::error(format!(
+                    "配置的 magma 路径（{resolved}）不是 Magma 计算代数系统（它不识别 -b 与脚本文件参数），且未在常见位置找到 Magma。\n请在 设置 → 内核路径 中指向真正的 Magma 可执行文件（macOS 通常位于 /Applications/Magma/magma）。"
+                ))
+            } else {
+                KernelOutput::error(format!("无法启动 magma：请检查 设置 → 内核路径 中的路径（当前：{resolved}）"))
+            }
+        }
+    }
+}
+
+fn magma_not_cas(out: &Output) -> bool {
+    if out.status.success() {
+        return false;
+    }
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text.to_ascii_lowercase().contains("unknown command")
+}
+
+fn exec_singular(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let script = format!("{code}\nquit;\n");
+    match run_process_at(resolved, &["-q"], Some(&script), Duration::from_secs(120), cwd, exec_key) {
+        Ok(out) => plain_output(&out),
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn exec_gap(code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let script = format!("{code}\nQUIT;\n");
+    match run_process_at(resolved, &["-q"], Some(&script), Duration::from_secs(120), cwd, exec_key) {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if out.status.success() {
+                KernelOutput::text(clean_gap(&text))
+            } else {
+                plain_output(&out)
+            }
+        }
+        Err(e) => KernelOutput::error(e),
+    }
+}
+
+fn extract_manim_scene(code: &str) -> Option<String> {
+    for line in code.lines() {
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix("class ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() && rest[name.len()..].contains("Scene") {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn find_video(dir: &Path) -> Option<std::path::PathBuf> {
+    let mut best: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if matches!(
+                p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+                Some("mp4") | Some("mov")
+            ) {
+                let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if best.as_ref().map(|(_, t)| mtime > *t).unwrap_or(true) {
+                    best = Some((p, mtime));
+                }
+            }
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+fn wrap_manim_code(id: &str, code: &str) -> String {
+    let already_imported = if id == "manimgl" {
+        code.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("from manimlib import") || t.starts_with("from manimlib.") || t.starts_with("import manimlib")
+        })
+    } else {
+        code.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("from manim import") || t.starts_with("from manim.") || t.starts_with("import manim")
+        })
+    };
+    if already_imported {
+        code.to_string()
+    } else if id == "manimgl" {
+        format!("from manimlib import *\n\n{code}")
+    } else {
+        format!("from manim import *\n\n{code}")
+    }
+}
+
+fn exec_manim(id: &str, code: &str, resolved: &str, cwd: Option<&Path>, exec_key: Option<&str>) -> KernelOutput {
+    let Some(scene) = extract_manim_scene(code) else {
+        return KernelOutput::error("未找到场景类定义，示例：class Demo(Scene): ...".into());
+    };
+    let dir = temp_script("manim");
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return KernelOutput::error(format!("创建临时目录失败: {e}"));
+    }
+    let src = dir.join("scene.py");
+    if let Err(e) = std::fs::write(&src, wrap_manim_code(id, code)) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return KernelOutput::error(format!("写临时文件失败: {e}"));
+    }
+    let src_s = src.to_string_lossy().to_string();
+    let media = dir.join("media").to_string_lossy().to_string();
+    let args: Vec<&str> = if id == "manimce" {
+        vec!["-ql", "--media_dir", &media, &src_s, &scene]
+    } else {
+        vec![&src_s, &scene, "-w"]
+    };
+    let rendered = run_process_at(resolved, &args, None, Duration::from_secs(600), Some(dir.as_path()), exec_key);
+    match rendered {
+        Ok(out) => {
+            if !out.status.success() {
+                let log = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+                return KernelOutput::error(format!("Manim 渲染失败：{log}\n退出码 {:?}", out.status.code()));
+            }
+            match find_video(&dir) {
+                Some(mp4) => match cwd {
+                    Some(dir_out) => {
+                        let dst = dir_out.join("animation.mp4");
+                        match std::fs::copy(&mp4, &dst) {
+                            Ok(_) => {
+                                let _ = std::fs::remove_dir_all(&dir);
+                                KernelOutput::text("Manim 渲染完成：animation.mp4".into())
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_dir_all(&dir);
+                                KernelOutput::error(format!("保存渲染结果失败: {e}"))
+                            }
+                        }
+                    }
+                    None => {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        KernelOutput::text("Manim 渲染完成".into())
+                    }
+                },
+                None => {
+                    let log = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                    KernelOutput::error(format!("渲染结束但未找到 mp4 输出。\n{log}"))
+                }
+            }
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            KernelOutput::error(e)
+        }
+    }
+}
+
 /// 多内核统一执行入口：lang → id → 解析路径 → 各内核适配。同步，调用方在 spawn_blocking 内运行。
 fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: Option<&str>, capture: bool) -> KernelOutput {
     let id = match kernel_id_for_lang(lang) {
@@ -917,6 +1546,12 @@ fn exec_kernel(lang: &str, code: &str, path: &str, cwd: Option<&str>, exec_key: 
         "octave" => exec_octave(code, &resolved, cwd_ref, exec_key, capture),
         "fricas" => exec_fricas(code, &resolved, cwd_ref, exec_key),
         "sagemath" => exec_sagemath(code, &resolved, &expand_home(path), cwd_ref, exec_key, capture),
+        "openscad" => exec_openscad(code, &resolved, cwd_ref, exec_key, capture),
+        "lean" => exec_lean(code, &resolved, cwd_ref, exec_key),
+        "magma" => exec_magma(code, &resolved, cwd_ref, exec_key),
+        "singular" => exec_singular(code, &resolved, cwd_ref, exec_key),
+        "gap" => exec_gap(code, &resolved, cwd_ref, exec_key),
+        "manimgl" | "manimce" => exec_manim(id, code, &resolved, cwd_ref, exec_key),
         _ => KernelOutput::error(format!("暂不支持的内核：{id}")),
     }
 }
@@ -1220,7 +1855,88 @@ mod tests {
         assert_eq!(kernel_id_for_lang("fricas"), Some("fricas"));
         assert_eq!(kernel_id_for_lang("sage"), Some("sagemath"));
         assert_eq!(kernel_id_for_lang("sagemath"), Some("sagemath"));
+        assert_eq!(kernel_id_for_lang("openscad"), Some("openscad"));
+        assert_eq!(kernel_id_for_lang("scad"), Some("openscad"));
+        assert_eq!(kernel_id_for_lang("lean"), Some("lean"));
+        assert_eq!(kernel_id_for_lang("magma"), Some("magma"));
+        assert_eq!(kernel_id_for_lang("singular"), Some("singular"));
+        assert_eq!(kernel_id_for_lang("gap"), Some("gap"));
+        assert_eq!(kernel_id_for_lang("manimgl"), Some("manimgl"));
+        assert_eq!(kernel_id_for_lang("manim"), Some("manimce"));
         assert_eq!(kernel_id_for_lang("javascript"), None);
+    }
+
+    #[test]
+    fn openscad_split_groups_by_top_level_color() {
+        let src = "r = 2;\ncolor(\"red\") cube(r);\ncolor([0, 1, 0]) sphere(r);";
+        let groups = split_openscad_colors(src);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0.as_deref(), Some("red"));
+        assert!(groups[0].1.contains("r = 2;") && groups[0].1.contains("cube(r)"));
+        assert_eq!(groups[1].0.as_deref(), Some("#00ff00"));
+        assert!(groups[1].1.contains("sphere(r)"));
+        assert!(groups[1].1.contains("r = 2;"));
+        let plain = split_openscad_colors("cube(1);");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].0, None);
+        assert_eq!(openscad_color_slug("#Aa00ff"), "aa00ff");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn openscad_multi_color_exports_separate_stl_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rf-scad-fake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-openscad.sh");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in -o) shift; out=\"$1\";; esac\n  shift\ndone\nprintf 'solid t\\nendsolid t\\n' > \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = exec_kernel(
+            "openscad",
+            "color(\"red\") cube(2);\ncolor([0, 0, 1]) sphere(1);",
+            bin.to_str().unwrap(),
+            Some(dir.to_str().unwrap()),
+            Some("test-scad-fake"),
+            true,
+        );
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains("model-1-red.stl") && out.text.contains("model-2-0000ff.stl"), "实际：{}", out.text);
+        assert!(dir.join("model-1-red.stl").is_file());
+        assert!(dir.join("model-2-0000ff.stl").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manim_scene_and_import_wrapping() {
+        assert_eq!(extract_manim_scene("from manim import *\nclass Demo(Scene):\n    pass"), Some("Demo".into()));
+        assert_eq!(extract_manim_scene("class Other:\n    pass"), None);
+        assert!(wrap_manim_code("manimce", "class Demo(Scene):\n    pass").starts_with("from manim import *"));
+        assert!(wrap_manim_code("manimgl", "class Demo(Scene):\n    pass").starts_with("from manimlib import *"));
+        assert!(!wrap_manim_code("manimce", "from manim import *\nDemo()").starts_with("from manim import *\n\nfrom"));
+    }
+
+    #[test]
+    fn new_kernel_artifacts_and_gap_cleaning() {
+        assert!(is_media_artifact("model.stl"));
+        assert!(is_code_artifact("clip.scad") && is_code_artifact("proof.lean") && is_code_artifact("code.gap"));
+        assert_eq!(clean_gap("gap> 24\n> 6\n"), "24\n> 6");
+    }
+
+    #[test]
+    fn lean_resolver_picks_installed_toolchain_over_elan_shim() {
+        let shim = expand_home("~/.elan/bin/lean");
+        if Path::new(&shim).is_file() {
+            if let Some(concrete) = elan_installed_lean() {
+                let resolved = resolve_lean_cli("~/.elan/bin/lean");
+                assert_eq!(resolved, concrete);
+                assert!(!resolved.replace('\\', "/").ends_with("/.elan/bin/lean"));
+            }
+        }
     }
 
     #[test]
@@ -1296,6 +2012,41 @@ mod tests {
         let out = exec_kernel("sage", "factor(x^2 - 1)", "", None, Some("test-sage-real"), false);
         assert_eq!(out.kind, "text", "错误：{}", out.text);
         assert!(out.text.contains("(x + 1)") && out.text.contains("(x - 1)"), "实际：{}", out.text);
+    }
+
+    /// 真实 Lean 4 集成测试（需本机 elan 已装 toolchain，或设置中配好 lean 路径）：默认 ignore
+    #[test]
+    #[ignore]
+    fn lean_real_exec() {
+        let out = exec_kernel("lean", "#eval 2 + 2", "", None, Some("test-lean-real"), false);
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.trim().contains('4'), "实际：{}", out.text);
+    }
+
+    /// 真实 Singular 集成测试（需本机 Singular）：默认 ignore
+    #[test]
+    #[ignore]
+    fn singular_real_exec() {
+        let out = exec_kernel(
+            "singular",
+            "ring r=0,(x,y),dp;\nideal i=x^2-y^2;\nstd(i);",
+            "",
+            None,
+            Some("test-sing-real"),
+            false,
+        );
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains("x2-y2"), "实际：{}", out.text);
+    }
+
+    /// 真实 GAP 集成测试（需本机 GAP）：默认 ignore
+    #[test]
+    #[ignore]
+    fn gap_real_exec() {
+        let out = exec_kernel("gap", "FactorsInt(1234);", "", None, Some("test-gap-real"), false);
+        assert_eq!(out.kind, "text", "错误：{}", out.text);
+        assert!(out.text.contains("617"), "实际：{}", out.text);
+        assert!(!out.text.contains("gap>"), "应清理 GAP 提示符：{}", out.text);
     }
 
     #[test]

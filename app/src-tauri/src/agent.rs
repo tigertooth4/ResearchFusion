@@ -46,6 +46,12 @@ pub struct AgentApproval {
     pub note: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct AgentContext {
+    /// 项目相对路径。文件内容由后端按项目边界读取，前端不直接传整篇文件。
+    pub rel: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct AgentState {
     messages: Vec<Value>,
@@ -155,12 +161,13 @@ pub async fn agent_chat(
     cse_cx: String,
     state: Option<String>,
     message: Option<String>,
+    contexts: Option<Vec<AgentContext>>,
     approvals: Option<Vec<AgentApproval>>,
     mode: String,
 ) -> Result<AgentResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         agent_work(
-            &app, &root, &base_url, &api_key, &model, &cse_key, &cse_cx, state, message, approvals, &mode,
+            &app, &root, &base_url, &api_key, &model, &cse_key, &cse_cx, state, message, contexts, approvals, &mode,
         )
     })
     .await
@@ -177,6 +184,7 @@ fn agent_work(
     cse_cx: &str,
     state: Option<String>,
     message: Option<String>,
+    contexts: Option<Vec<AgentContext>>,
     approvals: Option<Vec<AgentApproval>>,
     mode: &str,
 ) -> Result<AgentResponse, String> {
@@ -193,7 +201,7 @@ fn agent_work(
     };
 
     if let Some(msg) = message {
-        let text = msg.trim().to_string();
+        let text = build_context_message(root, msg.trim(), contexts.as_deref())?;
         if text.is_empty() {
             return Err("消息为空。".to_string());
         }
@@ -295,6 +303,33 @@ fn agent_work(
         }
     }
     Err("工具调用轮数达到上限（15 轮），已停止。建议把任务拆小后再问。".to_string())
+}
+
+/// 把 @ 选择的项目文件按需前置到本轮用户消息。只接受项目内 UTF-8 文本，
+/// 限制文件数与长度，避免把整库/二进制塞进模型上下文。
+fn build_context_message(root: &str, text: &str, contexts: Option<&[AgentContext]>) -> Result<String, String> {
+    let Some(ctxs) = contexts else { return Ok(text.to_string()) };
+    let mut blocks = Vec::new();
+    for ctx in ctxs.iter().take(8) {
+        let rel = ctx.rel.trim();
+        if rel.is_empty() {
+            continue;
+        }
+        let abs = crate::proj_abs(root, rel)?;
+        if !abs.is_file() {
+            return Err(format!("上下文文件不存在：{rel}"));
+        }
+        let raw = fs::read_to_string(&abs).map_err(|e| format!("读取上下文 {rel} 失败：{e}"))?;
+        let mut body = preview_str(&raw, 24000);
+        if body.trim().is_empty() {
+            body = "（空文件）".to_string();
+        }
+        blocks.push(format!("【项目上下文：{rel}】\n{body}\n【上下文结束】"));
+    }
+    if blocks.is_empty() {
+        return Ok(text.to_string());
+    }
+    Ok(format!("{}\n\n【用户问题】\n{}", blocks.join("\n\n"), text))
 }
 
 fn system_prompt() -> String {
@@ -1143,7 +1178,7 @@ fn decode_entities(s: &str) -> String {
 // ---------- v0.11.65：AI 对话导出纯 Markdown（桌面/iOS 同构） ----------
 
 /// 把一轮对话导出为纯 Markdown 存档：front matter（title/created/session）+
-/// 「## 用户 / ## ResearchFusion AI」分节，写 ai-chats/<标题>-<hash8>.md。
+/// 「## 用户 / ## ResearchFusion AI」分节，写 ai-chats/<stem>.md/<stem>.md（bundle）。
 /// 内容原样落盘（模型输出本就是 Markdown），不夹带任何 JSON 结构符号。
 /// messages_json：[{"role":"user","content":"…"},{"role":"assistant","content":"…"}]
 pub fn chat_export_markdown_work(root: &str, title: &str, messages_json: &str) -> Result<String, String> {
@@ -1159,14 +1194,16 @@ pub fn chat_export_markdown_work(root: &str, title: &str, messages_json: &str) -
     }
     let dir = crate::proj_abs(root, "ai-chats")?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建 ai-chats 目录失败：{e}"))?;
-    // 文件名：标题清洗 + 内容散列（同一会话反复自动导出覆盖同一文件，不堆积）
+    // 文件名：标题清洗 + 首轮内容散列。hash 不能覆盖全部消息，否则每次续聊后
+    // 都会生成新文件，无法满足「同一会话覆盖同一 bundle」。
     let base = crate::engine::sanitize_short_title(title);
     let base = if base.is_empty() { "ai-chat".to_string() } else { base };
     let mut hash: u32 = 5381;
-    for b in messages_json.bytes() {
+    for b in format!("{}\n{}", title, messages[0].content).bytes() {
         hash = hash.wrapping_mul(33).wrapping_add(b as u32);
     }
-    let rel = format!("ai-chats/{base}-{:08x}.md", hash);
+    let stem = format!("{base}-{:08x}.md", hash);
+    let rel = format!("ai-chats/{stem}/{stem}");
     let mut md = String::new();
     md.push_str("---\n");
     md.push_str(&format!(
@@ -1184,8 +1221,78 @@ pub fn chat_export_markdown_work(root: &str, title: &str, messages_json: &str) -
         md.push_str(&format!("\n\n## {}\n\n{}\n", who, m.content.trim()));
     }
     let abs = crate::proj_abs(root, &rel)?;
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建对话 bundle 失败：{e}"))?;
+    }
     fs::write(&abs, md).map_err(|e| format!("写入对话存档失败：{e}"))?;
     Ok(rel)
+}
+
+/// 把选区类快捷动作的回答写入当前文档 bundle 的 AI 批注源（`ai-notes.md`）。
+/// 不写进 Zotero 会重写的 `annotations.md`；后续可由 fusion 读取此文件再注入显示稿。
+pub fn chat_append_doc_note_work(
+    root: &str,
+    doc_rel: &str,
+    action: &str,
+    question: &str,
+    answer: &str,
+    selection: Option<&str>,
+) -> Result<String, String> {
+    if !doc_rel.to_ascii_lowercase().ends_with(".md") {
+        return Err("文档 AI 批注只支持 Markdown 文档".to_string());
+    }
+    let dir = doc_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let rel = if dir.is_empty() {
+        "ai-notes.md".to_string()
+    } else {
+        format!("{dir}/ai-notes.md")
+    };
+    let abs = crate::proj_abs(root, &rel)?;
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建文档批注目录失败：{e}"))?;
+    }
+    let mut text = fs::read_to_string(&abs).unwrap_or_default();
+    if text.trim().is_empty() {
+        let name = doc_rel.rsplit('/').next().unwrap_or(doc_rel);
+        text = format!("# {} · AI 批注\n", name.trim_end_matches(".md"));
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "\n## {} · {}\n\n来源：`{}`\n\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        action.trim(),
+        doc_rel
+    ));
+    if let Some(sel) = selection.map(str::trim).filter(|s| !s.is_empty()) {
+        let quoted = sel.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+        text.push_str(&quoted);
+        text.push_str("\n\n");
+    }
+    if !question.trim().is_empty() {
+        text.push_str(&format!("**提问**：{}\n\n", question.trim()));
+    }
+    text.push_str(answer.trim());
+    text.push('\n');
+    fs::write(&abs, text).map_err(|e| format!("写入文档 AI 批注失败：{e}"))?;
+    Ok(rel)
+}
+
+#[tauri::command]
+pub async fn chat_append_doc_note(
+    root: String,
+    doc_rel: String,
+    action: String,
+    question: String,
+    answer: String,
+    selection: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        chat_append_doc_note_work(&root, &doc_rel, &action, &question, &answer, selection.as_deref())
+    })
+    .await
+    .map_err(|e| format!("文档批注任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1346,6 +1453,95 @@ mod tests {
         assert!(g.text.contains("【当前上下文】"));
         assert!(g.text.contains("【检索命中】"), "{}", g.text);
         assert!(g.sources.iter().any(|s| s.kind == "search"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_context_message_prepends_project_files_and_rejects_escape() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-context-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("literature")).unwrap();
+        fs::write(dir.join("literature/p.md"), "# 摘要\n共享内容 Alpha").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        let contexts = vec![AgentContext { rel: "literature/p.md".into() }];
+        let msg = build_context_message(&root, "这个问题", Some(&contexts)).unwrap();
+        assert!(msg.contains("【项目上下文：literature/p.md】"), "{msg}");
+        assert!(msg.contains("共享内容 Alpha"), "{msg}");
+        assert!(msg.contains("【用户问题】\n这个问题"), "{msg}");
+        // 只从项目根目录读取，不能借上下文入口越界。
+        let escaped = vec![AgentContext { rel: "../escape.md".into() }];
+        assert!(build_context_message(&root, "这个问题", Some(&escaped)).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_append_doc_note_creates_bundle_source_and_appends() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-docnote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("literature/p")).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        let rel = chat_append_doc_note_work(
+            &root,
+            "literature/p/p-fusion.md",
+            "解释选中",
+            "这句话是什么意思？",
+            "这是第一段回答。",
+            Some("第一行\n第二行"),
+        )
+        .unwrap();
+        assert_eq!(rel, "literature/p/ai-notes.md");
+        let text = fs::read_to_string(dir.join(&rel)).unwrap();
+        assert!(text.contains("# p-fusion · AI 批注"), "{text}");
+        assert!(text.contains("来源：`literature/p/p-fusion.md`"), "{text}");
+        assert!(text.contains("> 第一行\n> 第二行"), "{text}");
+        assert!(text.contains("**提问**：这句话是什么意思？"), "{text}");
+        assert!(text.contains("这是第一段回答。"), "{text}");
+
+        chat_append_doc_note_work(
+            &root,
+            "literature/p/p-fusion.md",
+            "润色选中",
+            "",
+            "这是第二段回答。",
+            None,
+        )
+        .unwrap();
+        let text = fs::read_to_string(dir.join(&rel)).unwrap();
+        assert!(text.contains("这是第一段回答。"), "{text}");
+        assert!(text.contains("这是第二段回答。"), "{text}");
+        assert_eq!(text.matches("# p-fusion · AI 批注").count(), 1, "{text}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_export_keeps_stable_bundle_for_same_conversation() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-export-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        let first = r#"[
+            {"role":"user","content":"第一问"},
+            {"role":"assistant","content":"第一答"}
+        ]"#;
+        let second = r#"[
+            {"role":"user","content":"第一问"},
+            {"role":"assistant","content":"第一答"},
+            {"role":"user","content":"继续"},
+            {"role":"assistant","content":"第二答"}
+        ]"#;
+        let p1 = chat_export_markdown_work(&root, "会话标题", first).unwrap();
+        let p2 = chat_export_markdown_work(&root, "会话标题", second).unwrap();
+        assert_eq!(p1, p2);
+        let text = fs::read_to_string(dir.join(&p1)).unwrap();
+        assert!(text.contains("## 用户\n\n第一问"), "{text}");
+        assert!(text.contains("## ResearchFusion AI\n\n第二答"), "{text}");
+        assert!(!text.contains("第一答") || text.matches("第一答").count() == 1, "{text}");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

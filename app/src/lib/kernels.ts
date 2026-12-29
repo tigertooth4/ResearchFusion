@@ -45,6 +45,55 @@ export const KERNELS: KernelInfo[] = [
     defaultPath: "/usr/local/bin/sage",
     hint: "SageMath（指向 .app 包会自动解析到包内命令行 sage）",
   },
+  {
+    id: "openscad",
+    name: "OpenSCAD",
+    langs: ["openscad", "scad"],
+    defaultPath: "/usr/local/bin/openscad",
+    hint: "OpenSCAD CLI；渲染结果导出为 STL 三维模型",
+  },
+  {
+    id: "lean",
+    name: "Lean 4",
+    langs: ["lean"],
+    defaultPath: "~/.elan/bin/lean",
+    hint: "Lean 4（elan）；也可填写 ~/.elan/bin/lake",
+  },
+  {
+    id: "magma",
+    name: "Magma",
+    langs: ["magma"],
+    defaultPath: "/usr/local/bin/magma",
+    hint: "Magma 计算代数系统；macOS 通常位于 /Applications/Magma/magma",
+  },
+  {
+    id: "singular",
+    name: "Singular",
+    langs: ["singular"],
+    defaultPath: "/usr/bin/Singular",
+    hint: "Singular（brew install singular）",
+  },
+  {
+    id: "gap",
+    name: "GAP",
+    langs: ["gap"],
+    defaultPath: "/opt/homebrew/bin/gap",
+    hint: "GAP（brew install gap）",
+  },
+  {
+    id: "manimgl",
+    name: "ManimGL",
+    langs: ["manimgl", "manim-gl"],
+    defaultPath: "~/.local/bin/manimgl",
+    hint: "ManimGL（pip install manimgl）；渲染 MP4 动画",
+  },
+  {
+    id: "manimce",
+    name: "Manim Community",
+    langs: ["manimce", "manim", "manim-ce"],
+    defaultPath: "~/.local/bin/manim",
+    hint: "Manim Community（pip install manim）；渲染 MP4 动画",
+  },
 ];
 
 const LANG_TO_KERNEL = new Map<string, KernelInfo>();

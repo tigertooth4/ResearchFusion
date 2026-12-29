@@ -9,15 +9,24 @@ import {
 } from "react";
 import {
   agentChat,
+  chatAppendDocNote,
   chatExportMarkdown,
   isTauri,
   loadLlmConfig,
   noteDraft,
   noteTemplates,
+  projList,
   proofAudit,
+  speechCancel,
+  speechPoll,
+  speechStart,
+  speechStop,
+  type AgentContext,
   type AgentPendingAction,
   type NoteTemplate,
+  type SpeechEvent,
 } from "../lib/bridge";
+import type { FsItem } from "../lib/types";
 import { loadSettings } from "../lib/settings";
 import { normalizeEscapedLatex, renderMdHtml, hydrateImages } from "../lib/markdownRender";
 
@@ -43,6 +52,44 @@ function loadMode(): ApprovalMode {
 interface ChatMsg {
   role: "user" | "assistant" | "sys";
   text: string;
+  /** 快捷动作的展示标签；气泡只展示用户补充的问题，不显示拼好的完整提示词。 */
+  actionLabel?: string;
+  /** 实际发送给 AI 的提示词（含动作前缀与选区快照），可在气泡内折叠查看。 */
+  prompt?: string;
+}
+
+interface QuickActionChoice {
+  label: string;
+  prefix: string;
+  route: "chats" | "document";
+  doc?: { rel: string; name: string };
+  selection?: string;
+}
+
+type TurnRoute =
+  | { kind: "chats" }
+  | { kind: "document"; doc: { rel: string; name: string }; action: string; selection?: string; question: string };
+
+const CONTEXT_EXTENSIONS = /\.(md|markdown|txt|tex|typ|bib|json|csv|py|r|jl|m|scad|lean|wl)$/i;
+const MAX_CONTEXT_FILES = 8;
+
+/** 在光标前的当前 @片段上找到可替换范围；支持中文文件名和路径里的 / - . _。 */
+function mentionAt(value: string, caret: number): { start: number; end: number; query: string } | null {
+  const before = value.slice(0, caret);
+  const m = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!m) return null;
+  return { start: caret - m[2].length - 1, end: caret, query: m[2] };
+}
+
+function flattenTextFiles(items: FsItem[], out: { rel: string; name: string }[] = []): { rel: string; name: string }[] {
+  for (const item of items) {
+    if (item.kind === "dir") {
+      if (item.children) flattenTextFiles(item.children, out);
+    } else if (CONTEXT_EXTENSIONS.test(item.rel)) {
+      out.push({ rel: item.rel, name: item.name });
+    }
+  }
+  return out;
 }
 
 interface Decision {
@@ -134,8 +181,23 @@ function placeAskPopover(anchor: PopoverAnchor, bounds: PopoverBounds, preferred
   };
 }
 
+/** 当前文档批注源的完整相对路径（与 chat_append_doc_note_work 的落盘路径一致）。 */
+function docAiNotesRel(docRel: string): string {
+  const slash = docRel.lastIndexOf("/");
+  return slash >= 0 ? `${docRel.slice(0, slash)}/ai-notes.md` : "ai-notes.md";
+}
+
+/** 回答里的 [S#] 证据来源数（按编号去重，兼容后接链接地址的 [S1](...) 形式）。 */
+function evidenceRefCount(text: string): number {
+  return new Set(text.match(/\[S\d+\]/g) ?? []).size;
+}
+
+type VoicePhase = "idle" | "arming" | "authorizing" | "recording" | "stopping";
+
 export default function ChatPanel({ root, projectOpen, open, onClose, focusSignal, getActiveDoc }: { root: string; projectOpen: boolean; open: boolean; onClose: () => void; /** v0.11.94：外部「问 AI」入口的信号——递增时展开并聚焦输入框 */ focusSignal: number; /** v0.11.94：读取编辑器当前文档（供「总结当前文档」快捷指令） */ getActiveDoc?: () => { rel: string; name: string } | null }) {
   const [input, setInput] = useState("");
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
+  const [voicePartial, setVoicePartial] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [mode, setMode] = useState<ApprovalMode>(loadMode);
   const [busy, setBusy] = useState(false);
@@ -148,6 +210,15 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   const [pending, setPending] = useState<AgentPendingAction[] | null>(null);
   const [checked, setChecked] = useState<number[]>([]);
   const [note, setNote] = useState("");
+  const [pickedAction, setPickedAction] = useState<QuickActionChoice | null>(null);
+  const [contextRefs, setContextRefs] = useState<{ rel: string; name: string }[]>([]);
+  const [saveCandidate, setSaveCandidate] = useState<TurnRoute | null>(null);
+  const [saveConfirm, setSaveConfirm] = useState<TurnRoute | null>(null);
+  const [projectFiles, setProjectFiles] = useState<{ rel: string; name: string }[]>([]);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const [popoverRect, setPopoverRect] = useState<PopoverRect | null>(null);
   const [popoverPlacement, setPopoverPlacement] = useState<PopoverPlacement>("above");
   const popoverAnchorRef = useRef<PopoverAnchor | null>(null);
@@ -156,7 +227,13 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   // 打开期间用户拖动过气泡后，后续窗口尺寸变化只把它钳制在新边界内，不再拉回按钮上方。
   const popoverMovedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const voicePhaseRef = useRef<VoicePhase>("idle");
+  const voiceTimerRef = useRef<number | null>(null);
+  const voicePointerRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const voiceBaseRef = useRef<{ value: string; start: number; end: number } | null>(null);
+  const voiceEpochRef = useRef(0);
+  const voiceCaretRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const agentStateRef = useRef<string | null>(null);
   const decideRef = useRef<((d: Decision) => void) | null>(null);
@@ -185,6 +262,42 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       cancelled = true;
     };
   }, []);
+
+  // v0.13.35 P1：@ 取当前项目里的文本文件；只构建一次清单，打开项目时刷新。
+  useEffect(() => {
+    if (!isTauri || !projectOpen || !root) {
+      setProjectFiles([]);
+      return;
+    }
+    let cancelled = false;
+    void projList(root)
+      .then((items) => {
+        if (!cancelled) setProjectFiles(flattenTextFiles(items));
+      })
+      .catch(() => {
+        if (!cancelled) setProjectFiles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [root, projectOpen]);
+
+  // 切换项目时，上一项目的 @ 取文件和动作草稿不应延续。
+  useEffect(() => {
+    setContextRefs([]);
+    setPickedAction(null);
+    setMention(null);
+    setSaveConfirm(null);
+    setSlashDismissed(false);
+  }, [root]);
+
+  // 多行输入框按内容自动增高，最多约 5 行。
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(120, Math.max(38, el.scrollHeight))}px`;
+  }, [input, open]);
 
   // 助理事件：状态行 + 逐字流（仅在忙时接收，避免串会话）
   useEffect(() => {
@@ -235,33 +348,66 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt;
       if (typeof prompt !== "string" || !prompt.trim()) return;
       setInput(prompt);
+      setPickedAction(null);
+      setSaveConfirm(null);
+      setMention(null);
       window.setTimeout(() => inputRef.current?.focus(), 80);
     };
     window.addEventListener("rf-ask-ai", onAskAi);
     return () => window.removeEventListener("rf-ask-ai", onAskAi);
   }, []);
 
-  const append = useCallback((role: ChatMsg["role"], text: string) => {
-    setMessages((m) => {
-      const next = [...m, { role, text }];
-      messagesRef.current = next;
-      return next;
-    });
+  const append = useCallback((role: ChatMsg["role"], text: string, meta?: { actionLabel?: string; prompt?: string }) => {
+    // 同步更新 ref：回答落定后的保存候选与用户气泡不依赖下一次 React 渲染。
+    const next = [...messagesRef.current, { role, text, ...meta }];
+    messagesRef.current = next;
+    setMessages(next);
   }, []);
 
-  /** v0.11.65：导出当前对话为纯 Markdown 存档（ai-chats/，同一会话覆盖同一文件） */
-  const exportChat = useCallback(() => {
+  /** v0.13.35 P0：不再自动写盘；用户明确点“保存到笔记”后再确认目标。 */
+  const requestSave = useCallback(() => {
     if (!isTauri || !root || messagesRef.current.length === 0) return;
+    setSaveConfirm(saveCandidate ?? { kind: "chats" });
+  }, [root, saveCandidate]);
+
+  const confirmSave = useCallback(async () => {
+    const target = saveConfirm;
+    if (!target || !isTauri || !root) return;
     const msgs = messagesRef.current.filter((m) => m.role !== "sys");
-    if (msgs.length === 0) return;
-    void chatExportMarkdown(
-      root,
-      chatTitleRef.current,
-      msgs.map((m) => ({ role: m.role, content: m.text })),
-    )
-      .then((rel) => setStatus(`已存为 Markdown：${rel}`))
-      .catch((e) => setStatus(`导出失败：${e instanceof Error ? e.message : String(e)}`));
-  }, [root]);
+    if (msgs.length === 0) {
+      setStatus("当前没有可保存的对话");
+      setSaveConfirm(null);
+      return;
+    }
+    try {
+      if (target.kind === "document") {
+        const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
+        if (!lastAssistant) {
+          setStatus("还没有 AI 回答可写入文档批注");
+          return;
+        }
+        const rel = await chatAppendDocNote(
+          root,
+          target.doc.rel,
+          target.action,
+          target.question,
+          lastAssistant.text,
+          target.selection,
+        );
+        setStatus(`已写入文档 AI 批注：${rel}`);
+      } else {
+        const rel = await chatExportMarkdown(
+          root,
+          chatTitleRef.current,
+          msgs.map((m) => ({ role: m.role, content: m.role === "user" ? (m.prompt ?? m.text) : m.text })),
+        );
+        setStatus(`已保存到笔记：${rel}`);
+      }
+      setSaveConfirm(null);
+    } catch (e) {
+      setStatus(`保存失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [root, saveConfirm]);
 
   const waitDecision = useCallback((actions: AgentPendingAction[]) => {
     setPending(actions);
@@ -277,7 +423,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   }, []);
 
   const runAgent = useCallback(
-    async (start: { message?: string; approvals?: Decision["approvals"] }) => {
+    async (start: { message?: string; approvals?: Decision["approvals"]; contexts?: AgentContext[]; route: TurnRoute }) => {
       if (!isTauri || !root || !projectOpen) return;
       const cfg = loadLlmConfig();
       if (!cfg) {
@@ -294,6 +440,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       let state = agentStateRef.current ?? undefined;
       let msg = start.message;
       let approvals = start.approvals;
+      let contexts = start.contexts;
       try {
         // 一轮命令内部最多 15 次工具调用；审批回合最多 6 轮
         for (let guard = 0; guard < 6; guard++) {
@@ -306,6 +453,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
             cseCx: k.googleCseCx,
             state,
             message: msg,
+            contexts: msg === undefined ? undefined : contexts,
             approvals,
             mode,
           });
@@ -313,19 +461,13 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
           agentStateRef.current = resp.state;
           msg = undefined;
           approvals = undefined;
+          contexts = undefined;
           setStream("");
           setStatus(null);
           if (resp.kind === "final") {
             append("assistant", resp.answer ?? "（空回答）");
-            // v0.11.65：一轮完整回答落定（无待审批）→ 自动存纯 Markdown 存档
-            const snapshot = messagesRef.current.filter((m) => m.role !== "sys");
-            if (snapshot.length > 0) {
-              void chatExportMarkdown(
-                root,
-                chatTitleRef.current,
-                snapshot.map((m) => ({ role: m.role, content: m.text })),
-              ).catch(() => {});
-            }
+            // v0.13.35 P0：答题完成只设置“保存到笔记”的目标，不自动写盘。
+            setSaveCandidate(start.route);
             return;
           }
           if (resp.kind === "approval" && resp.pending && resp.pending.length > 0) {
@@ -352,27 +494,63 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
 
   const send = () => {
     const text = input.trim();
-    if (!text || busy || !projectOpen) return;
+    const action = pickedAction;
+    if ((!text && !action) || busy || !projectOpen || voicePhaseRef.current !== "idle") return;
+    const prompt = action
+      ? [
+          action.prefix,
+          action.doc ? `【来源文件】${action.doc.rel}` : "",
+          action.selection ? `【选中内容】\n${action.selection}` : "",
+          text ? `【我的问题】\n${text}` : "",
+        ].filter(Boolean).join("\n\n")
+      : text;
+    const route: TurnRoute = action?.route === "document" && action.doc
+      ? {
+          kind: "document",
+          doc: action.doc,
+          action: action.label,
+          selection: action.selection,
+          question: text || action.label,
+        }
+      : { kind: "chats" };
     setInput("");
-    if (messagesRef.current.length === 0) chatTitleRef.current = text.slice(0, 20);
-    append("user", text);
-    void runAgent({ message: text });
+    setMention(null);
+    setSlashIndex(0);
+    setPickedAction(null);
+    setSaveConfirm(null);
+    setSaveCandidate(null);
+    if (messagesRef.current.length === 0) chatTitleRef.current = (text || action?.label || "AI 对话").slice(0, 20);
+    append("user", text || action?.label || "AI 对话", action ? { actionLabel: action.label, prompt } : undefined);
+    const nextContexts: AgentContext[] = contextRefs.map((c) => ({ rel: c.rel }));
+    setContextRefs([]);
+    void runAgent({ message: prompt, route, contexts: nextContexts.length ? nextContexts : undefined });
   };
 
-  // v0.11.94：快捷指令——AI 按钮独立出来后的一键入口（填入输入框，可改后再发）
-  const QUICK_ACTIONS: { label: string; title: string; build: () => string | null }[] = [
+  // v0.13.35 P0：快捷指令是“动作”，不是问题。点击后变成待发送动作 chip，可继续补充问题再发。
+  const QUICK_ACTIONS: { label: string; title: string; build: () => QuickActionChoice | null }[] = [
     {
       label: "项目问答",
       title: "基于整个项目库的资料问答",
-      build: () => "请基于本项目库中的资料回答：",
+      build: () => ({
+        label: "项目问答",
+        prefix: "请基于本项目库中的资料回答我的问题。",
+        route: "chats",
+      }),
     },
     {
       label: "解释选中",
       title: "解释编辑器中选中的内容（先在正文里选中文字/公式）",
       build: () => {
         const sel = window.getSelection()?.toString().trim();
-        if (!sel) return null;
-        return `请解释以下内容（给出直觉解释与必要的严格定义）：\n\n${sel}`;
+        const doc = getActiveDoc?.();
+        if (!sel || !doc) return null;
+        return {
+          label: "解释选中",
+          prefix: "请解释以下选中的内容（给出直觉解释与必要的严格定义）。",
+          route: "document",
+          doc,
+          selection: sel,
+        };
       },
     },
     {
@@ -380,8 +558,15 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       title: "润色编辑器中选中的文字（保持语义与记号不变）",
       build: () => {
         const sel = window.getSelection()?.toString().trim();
-        if (!sel) return null;
-        return `请润色以下文字（保持数学记号与引用标记不变，只改进表达）：\n\n${sel}`;
+        const doc = getActiveDoc?.();
+        if (!sel || !doc) return null;
+        return {
+          label: "润色选中",
+          prefix: "请润色以下选中的文字（保持数学记号与引用标记不变，只改进表达）。",
+          route: "document",
+          doc,
+          selection: sel,
+        };
       },
     },
     {
@@ -390,23 +575,33 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       build: () => {
         const doc = getActiveDoc?.();
         if (!doc) return null;
-        return `请阅读项目中的 ${doc.rel} 并给出结构化摘要（主题、主要结果、关键定义/定理）。`;
+        return {
+          label: "总结当前文档",
+          prefix: `请阅读项目中的 ${doc.rel} 并给出结构化摘要（主题、主要结果、关键定义/定理）。`,
+          route: "chats",
+        };
       },
     },
     {
       label: "头脑风暴",
       title: "围绕当前课题头脑风暴研究思路",
-      build: () => "请阅读项目库背景，帮我头脑风暴：这个课题可以有哪些切入点和后续方向？",
+      build: () => ({
+        label: "头脑风暴",
+        prefix: "请阅读项目库背景，帮我头脑风暴：这个课题可以有哪些切入点和后续方向？",
+        route: "chats",
+      }),
     },
   ];
 
-  const runQuickAction = (build: () => string | null) => {
-    const text = build();
-    if (!text) {
+  const runQuickAction = (build: () => QuickActionChoice | null) => {
+    const choice = build();
+    if (!choice) {
       setStatus("请先选中正文内容，或先打开一个文档");
       return;
     }
-    setInput(text);
+    setPickedAction(choice);
+    setStatus(null);
+    setSaveConfirm(null);
     inputRef.current?.focus();
   };
 
@@ -440,6 +635,69 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     } finally {
       setBusy(false);
     }
+  };
+
+  // v0.13.35 P1：/ 命令菜单与 @ 文件菜单都完全在本地，不弹系统窗口。
+  const slashQuery = /^\/([^\s]*)$/.exec(input)?.[1] ?? null;
+  const slashOptions = slashQuery === null || slashDismissed
+    ? []
+    : [
+        ...QUICK_ACTIONS.map((a) => ({ label: a.label, hint: a.title, kind: "action" as const, build: a.build })),
+        { label: "证明体检", hint: "对当前文档做六维证明体检，生成 AI 提案", kind: "proof" as const, build: null },
+        { label: "帮助", hint: "查看快捷动作与 @ 文件上下文用法", kind: "help" as const, build: null },
+      ].filter((o) => o.label.includes(slashQuery));
+  const helpText = [
+    "可用命令：/项目问答 /解释选中 /润色选中 /总结当前文档 /头脑风暴 /证明体检 /帮助。",
+    "在输入框输入 @ 可选择当前项目文件作为本轮上下文（最多 8 个）；Enter 发送，Shift+Enter 换行。",
+  ].join("\n");
+
+  const mentionOptions = mention
+    ? projectFiles
+        .filter((f) => {
+          const q = mention.query.toLowerCase();
+          return f.name.toLowerCase().includes(q) || f.rel.toLowerCase().includes(q);
+        })
+        .slice(0, 8)
+    : [];
+
+  const chooseSlash = (index: number) => {
+    const option = slashOptions[index];
+    if (!option) return;
+    setInput("");
+    setSlashDismissed(false);
+    setSlashIndex(0);
+    setMention(null);
+    if (option.kind === "help") {
+      append("sys", helpText);
+      inputRef.current?.focus();
+      return;
+    }
+    if (option.kind === "proof") {
+      void runProofAudit();
+      return;
+    }
+    runQuickAction(option.build);
+  };
+
+  const addContextFile = (file: { rel: string; name: string }) => {
+    if (!mention) return;
+    setContextRefs((refs) => {
+      if (refs.some((r) => r.rel === file.rel)) return refs;
+      if (refs.length >= MAX_CONTEXT_FILES) {
+        setStatus(`最多添加 ${MAX_CONTEXT_FILES} 个文件作为本轮上下文`);
+        return refs;
+      }
+      return [...refs, file];
+    });
+    const next = input.slice(0, mention.start) + input.slice(mention.end);
+    setInput(next);
+    setMention(null);
+    window.requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(mention.start, mention.start);
+    });
   };
 
   // v0.13.5：统一阅读工具栏的「体检」已用应用内对话框收集焦点，这里只负责执行。
@@ -505,7 +763,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   };
 
   const clearChat = () => {
-    if (busy) return;
+    if (busy || voicePhaseRef.current !== "idle") return;
     setMessages([]);
     messagesRef.current = [];
     chatTitleRef.current = "AI 对话";
@@ -513,7 +771,209 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     setStatus(null);
     setPending(null);
     agentStateRef.current = null;
+    setPickedAction(null);
+    setContextRefs([]);
+    setMention(null);
+    setSaveCandidate(null);
+    setSaveConfirm(null);
+    setSlashIndex(0);
+    setSlashDismissed(false);
   };
+
+  // v0.13.36 P2：macOS 原生语音输入（按住说话，松开结束，上滑/Esc 取消）。
+  const applyVoicePhase = (phase: VoicePhase) => {
+    voicePhaseRef.current = phase;
+    setVoicePhase(phase);
+  };
+
+  const cancelVoice = () => {
+    voiceEpochRef.current += 1;
+    if (voiceTimerRef.current !== null) {
+      window.clearTimeout(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    voicePointerRef.current = null;
+    voiceBaseRef.current = null;
+    voiceCaretRef.current = null;
+    setVoicePartial("");
+    applyVoicePhase("idle");
+    void speechCancel().catch(() => {});
+  };
+
+  const finishVoice = (text: string) => {
+    const base = voiceBaseRef.current;
+    voiceEpochRef.current += 1;
+    voiceBaseRef.current = null;
+    voicePointerRef.current = null;
+    if (voiceTimerRef.current !== null) {
+      window.clearTimeout(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    setVoicePartial("");
+    if (base) {
+      const current = inputRef.current?.value ?? base.value;
+      const start = Math.min(base.start, current.length);
+      const end = Math.min(Math.max(base.end, start), current.length);
+      const clean = text.trim();
+      if (clean) {
+        setInput(current.slice(0, start) + clean + current.slice(end));
+        voiceCaretRef.current = start + clean.length;
+      } else {
+        setStatus("未识别到语音内容，请再试一次");
+      }
+    }
+    applyVoicePhase("idle");
+  };
+
+  const failVoice = (message: string) => {
+    cancelVoice();
+    setStatus(message);
+  };
+
+  const beginVoice = async () => {
+    if (!isTauri || busyRef.current || !projectOpen || voicePhaseRef.current !== "arming") return;
+    const el = inputRef.current;
+    if (!el) {
+      applyVoicePhase("idle");
+      return;
+    }
+    voiceBaseRef.current = {
+      value: el.value,
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+    applyVoicePhase("authorizing");
+    const epoch = ++voiceEpochRef.current;
+    try {
+      await speechStart();
+    } catch (e) {
+      if (voiceEpochRef.current === epoch) {
+        failVoice(`语音输入启动失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+      return;
+    }
+    while (voiceEpochRef.current === epoch) {
+      let events: SpeechEvent[] = [];
+      try {
+        events = await speechPoll();
+      } catch (e) {
+        if (voiceEpochRef.current === epoch) {
+          failVoice(`语音输入失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+        return;
+      }
+      for (const ev of events) {
+        if (voiceEpochRef.current !== epoch) return;
+        if (ev.event === "status") {
+          if (ev.state === "recording") applyVoicePhase("recording");
+          else if (ev.state === "stopping") applyVoicePhase("stopping");
+          else if (ev.state === "authorizing") applyVoicePhase("authorizing");
+        } else if (ev.event === "partial") {
+          setVoicePartial(ev.text);
+        } else if (ev.event === "final") {
+          finishVoice(ev.text);
+          return;
+        } else if (ev.event === "error") {
+          failVoice(ev.message);
+          return;
+        } else if (ev.event === "canceled") {
+          finishVoice("");
+          return;
+        }
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+    }
+  };
+
+  const stopVoice = () => {
+    const phase = voicePhaseRef.current;
+    if (phase !== "recording" && phase !== "authorizing") return;
+    applyVoicePhase("stopping");
+    void speechStop().catch((e) => {
+      failVoice(`语音输入失败：${e instanceof Error ? e.message : String(e)}`);
+    });
+  };
+
+  const startVoicePress = (event: React.PointerEvent<HTMLElement>, fromText: boolean) => {
+    if (!isTauri || event.button !== 0 || busyRef.current || !projectOpen || voicePhaseRef.current !== "idle") return;
+    if (fromText) {
+      const el = inputRef.current;
+      // 已有文字时输入区的长按仍是文字选择；长按只挂在麦克风按钮上。
+      if (!el || el.value.length > 0) return;
+    }
+    voicePointerRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    voiceBaseRef.current = null;
+    applyVoicePhase("arming");
+    if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
+    voiceTimerRef.current = window.setTimeout(() => {
+      voiceTimerRef.current = null;
+      void beginVoice();
+    }, 350);
+  };
+
+  // 录音只在按住期间存在：松开结束、上滑取消、Esc 取消。
+  useEffect(() => {
+    const onPointerUp = (event: PointerEvent) => {
+      const press = voicePointerRef.current;
+      if (!press || press.id !== event.pointerId) return;
+      if (voicePhaseRef.current === "arming") {
+        if (voiceTimerRef.current !== null) {
+          window.clearTimeout(voiceTimerRef.current);
+          voiceTimerRef.current = null;
+        }
+        voicePointerRef.current = null;
+        applyVoicePhase("idle");
+      } else if (voicePhaseRef.current === "recording" || voicePhaseRef.current === "authorizing") {
+        voicePointerRef.current = null;
+        stopVoice();
+      }
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const press = voicePointerRef.current;
+      if (!press || press.id !== event.pointerId) return;
+      if (voicePhaseRef.current === "recording" && press.y - event.clientY > 44) {
+        cancelVoice();
+      }
+    };
+    const onVoiceKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && voicePhaseRef.current !== "idle") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelVoice();
+      }
+    };
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("keydown", onVoiceKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("keydown", onVoiceKeyDown, true);
+    };
+  });
+
+  // 录音结束后把光标放回插入点（voiceCaretRef 只由 finishVoice 设置，普通输入不受影响）。
+  useEffect(() => {
+    const caret = voiceCaretRef.current;
+    if (caret === null) return;
+    const el = inputRef.current;
+    if (!el) return;
+    voiceCaretRef.current = null;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+  }, [input]);
+
+  // 关闭气泡或组件卸载时拒绝继续占用麦克风。
+  useEffect(() => {
+    if (!open && voicePhaseRef.current !== "idle") cancelVoice();
+  }, [open]);
+  useEffect(() => () => {
+    voiceEpochRef.current += 1;
+    if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
+    void speechCancel().catch(() => {});
+  }, []);
 
   // v0.13.21：问 AI 是停靠坞上方的气泡浮窗，不再占右侧第三列。
   // 打开时贴着问 AI 按钮重新定位；窗口/主区尺寸变化时重新贴靠，保留用户调好的大小。
@@ -699,6 +1159,18 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   };
 
   const anchor = popoverAnchorRef.current;
+  const voiceActive = voicePhase !== "idle";
+  const voiceStatusText =
+    voicePhase === "arming"
+      ? "继续按住说话…"
+      : voicePhase === "authorizing"
+        ? "正在请求麦克风与语音识别权限…"
+        : voicePhase === "recording"
+          ? `正在聆听…${voicePartial ? ` ${voicePartial}` : " 松开结束 · 上滑取消"}`
+          : voicePhase === "stopping"
+            ? "正在整理听写结果…"
+            : "";
+  const projectName = root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "项目";
   let arrowSide: PopoverPlacement | null = null;
   let arrowLeft: number | null = null;
   if (anchor) {
@@ -733,37 +1205,12 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       )}
       <section className="notion-chat-panel notion-ai-popover" role="dialog" aria-label="问 AI">
         <div className="notion-chat-header flex shrink-0 items-center gap-2 px-3">
-          <div
-            className="notion-ai-popover-drag"
-            onPointerDown={startPopoverMove}
-            title="按住拖动，移动气泡"
-          >
-            <span className="text-[13px] font-semibold" style={{ color: "var(--ink)" }}>问 AI</span>
+          <div className="notion-ai-popover-drag" onPointerDown={startPopoverMove} title="按住拖动，移动气泡">
+            <span className="notion-ai-drag-title">{projectName}</span>
+            <span className="notion-ai-drag-sub">问 AI</span>
           </div>
           <div className="ml-auto flex items-center gap-1">
-            <select
-              className="native-field cursor-pointer px-2 py-1 text-[11px] outline-none"
-              style={{ color: mode === "yolo" ? "var(--accent)" : "var(--ink-secondary)" }}
-              value={mode}
-              onChange={(e) => setMode(e.target.value as ApprovalMode)}
-              title={MODE_OPTIONS.find((o) => o.value === mode)?.title}
-              aria-label="AI 操作放行档位"
-            >
-              {MODE_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value} title={o.title}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <button className="icon-button" onClick={exportChat} disabled={busy || messages.length === 0} title="存为 Markdown（ai-chats/，每轮回答后自动保存）" aria-label="存为 Markdown">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                <path d="M14 2v6h6" />
-                <path d="M12 18v-6" />
-                <path d="m9 15 3 3 3-3" />
-              </svg>
-            </button>
-            <button className="icon-button" onClick={clearChat} disabled={busy} title="清空对话" aria-label="清空对话">
+            <button className="notion-ai-header-action" onClick={clearChat} disabled={busy} title="清空对话" aria-label="清空对话">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="M3 6h18" />
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
@@ -771,6 +1218,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
                 <line x1="10" x2="10" y1="11" y2="17" />
                 <line x1="14" x2="14" y1="11" y2="17" />
               </svg>
+              <span>清空</span>
             </button>
             <button className="icon-button notion-ai-popover-close" onClick={onClose} title="关闭问 AI" aria-label="关闭问 AI">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -807,8 +1255,15 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
                 <div
                   className="notion-chat-message notion-chat-message-reader max-w-[92%] px-2.5 py-1.5 text-[13px] leading-relaxed"
                 >
+                  {m.actionLabel && <div className="notion-ai-action-tag">{m.actionLabel}</div>}
                   {/* v0.11.85：用户气泡同样走 Markdown/KaTeX 渲染，粘贴的 $...$ / $$...$$ 公式直接成稿 */}
                   <MarkdownView md={m.text} root={root} />
+                  {m.prompt && m.prompt !== m.text && (
+                    <details className="notion-ai-prompt-details">
+                      <summary>查看实际提示词</summary>
+                      <pre>{m.prompt}</pre>
+                    </details>
+                  )}
                 </div>
               </div>
             ) : (
@@ -932,13 +1387,61 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
               打开项目后可用。
             </p>
           )}
-          {/* v0.11.94：快捷指令条——AI 独立入口的一键操作 */}
+          {/* P0：动作、笔记/权限/模板设置收进「选项」，输入区保持干净。 */}
           {projectOpen && (
-            <div className="mb-2 flex flex-wrap gap-1">
+            <details className="notion-ai-options">
+              <summary>选项 · 放行档位 / 研究笔记模板</summary>
+              <div className="notion-ai-options-body">
+                <div className="notion-ai-options-line">
+                  <span>写文件 / 运行 Python 时</span>
+                  <select
+                    className="native-field min-w-0 flex-1 px-2 py-1 text-[11px]"
+                    value={mode}
+                    disabled={busy}
+                    onChange={(e) => setMode(e.target.value as ApprovalMode)}
+                    title={MODE_OPTIONS.find((o) => o.value === mode)?.title}
+                    aria-label="AI 操作放行档位"
+                  >
+                    {MODE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value} title={o.title}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="notion-ai-options-line">
+                  <select
+                    aria-label="研究笔记模板"
+                    className="native-field min-w-0 flex-1 px-2 py-1 text-[11px]"
+                    value={noteKind}
+                    disabled={busy || noteTpls.length === 0}
+                    title={noteTpls.find((t) => t.kind === noteKind)?.guidance ?? "选择研究笔记模板"}
+                    onChange={(e) => setNoteKind(e.target.value as NoteTemplate["kind"])}
+                  >
+                    {noteTpls.map((t) => (
+                      <option key={t.kind} value={t.kind}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="rf-quick-action rf-quick-action-accent"
+                    title="AI 按所选模板起草研究笔记，生成草稿提案；接受前不写入"
+                    disabled={busy || noteTpls.length === 0}
+                    onClick={() => void runNoteDraft()}
+                  >
+                    AI 起草笔记
+                  </button>
+                </div>
+              </div>
+            </details>
+          )}
+          {projectOpen && (
+            <div className="mb-2 flex flex-wrap items-center gap-1">
               {QUICK_ACTIONS.map((a) => (
                 <button
                   key={a.label}
-                  className="rf-quick-action"
+                  className={`rf-quick-action${pickedAction?.label === a.label ? " is-active" : ""}`}
                   title={a.title}
                   disabled={busy}
                   onClick={() => runQuickAction(a.build)}
@@ -954,63 +1457,220 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
               >
                 证明体检
               </button>
-            </div>
-          )}
-          {projectOpen && (
-            <div className="mb-2 flex items-center gap-1">
-              <select
-                aria-label="研究笔记模板"
-                className="native-field min-w-0 flex-1 px-2 py-1 text-[11px]"
-                value={noteKind}
-                disabled={busy || noteTpls.length === 0}
-                title={
-                  noteTpls.find((t) => t.kind === noteKind)?.guidance ??
-                  "选择研究笔记模板"
-                }
-                onChange={(e) => setNoteKind(e.target.value as NoteTemplate["kind"])}
-              >
-                {noteTpls.map((t) => (
-                  <option key={t.kind} value={t.kind}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
               <button
-                className="rf-quick-action rf-quick-action-accent"
-                title="AI 按所选模板起草研究笔记，生成草稿提案；接受前不写入"
-                disabled={busy || noteTpls.length === 0}
-                onClick={() => void runNoteDraft()}
+                className="rf-quick-action notion-ai-save-trigger"
+                title="把这一轮回答保存到笔记库；选区类动作可写入当前文档的 AI 批注"
+                disabled={busy || messages.length === 0}
+                onClick={requestSave}
               >
-                AI 起草笔记
+                保存到笔记
               </button>
             </div>
           )}
-          <div className="flex items-center gap-2">
-            <input
-              ref={inputRef}
-              className="native-field min-w-0 flex-1 px-3 py-2 text-[13px]"
-              placeholder={busy ? "助理正在工作…" : "向 AI 助理提问…"}
-              aria-label="向 AI 助理提问"
-              value={input}
-              disabled={busy}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") send();
-              }}
-            />
-            <button
-              className="btn-primary flex h-8 w-8 shrink-0 items-center justify-center"
-              onClick={send}
-              disabled={busy || !projectOpen}
-              title="发送 (Enter)"
-              aria-label="发送"
-            >
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="m22 2-7 20-4-9-9-4z" />
-                <path d="M22 2 11 13" />
-              </svg>
-            </button>
+          {status && !busy && (
+            <p className="notion-ai-status" role="status">
+              {status}
+            </p>
+          )}
+          {saveConfirm && (
+            <div className="notion-ai-save-confirm" role="alertdialog" aria-label="确认保存">
+              <p>
+                {saveConfirm.kind === "document"
+                  ? <>保存到文档 AI 批注源 <code>{docAiNotesRel(saveConfirm.doc.rel)}</code>？（含 {evidenceRefCount([...messages].reverse().find((m) => m.role === "assistant")?.text ?? "")} 处证据引用）</>
+                  : <>保存到笔记库的 <code>ai-chats/</code> 对话存档？</>}
+              </p>
+              <div className="flex gap-1.5">
+                <button className="btn-primary px-2.5 py-1 text-[12px]" onClick={() => void confirmSave()}>
+                  确认保存
+                </button>
+                <button className="btn-ghost px-2.5 py-1 text-[12px]" onClick={() => setSaveConfirm(null)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+          {pickedAction && (
+            <div className="notion-ai-chip-row">
+              <span className="notion-ai-chip-label">动作</span>
+              <span className="notion-ai-action-chip" title={pickedAction.prefix}>
+                {pickedAction.label}
+              </span>
+              <button
+                className="notion-ai-chip-x"
+                aria-label="取消动作"
+                title="取消动作"
+                onClick={() => setPickedAction(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {contextRefs.length > 0 && (
+            <div className="notion-ai-chip-row">
+              <span className="notion-ai-chip-label">上下文</span>
+              {contextRefs.map((c) => (
+                <span key={c.rel} className="notion-ai-context-chip" title={c.rel}>
+                  @{c.name}
+                  <button
+                    className="notion-ai-chip-x"
+                    aria-label={`移除上下文 ${c.name}`}
+                    title="移除此文件"
+                    onClick={() => setContextRefs((refs) => refs.filter((r) => r.rel !== c.rel))}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {voiceActive && (
+            <div className={`notion-ai-voice-status notion-ai-voice-status-${voicePhase}`} role="status" aria-live="polite">
+              <span className="notion-ai-voice-pulse" aria-hidden />
+              <span>{voiceStatusText}</span>
+            </div>
+          )}
+          <div className="notion-ai-composer">
+            {slashOptions.length > 0 && (
+              <div className="notion-ai-suggestion-menu" role="listbox" aria-label="斜杠命令">
+                {slashOptions.map((option, i) => (
+                  <button
+                    key={option.label}
+                    type="button"
+                    role="option"
+                    aria-selected={i === slashIndex}
+                    className={`notion-ai-suggestion${i === slashIndex ? " is-active" : ""}`}
+                    onMouseEnter={() => setSlashIndex(i)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      chooseSlash(i);
+                    }}
+                  >
+                    <span className="notion-ai-suggestion-label">/{option.label}</span>
+                    <span className="notion-ai-suggestion-hint">{option.hint}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {mentionOptions.length > 0 && (
+              <div className="notion-ai-suggestion-menu" role="listbox" aria-label="文件上下文">
+                {mentionOptions.map((f, i) => (
+                  <button
+                    key={f.rel}
+                    type="button"
+                    role="option"
+                    aria-selected={i === mentionIndex}
+                    className={`notion-ai-suggestion${i === mentionIndex ? " is-active" : ""}`}
+                    onMouseEnter={() => setMentionIndex(i)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      addContextFile(f);
+                    }}
+                  >
+                    <span className="notion-ai-suggestion-label">@{f.name}</span>
+                    <span className="notion-ai-suggestion-hint">{f.rel}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <textarea
+                ref={inputRef}
+                rows={1}
+                className="native-field notion-ai-input min-w-0 flex-1 resize-none px-3 py-2 text-[13px]"
+                placeholder={
+                  busy
+                    ? "助理正在工作…"
+                    : pickedAction
+                      ? `为「${pickedAction.label}」补充问题（可留空），Enter 发送`
+                      : "向 AI 提问… 输入 / 选动作，@ 添加文件上下文"
+                }
+                aria-label="向 AI 助理提问"
+                value={input}
+                disabled={busy}
+                readOnly={voicePhase === "authorizing" || voicePhase === "recording" || voicePhase === "stopping"}
+                onPointerDown={(e) => startVoicePress(e, true)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setInput(value);
+                  setSlashDismissed(false);
+                  setSlashIndex(0);
+                  setMention(mentionAt(value, e.target.selectionStart ?? value.length));
+                  setMentionIndex(0);
+                }}
+                onSelect={(e) => {
+                  const el = e.currentTarget;
+                  setMention(mentionAt(el.value, el.selectionStart ?? el.value.length));
+                }}
+                onKeyDown={(e) => {
+                  if (mentionOptions.length > 0) {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const dir = e.key === "ArrowDown" ? 1 : -1;
+                      setMentionIndex((i) => (i + dir + mentionOptions.length) % mentionOptions.length);
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      addContextFile(mentionOptions[mentionIndex] ?? mentionOptions[0]);
+                      return;
+                    }
+                  }
+                  if (slashOptions.length > 0) {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const dir = e.key === "ArrowDown" ? 1 : -1;
+                      setSlashIndex((i) => (i + dir + slashOptions.length) % slashOptions.length);
+                      return;
+                    }
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      chooseSlash(slashIndex);
+                      return;
+                    }
+                  }
+                  if (e.key === "Escape" && (mention || slashQuery !== null)) {
+                    e.preventDefault();
+                    setMention(null);
+                    setSlashDismissed(true);
+                    return;
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    if ((e.nativeEvent as KeyboardEvent).isComposing) return;
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className={`notion-ai-voice-btn${voiceActive ? " is-active" : ""}`}
+                onPointerDown={(e) => startVoicePress(e, false)}
+                disabled={busy || !projectOpen}
+                aria-label="按住说话"
+                aria-pressed={voiceActive}
+                title="按住说话（松开结束，上滑取消）"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <rect x="9" y="3" width="6" height="11" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0" />
+                  <path d="M12 18v3" />
+                </svg>
+              </button>
+              <button
+                className="btn-primary flex h-8 w-8 shrink-0 items-center justify-center"
+                onClick={send}
+                disabled={busy || !projectOpen || voiceActive || (!input.trim() && !pickedAction)}
+                title="发送 (Enter)"
+                aria-label="发送"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="m22 2-7 20-4-9-9-4z" />
+                  <path d="M22 2 11 13" />
+                </svg>
+              </button>
+            </div>
           </div>
+          <p className="notion-ai-composer-hint">Enter 发送 · Shift+Enter 换行 · / 选动作 · @ 添加文件上下文 · 按住输入框/麦克风说话</p>
         </div>
       </section>
       {CORNERS.map((corner) => (

@@ -10,6 +10,7 @@ import { imageDataUrl, mediaDataUrl, projRead } from "../lib/bridge";
 import { kernelForLang } from "../lib/kernels";
 import { loadSettings } from "../lib/settings";
 import { CasBlockChat } from "./CasBlockChat";
+import StlViewer from "./StlViewer";
 
 interface Props {
   blockKey: string;
@@ -83,7 +84,8 @@ export function CasRunButton({ blockKey, root, rel, lang, code }: Props) {
 
 const EMPTY_ARTIFACTS: string[] = [];
 const VIDEO_RE = /\.(mp4|webm)$/i;
-const MEDIA_RE = /\.(png|jpe?g|gif|webp|mp4|webm)$/i;
+const STL_RE = /\.stl$/i;
+const MEDIA_RE = /\.(png|jpe?g|gif|webp|mp4|webm|stl)$/i;
 
 function relFromMd(mdRel: string, artifactRel: string): string {
   const slash = mdRel.lastIndexOf("/");
@@ -100,7 +102,7 @@ function CasMedia({ root, artifacts, mdRel, lang, code }: { root: string; artifa
     let dead = false;
     for (const rel of artifacts) {
       if (MEDIA_RE.test(rel)) {
-        const load = VIDEO_RE.test(rel) ? mediaDataUrl : imageDataUrl;
+        const load = VIDEO_RE.test(rel) || STL_RE.test(rel) ? mediaDataUrl : imageDataUrl;
         void load(root, rel)
           .then((u) => {
             if (!dead) setUrls((m) => ({ ...m, [rel]: u }));
@@ -127,10 +129,25 @@ function CasMedia({ root, artifacts, mdRel, lang, code }: { root: string; artifa
     );
   };
 
+  const stlParts = artifacts.flatMap((rel) =>
+    STL_RE.test(rel) && urls[rel] ? [{ name: rel.split("/").pop() ?? rel, url: urls[rel] }] : [],
+  );
+
   return (
     <div className="cas-media">
+      {stlParts.length > 0 ? (
+        <figure className="cas-media-fig cas-stl-fig">
+          <StlViewer parts={stlParts} />
+          <figcaption className="cas-media-cap">
+            <span className="cas-media-name">
+              {stlParts.length > 1 ? `${stlParts.length} 个 STL 部件` : stlParts[0].name}
+            </span>
+          </figcaption>
+        </figure>
+      ) : null}
       {artifacts.map((rel) => {
         const name = rel.split("/").pop() ?? rel;
+        if (STL_RE.test(rel)) return null;
         if (!MEDIA_RE.test(rel)) {
           const txt = texts[rel];
           return (

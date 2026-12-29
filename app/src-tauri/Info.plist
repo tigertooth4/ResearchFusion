@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>ResearchFusion 使用麦克风把您的语音转成文字，填入「问 AI」输入框。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>ResearchFusion 使用 macOS 语音识别把您的语音转成文字，填入「问 AI」输入框。</string>
+</dict>
+</plist>

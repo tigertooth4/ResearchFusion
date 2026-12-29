@@ -440,7 +440,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
             <section>
               <h3 className="mb-2 text-[13px] font-medium">CAS 计算内核（Markdown 代码运行）</h3>
               <p className="mb-3 text-xs leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-                在 Markdown 代码块中按语言标记运行计算（wolfram / python / sympy / octave / fricas / sage 等）。每个内核留空时自动从 PATH 与常见安装位置解析，也可指定可执行文件完整路径。
+                在 Markdown 代码块中按语言标记运行（wolfram / python·sympy / octave / fricas / sage / openscad / lean / magma / singular / gap / manimgl / manimce）。每个内核留空时自动从 PATH 与常见安装位置解析，也可指定可执行文件完整路径。
               </p>
               <div className="space-y-3">
                 {KERNELS.map((k) => {

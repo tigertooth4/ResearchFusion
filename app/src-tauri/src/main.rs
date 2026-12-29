@@ -22,6 +22,7 @@ mod refanchor;
 mod research_dir;
 mod search;
 mod segment;
+mod speech;
 mod structpipe;
 mod templates;
 mod terms;
@@ -569,11 +570,12 @@ fn media_data_url(root: String, rel: String) -> Result<String, String> {
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         "m4v" => "video/mp4",
-        _ => return Err(format!("不支持的视频类型：{rel}")),
+        "stl" => "model/stl",
+        _ => return Err(format!("不支持的媒体类型：{rel}")),
     };
     let len = path.metadata().map_err(|e| e.to_string())?.len();
     if len > MAX_MEDIA_DATA_URL_BYTES {
-        return Err("视频超过 32MB，暂不生成缩略图".to_string());
+        return Err("媒体文件超过 32MB，暂不加载".to_string());
     }
     let data = fs::read(&path).map_err(|e| format!("读取失败 {rel}: {e}"))?;
     Ok(format!("data:{mime};base64,{}", b64_encode(&data)))
@@ -5606,6 +5608,11 @@ fn main() {
             pdf_data_url,
             agent::agent_chat,
             agent::chat_export_markdown,
+            agent::chat_append_doc_note,
+            speech::speech_start,
+            speech::speech_stop,
+            speech::speech_cancel,
+            speech::speech_poll,
             note_dated_rename,
             pick_files,
             proj_import_files,
@@ -5624,11 +5631,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{author_slug_part, b64_encode, bib_entry_key, ensure_note_stub, group_by_time_gap, handwriting_import_work, note_apply_orientation_work, note_finish_pdf_work, note_scan_build_work, note_scan_finish_work, parse_page_marker, proj_delete, scan_at_slugs, scan_ref_tokens};
+    use super::{author_slug_part, b64_encode, bib_entry_key, ensure_note_stub, group_by_time_gap, handwriting_import_work, media_data_url, note_apply_orientation_work, note_finish_pdf_work, note_scan_build_work, note_scan_finish_work, parse_page_marker, proj_delete, scan_at_slugs, scan_ref_tokens};
     use crate::imaging;
     use crate::literature_import_work;
     use crate::literature_wrap_loose_work;
     use std::path::Path;
+
+    #[test]
+    fn media_data_url_serves_stl_for_the_3d_viewer() {
+        let root = std::env::temp_dir().join(format!("rf-media-stl-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("model.stl"), b"solid demo\nendsolid demo\n").unwrap();
+        let uri = media_data_url(root.to_string_lossy().to_string(), "model.stl".to_string()).unwrap();
+        assert!(uri.starts_with("data:model/stl;base64,"), "实际：{uri}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn group_by_time_gap_rules() {

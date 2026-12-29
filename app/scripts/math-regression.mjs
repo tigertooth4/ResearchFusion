@@ -23,7 +23,9 @@ export { renderPaper } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.t
 export { extractReferences } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
 export { normalizeViaMdast } from ${JSON.stringify(path.join(appRoot, "src/lib/mdastNormalize.ts"))};
 export { citeKeyOfRel } from ${JSON.stringify(path.join(appRoot, "src/lib/citeKey.ts"))};
-export { renderRawHtmlMathText } from ${JSON.stringify(path.join(appRoot, "src/lib/markdownRender.ts"))};
+export { renderRawHtmlMathText, renderMdHtml, normalizeEscapedLatex } from ${JSON.stringify(path.join(appRoot, "src/lib/markdownRender.ts"))};
+export { KERNELS } from ${JSON.stringify(path.join(appRoot, "src/lib/kernels.ts"))};
+export { parseAiNotes, AI_NOTE_COLOR } from ${JSON.stringify(path.join(appRoot, "src/lib/fusion.ts"))};
 `);
 
 try {
@@ -39,7 +41,7 @@ try {
     },
     loader: { ".css": "empty", ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "empty" },
   });
-  const { renderPaper, extractReferences, normalizeViaMdast, citeKeyOfRel, renderRawHtmlMathText } = await import(bundle);
+  const { renderPaper, extractReferences, normalizeViaMdast, citeKeyOfRel, renderRawHtmlMathText, renderMdHtml, normalizeEscapedLatex, KERNELS, parseAiNotes, AI_NOTE_COLOR } = await import(bundle);
   const source = fs.readFileSync(fixture, "utf8");
   const normalized = normalizeViaMdast(source);
   const twice = normalizeViaMdast(normalized);
@@ -115,7 +117,81 @@ try {
     bareRawHtmlMath.includes('class="katex"') &&
     !bareRawHtmlMath.includes("$\\wedge");
   console.log(`${rawHtmlMathOk ? "PASS" : "FAIL"}  rawHtmlMath: 原始 HTML 中的 $...$ 与漏写 $ 的 TeX 命令渲染为 KaTeX`);
-  process.exitCode = failures.length || !refTailOk || !relatedKeyOk || !rawHtmlMathOk ? 1 : 0;
+  // v0.13.36 P3：问 AI 消息复用 MarkdownView（normalizeEscapedLatex → renderMdHtml），
+  // 覆盖行内/块级 KaTeX、CAS 静态高亮（不加载运行按钮）、普通代码块及全部内核语言。
+  const chatSource = [
+    "行内 $a^2+b^2=c^2$ 与块级公式：",
+    "",
+    "$$",
+    "\\int_0^1 x^2\\,dx = \\frac13",
+    "$$",
+    "",
+    "```wolfram",
+    "f[x_] := x^2 + Sin[x];",
+    "```",
+    "",
+    "```javascript",
+    "const answer = 42;",
+    "```",
+  ].join("\n");
+  const chatHtml = renderMdHtml(normalizeEscapedLatex(chatSource));
+  const chatMathOk =
+    chatHtml.includes('class="katex"') &&
+    chatHtml.includes("katex-display") &&
+    !chatHtml.includes("katex-error") &&
+    chatHtml.includes("const answer = 42;");
+  const chatCasOk =
+    chatHtml.includes('class="cas-block" data-cas-lang="wolfram"') &&
+    chatHtml.includes('class="cas-lang" data-kernel="wolfram"') &&
+    chatHtml.includes('class="tok-') &&
+    chatHtml.includes("data-cas-actions></span>") &&
+    !/<button\b/.test(chatHtml);
+  const chatKernelLangsOk = KERNELS.every((k) => {
+    const html = renderMdHtml("```" + k.id + "\n1 + 1\n```");
+    return (
+      html.includes(`class="cas-block" data-cas-lang="${k.id}"`) &&
+      html.includes(`class="cas-lang" data-kernel="${k.id}"`) &&
+      !/<button\b/.test(html)
+    );
+  });
+  console.log(
+    `${chatMathOk ? "PASS" : "FAIL"}  chatMath: 问答 Markdown 的行内/块级 KaTeX（含 KaTeX 错误检查）`,
+  );
+  console.log(
+    `${chatCasOk ? "PASS" : "FAIL"}  chatCas: 问答中的 CAS 代码块有静态高亮、没有运行按钮`,
+  );
+  console.log(
+    `${chatKernelLangsOk ? "PASS" : "FAIL"}  chatKernelLangs: ${KERNELS.length} 个内核语言标签都能生成静态 CAS 卡片`,
+  );
+  const aiNotesSample = [
+    "# p · AI 批注",
+    "",
+    "## 2026-12-29 12:34 · 解释选中",
+    "",
+    "来源：`literature/p/p-fusion.md`",
+    "",
+    "> 第一行",
+    "> 第二行",
+    "",
+    "**提问**：这是什么意思？",
+    "",
+    "回答里引用：",
+    "> 这不是选区",
+    "",
+    "## 2026-12-29 12:35 · 润色选中",
+    "",
+    "来源：`literature/p/p-fusion.md`",
+    "",
+    "没有选区。",
+  ].join("\n");
+  const aiNotes = parseAiNotes(aiNotesSample);
+  const aiNotesOk =
+    aiNotes.length === 1 &&
+    aiNotes[0].quote === "第一行 第二行" &&
+    aiNotes[0].color === AI_NOTE_COLOR &&
+    aiNotes[0].type === "AI批注";
+  console.log(`${aiNotesOk ? "PASS" : "FAIL"}  chatAiNotesFusion: 只解析 ai-notes.md 的选区引用，忽略回答里的引用块`);
+  process.exitCode = failures.length || !refTailOk || !relatedKeyOk || !rawHtmlMathOk || !chatMathOk || !chatCasOk || !chatKernelLangsOk || !aiNotesOk ? 1 : 0;
 } finally {
   fs.rmSync(entry, { force: true });
   fs.rmSync(bundle, { force: true });

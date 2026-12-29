@@ -56,6 +56,49 @@ const SPECS: Record<string, LangSpec> = {
   },
 };
 
+SPECS.openscad = {
+  blockComment: ["/*", "*/"],
+  lineComment: ["//"],
+  quotes: ['"'],
+  keywords: W("module function if else for let each intersection_for include use"),
+  builtins: W("cube sphere cylinder polyhedron square circle polygon translate rotate scale resize mirror multmatrix color linear_extrude rotate_extrude offset hull minkowski union difference intersection echo render children"),
+  capitalizedType: false,
+};
+SPECS.lean = {
+  blockComment: ["/-", "-/"],
+  lineComment: ["--"],
+  quotes: ['"'],
+  keywords: W("def theorem lemma example inductive structure class namespace section end open import private protected noncomputable partial abbrev instance where with by fun match if then else for in do let have show from simp rw exact intro apply calc #check #eval"),
+  builtins: W("Nat Int Real Rat Bool Prop Type String List Array Option some none true false"),
+  capitalizedType: true,
+};
+SPECS.magma = {
+  blockComment: ["/*", "*/"],
+  lineComment: ["//"],
+  quotes: ['"'],
+  keywords: W("procedure function intrinsic if then else end for while do repeat until return local where load assign forward coercion"),
+  builtins: W("Integers Rationals RealField PolynomialRing quo Matrix Identity Gcd Factorization Print"),
+  capitalizedType: true,
+};
+SPECS.singular = {
+  blockComment: ["/*", "*/"],
+  lineComment: ["//"],
+  quotes: ['"'],
+  keywords: W("ring ideal poly proc int string if else while for return quit limit option"),
+  builtins: W("var deg reduce std groebner stdfact factorize diff det matrix size ncols nrows lead monomial"),
+  capitalizedType: false,
+};
+SPECS.gap = {
+  lineComment: ["#"],
+  quotes: ['"'],
+  keywords: W("function end if then else fi elif for while od do repeat until return local break continue quit"),
+  builtins: W("Group PermList SymmetricGroup CyclicGroup Elements Size Order Generators StructureDescription IsGroup Mat Product Gcd Print"),
+  capitalizedType: true,
+};
+// ManimGL / ManimCE 场景脚本就是 Python。
+SPECS.manimgl = SPECS.python;
+SPECS.manimce = SPECS.python;
+
 const DEFAULT_SPEC: LangSpec = {
   lineComment: ["#"],
   quotes: ['"', "'"],

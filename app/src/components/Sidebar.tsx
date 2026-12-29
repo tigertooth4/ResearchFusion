@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { BotMessageSquare } from "lucide-react";
 import {
   isTauri,
   bundleExport,
@@ -1077,7 +1078,7 @@ export default function Sidebar(props: Props) {
             aria-pressed={aiOpen}
             onClick={onToggleAi}
           >
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" /></svg>
+            <BotMessageSquare size={16} strokeWidth={1.8} aria-hidden />
           </button>
           {/* v0.11.94：项目根目录画廊（列表/卡片两种显示） */}
           <button className="notion-tool-button" title="打开项目画廊（根目录的列表/卡片视图）" onClick={() => onOpenGallery("")}>

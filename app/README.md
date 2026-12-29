@@ -9,7 +9,65 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.27（2026-12-27）
+## 当前版本：v0.13.36（2026-12-29）
+
+### 「问 AI」P2/P3：长按语音与聊天数学渲染验收（v0.13.36）
+
+- 问 AI 输入区新增长按语音：按住麦克风按钮（或空输入区）约 350ms 开始录音，松开后将 macOS 原生 Speech 识别文字回填输入框而不自动发送；上滑或 Esc 取消。语音由随应用构建的 Swift `Speech.framework` helper 实现（`app/src-tauri/src/speech_helper.swift`、`speech.rs`），Tauri 命令为 `speech_start` / `speech_stop` / `speech_cancel` / `speech_poll`，`build.rs` 编译 helper，`Info.plist` 补麦克风与语音识别权限说明。已有文字时只在麦克风按钮长按触发，不干扰输入区选字。
+- 问 AI 的最终回答统一经 `normalizeEscapedLatex` → `renderMdHtml` 渲染：行内/块级 KaTeX、CAS 代码块静态高亮（`wolfram` 等 12 个内核），但**不加载运行按钮**。`scripts/math-regression.mjs` 增补 `chatMath`、`chatCas`、`chatKernelLangs` 检查。
+- 文档的 AI 批注源 `ai-notes.md` 已接入 Fusion：`runProjectFusion` 同时消费 `annotations.md` 与 `ai-notes.md` 中带选区的条目，按 `AI_NOTE_COLOR`（`#7c6ff0`）合并进主文稿高亮 sidecar；`math-regression.mjs` 的 `chatAiNotesFusion` 覆盖只取选区引用、忽略回答引用块的解析规则。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；`cargo test -- --test-threads=1` 434 passed / 17 ignored；Playwright 覆盖语音授权/录音/松手回填/上滑取消/Esc 与长按字数门槛，以及公式、CAS 高亮和普通代码块渲染。`npm run tauri build` 成功（30.79 MiB），桌面 v0.13.36 已安装到 `/Applications/ResearchFusion.app` 并启动。
+
+## 往期版本：v0.13.35（2026-12-29）
+
+### 「问 AI」P0/P1：快捷动作路由、对话存档与上下文（v0.13.35）
+
+- 选中文档文字后，快捷动作不再把长提示词灌入输入框，而是显示可撤销的动作 chip；执行时自动携带【来源文件】、选中内容和用户补充的问题。`/` 弹出 `/项目问答 /解释选中 /润色选中 /总结当前文档 /头脑风暴 /证明体检 /帮助` 命令菜单；`@` 弹出当前项目文件上下文气泡（最多 8 个，可移除），`/帮助` 显示全部用法。
+- 问 AI 回答后不再自动写入笔记，改为「保存到笔记」并由用户确认：通用问答保存到 `ai-chats/` 的 md bundle 对话存档；选区/文档类动作写入同目录 `ai-notes.md` 的文档 AI 批注源，保留文件路径、选区、动作、问答和证据引用。确认框显示完整路径与去重后的证据引用数。
+- 新增 Rust 的 agent context 注入、`chat_append_doc_note` 与按标题/首问生成 bundle 路径的 `chat_export_markdown_work`，并补测试。`tsc --noEmit`、`npm run build`、`npm run test:math`、`cargo test -- --test-threads=1`（434 passed / 17 ignored）与 Playwright 检查通过。
+
+## 往期版本：v0.13.34（2026-12-28）
+
+### TinyTalk 全内核兼容（v0.13.34）
+
+- CAS 内核由 5 个扩至 12 个：新增 OpenSCAD、Lean 4、Magma、Singular、GAP、ManimGL、ManimCE。`kernels.ts` / `casHighlight.ts` / 设置页路径配置 / `cas-regression` 同步更新，设置页显示全部 12 个内核。
+- Rust 内核适配器新增 OpenSCAD（按 `color()` 分组导出 STL；`three` 查看器 `StlViewer.tsx`）、Lean 4（`--stdin`，修复 elan 默认 toolchain 缺失时代理卡住）、Magma、Singular、GAP 及 ManimGL/ManimCE（Scene 类识别、import 补齐、MP4 输出）；media 协议允许 `model/stl`。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；`cargo test -- --test-threads=1` 431 passed / 17 ignored，另以 `--ignored` 实测 Lean/Singular/GAP 真执行并通过；Playwright 验证设置页 12 项无 pageerror。
+
+### 任务记录清理与同步状态提示（v0.13.33）
+
+- 任务胶囊增加「清除记录」：只清理已经结束的任务，新增 `jobs_clear` 命令及前端桥接；运行中的任务不受影响。
+- 状态栏的「待处理」徽标改为可点击入口，打开同步中心；「待处理」与「同步异常」增加 × 关闭按钮。`TaskCapsule`、`StatusBar`、`jobs.rs` 与 `bridge.ts` 同步更新。
+
+### CAS 产物清理与 bundle 目录标准化（v0.13.32）
+
+- 新项目和打开项目时补写 `.gitignore`，排除 `cas/` 快照；新增 `clean_cas_artifacts` 命令与菜单入口，用于清理 CAS 产物目录。
+- 新增 `normalize_bundle_dirs` 命令与菜单入口：把 `literature/`、`notes/` 下旧式目录整理为 `<name>.md/`，重写路径引用并生成 git 快照。
+- Rust 侧 `ref_candidates`、`literature_metas`、`backlinks`、`ocr_quality`、`zotweb`、`normalize_library_names` 统一兼容 `<name>.md/` 目录；补充需本机依赖的 `#[ignore]` Python 绘图捕获测试。
+
+### CAS 产物插入、代码产物与矩阵输出（v0.13.31）
+
+- CAS 卡片可将图片/动画产物引用插入 Markdown；扫描并展示内核写出的代码/文本产物；Python/SymPy 使用 Agg 后端无头捕获 matplotlib 图形并保存 `plot-*.png`。
+- 文本输出中的矩阵字面量渲染为 KaTeX `pmatrix`；新建 `<name>.md/` bundle 时统一去掉 slug/显示名中的 `.md` 后缀（桌面 TS/Rust 与 iOS citePaper/noteindex 同步兼容）。
+
+### CAS 输出持久化与内核图形捕获（v0.13.30）
+
+- 内核运行 cwd 改为 `<bundle>/cas/<内容哈希>/`，相对文件写入落在对应块产物目录；`output.txt`、`status.txt`、`artifacts.txt` 落盘，重启后恢复块结果。
+- 自动导出 Wolfram（Graphics/Animation）、Sage（Graphics/Animation）和 Octave 当前图形为 `plot-*.png` / `anim-*.gif`，产出的媒体路径回传并在 CAS 卡片内展示。
+
+### Bundle 内文件命名统一（v0.13.29）
+
+- 新布局把展示/融合稿命名为 `<base>.md`，OCR/转换源稿命名为 `<base>-orig.md`；对旧的 `-fusion.md` + `<slug>.md`（含 `paper.md`、旁车文件）提供幂等迁移。
+- 树、画廊、阅读路径、引用与融合检测统一走共享 helper，排除 `-orig` 并兼容旧名称；画廊和侧栏新建文件改为创建 `<name>.md/` bundle 目录并放入 `<name>.md`。
+
+### CAS 多内核就地执行（v0.13.28）
+
+- 支持在预览和连续阅读中插入/运行/停止 Wolfram CAS 代码块，输出纯文本；新增稳定块键 reconcile（同内容复用、改代码键不变、删块清理状态/进程）和内核路径设置页。缩略图与 iOS 阅读器静态降级为普通代码块。
+- P2 扩展为多内核：Wolfram、Python/SymPy、GNU Octave、FriCAS、SageMath；设置改为按内核配置路径，代码块显示内核标签。当前各内核是独立的一次性子进程，尚未实现共享函数表/SharedObject IR。
+- CAS 卡片化：内核语言标签、强调色运行/停止按钮、语法高亮、文本输出区、块级临时 AI 对话、双击跳源码位置；编辑/阅读视图切换不再清空 CAS 状态，只在切换文件/关闭标签时清理。
+- 新增 `scripts/cas-regression.mjs`（含 fixtures）与 `scripts/bundle-naming-check.mjs`，接入 `npm run test:math`。本次回写文档时复核 `npm run test:math` 全部通过。
+
+## 往期版本：v0.13.27（2026-12-27）
 
 ### 原始 HTML 表格中的数学公式渲染（v0.13.27）
 

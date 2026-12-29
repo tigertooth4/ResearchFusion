@@ -1305,6 +1305,11 @@ export interface AgentResponse {
   message?: string;
 }
 
+/** @ 提及的项目文件；后端按 root 边界读取正文并注入本轮消息。 */
+export interface AgentContext {
+  rel: string;
+}
+
 export interface AgentChatReq {
   root: string;
   baseUrl: string;
@@ -1316,6 +1321,8 @@ export interface AgentChatReq {
   state?: string;
   /** 新用户消息（与 approvals 二选一） */
   message?: string;
+  /** 与 message 同轮提交的 @ 文件上下文；放行续跑时不要重复传 */
+  contexts?: AgentContext[];
   /** 放行决定（与 message 二选一） */
   approvals?: { id: number; approve: boolean; note?: string }[];
   /** 放行档位：strict 逐项确认 / lenient 写自动·跑代码确认 / yolo 全放行 */
@@ -1335,6 +1342,26 @@ export async function chatExportMarkdown(
 ): Promise<string> {
   if (!isTauri) throw new Error("浏览器演示模式不支持对话导出");
   return invoke<string>("chat_export_markdown", { root, title, messagesJson: JSON.stringify(messages) });
+}
+
+/** 把选区类快捷动作的回答写入当前文档 bundle 的 `ai-notes.md`，供未来 fusion 渲染。 */
+export async function chatAppendDocNote(
+  root: string,
+  docRel: string,
+  action: string,
+  question: string,
+  answer: string,
+  selection?: string,
+): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持文档 AI 批注");
+  return invoke<string>("chat_append_doc_note", {
+    root,
+    docRel,
+    action,
+    question,
+    answer,
+    selection: selection || null,
+  });
 }
 
 /** v0.11.65：手写笔记结构化完成后，目录按「YY-MM-DD-短标题」改名（LLM 短标题，失败回退 # 标题） */
@@ -1964,4 +1991,31 @@ export async function paragraphNoteAdd(
     comment,
     noteRel: noteRel ?? null,
   });
+}
+
+/** v0.13.36 P2: 问 AI 的 macOS 原生语音输入（长按说话）。 */
+export type SpeechEvent =
+  | { event: "status"; state: "authorizing" | "recording" | "stopping" }
+  | { event: "partial" | "final"; text: string }
+  | { event: "canceled" }
+  | { event: "error"; message: string };
+
+export async function speechStart(): Promise<void> {
+  if (!isTauri) throw new Error("语音输入目前仅支持 macOS 桌面版");
+  return invoke("speech_start");
+}
+
+export async function speechPoll(): Promise<SpeechEvent[]> {
+  if (!isTauri) return [];
+  return invoke<SpeechEvent[]>("speech_poll");
+}
+
+export async function speechStop(): Promise<void> {
+  if (!isTauri) return;
+  return invoke("speech_stop");
+}
+
+export async function speechCancel(): Promise<void> {
+  if (!isTauri) return;
+  return invoke("speech_cancel");
 }
