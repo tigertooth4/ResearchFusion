@@ -442,3 +442,64 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
   54%, 64% { background-color: rgba(201, 154, 91, .30); }
   76%, 100% { background-color: transparent; }
 }
+
+/* —— 静态 CAS 代码卡（iOS 阅读器：多内核语法高亮，无运行/对话交互） —— */
+:root {
+  --syn-comment: #8a8175;
+  --syn-keyword: #b4542f;
+  --syn-number: #8b5ea6;
+  --syn-string: #4c7a3a;
+  --syn-builtin: #2f6f8f;
+  --syn-type: #3a7d7c;
+  --syn-var: #2b2a27;
+  --syn-op: #7a6a5c;
+  --syn-code-bg: #f4efe6;
+}
+body[data-theme="dark"] {
+  --syn-comment: #8b8fa3;
+  --syn-keyword: #c084fc;
+  --syn-number: #f472b6;
+  --syn-string: #67e8f9;
+  --syn-builtin: #60a5fa;
+  --syn-type: #fbbf24;
+  --syn-var: #e6dcff;
+  --syn-op: #a78bfa;
+  --syn-code-bg: #19191d;
+}
+.cas-block { margin: .85em 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); }
+.cas-head { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: color-mix(in srgb, var(--ink) 6%, transparent); border-bottom: 1px solid var(--line); }
+.cas-lang { font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.cas-lang[data-kernel="wolfram"] { color: #d9480f; }
+.cas-lang[data-kernel="python"] { color: #2f6faf; }
+.cas-lang[data-kernel="octave"] { color: #b7791f; }
+.cas-lang[data-kernel="fricas"] { color: #0d9488; }
+.cas-lang[data-kernel="sagemath"] { color: #3f8f5f; }
+.cas-lang[data-kernel="openscad"] { color: #b45309; }
+.cas-lang[data-kernel="lean"] { color: #6d28d9; }
+.cas-lang[data-kernel="magma"] { color: #c2410c; }
+.cas-lang[data-kernel="singular"] { color: #be185d; }
+.cas-lang[data-kernel="gap"] { color: #0e7490; }
+.cas-lang[data-kernel="manimgl"] { color: #2563eb; }
+.cas-lang[data-kernel="manimce"] { color: #7c3aed; }
+body[data-theme="dark"] .cas-lang[data-kernel="wolfram"] { color: #ff8a65; }
+body[data-theme="dark"] .cas-lang[data-kernel="python"] { color: #6cb6ff; }
+body[data-theme="dark"] .cas-lang[data-kernel="octave"] { color: #f0b849; }
+body[data-theme="dark"] .cas-lang[data-kernel="fricas"] { color: #5eead4; }
+body[data-theme="dark"] .cas-lang[data-kernel="sagemath"] { color: #7ed957; }
+body[data-theme="dark"] .cas-lang[data-kernel="openscad"] { color: #fbbf24; }
+body[data-theme="dark"] .cas-lang[data-kernel="lean"] { color: #c4b5fd; }
+body[data-theme="dark"] .cas-lang[data-kernel="magma"] { color: #fdba74; }
+body[data-theme="dark"] .cas-lang[data-kernel="singular"] { color: #f9a8d4; }
+body[data-theme="dark"] .cas-lang[data-kernel="gap"] { color: #67e8f9; }
+body[data-theme="dark"] .cas-lang[data-kernel="manimgl"] { color: #93c5fd; }
+body[data-theme="dark"] .cas-lang[data-kernel="manimce"] { color: #c4b5fd; }
+.cas-block .cas-code { margin: 0; border: none; border-radius: 0; padding: 10px 12px; background: var(--syn-code-bg); color: var(--ink); font: 400 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-x: auto; }
+.cas-block .cas-code code { font: inherit; color: var(--ink); }
+.cas-code .tok-comment { color: var(--syn-comment); font-style: italic; }
+.cas-code .tok-keyword { color: var(--syn-keyword); }
+.cas-code .tok-number { color: var(--syn-number); }
+.cas-code .tok-string { color: var(--syn-string); }
+.cas-code .tok-builtin { color: var(--syn-builtin); }
+.cas-code .tok-type { color: var(--syn-type); }
+.cas-code .tok-var { color: var(--syn-var); }
+.cas-code .tok-op { color: var(--syn-op); }

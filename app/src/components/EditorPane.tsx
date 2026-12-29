@@ -9,7 +9,8 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { autocompletion, completionKeymap, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
-import { hydrateImages, renderMdHtml } from "../lib/markdownRender";
+import { hydrateImages, renderMdHtml, splitMarkdownChunks } from "../lib/markdownRender";
+import { LruCache } from "../lib/lru";
 import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
 import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
@@ -362,8 +363,18 @@ function BlockRefCard({ card }: { card: { x: number; y: number; title: string; h
   );
 }
 
-/** 渲染模式正文：Frontmatter 由共享 React 属性区编辑，正文仍走可逆 HTML 管线。 */
+// 渲染模式整页 LRU：编辑停顿/切回同一文档时复用上次结果（大文档重渲染昂贵）。
+const PREVIEW_DOC_CACHE = new LruCache<string, { bodyHtml: string }>(2, 16_000_000);
 function renderPreviewDoc(text: string): { bodyHtml: string } {
+  const hit = PREVIEW_DOC_CACHE.get(text);
+  if (hit) return hit;
+  const result = computePreviewDoc(text);
+  PREVIEW_DOC_CACHE.set(text, result, result.bodyHtml.length);
+  return result;
+}
+
+/** 渲染模式正文：Frontmatter 由共享 React 属性区编辑，正文仍走可逆 HTML 管线。 */
+function computePreviewDoc(text: string): { bodyHtml: string } {
   const body = splitFrontMatter(text).body;
   let html = renderMdHtml(body, { promoteEnv: false });
   html = bodyToEditableHtml(html); // 页锚点注释 → 零宽 span（contenteditable 会丢注释）
@@ -1913,16 +1924,18 @@ const highlight = HighlightStyle.define([
   { tag: [tags.emphasis], fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
   { tag: tags.monospace, color: "var(--accent)" },
-  { tag: [tags.keyword, tags.processingInstruction], color: "var(--accent)", fontWeight: "600" },
+  { tag: [tags.keyword, tags.processingInstruction], color: "var(--syntax-keyword, var(--accent))", fontWeight: "600" },
   { tag: [tags.string, tags.special(tags.string)], color: "var(--syntax-string)" },
   { tag: [tags.number, tags.bool, tags.null], color: "var(--syntax-number)" },
   { tag: [tags.propertyName, tags.labelName], color: "var(--syntax-property)" },
+  { tag: [tags.function(tags.variableName), tags.standard(tags.variableName)], color: "var(--syntax-variable-3, var(--syntax-property))" },
+  { tag: [tags.typeName, tags.className], color: "var(--syntax-property)" },
   { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
   { tag: tags.url, color: "var(--ink-secondary)" },
   { tag: tags.quote, color: "var(--ink-secondary)", fontStyle: "italic" },
   { tag: tags.list, color: "var(--accent)" },
   { tag: tags.meta, color: "var(--ink-secondary)" },
-  { tag: tags.comment, color: "var(--ink-secondary)", fontStyle: "italic" },
+  { tag: tags.comment, color: "var(--syntax-comment, var(--ink-secondary))", fontStyle: "italic" },
 ]);
 
 /**
@@ -1974,6 +1987,112 @@ function tokenizePreviewCitations(md: string): string {
   });
 }
 
+// —— 连续阅读大文档：流式分块渲染 + 整页 LRU（借鉴 Oryx 首屏先出、后台补全）——
+const NOTION_STREAM_MIN = 90_000;
+const NOTION_CHUNK_TARGET = 48_000;
+const NOTION_SLICE_MS = 12;
+
+interface NotionPageModel {
+  title: string;
+  bodyHtml: string;
+  eqPreviews: Map<string, string>;
+  /** 流式渲染：首屏 HTML 与剩余源码块（后台逐块渲染并直接追加到正文容器）。 */
+  firstHtml?: string;
+  chunks?: string[];
+  cacheKey?: string;
+}
+
+const NOTION_PAGE_CACHE = new LruCache<string, NotionPageModel>(2, 16_000_000);
+
+function prepareNotionSource(md: string, rel: string): { title: string; eqTagged: string; eqPreviews: Map<string, string> } {
+  const frontmatter = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const rawBody = frontmatter ? md.slice(frontmatter[0].length) : md;
+  // v0.12.23：融合稿开头的 `# 标题` + `## 全文` 只是存储包装——连续阅读直接跳过，不生成只有标题和「全文」的空白首页。
+  const body = stripStrayMetaBlocks(stripFusionWrapper(rawBody));
+  const frontmatterTitle = frontmatter?.[1].match(/^title:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
+  const heading = body.match(/^#\s+(.+)$/m)?.[1]?.replace(/[*_`]/g, "").trim();
+  const title = heading || frontmatterTitle || rel.split("/").pop()?.replace(/\.md$/i, "") || "未命名";
+  const content = body
+    // v0.11.74：论文页的 {.title} 围栏块整个去掉——页头标题与 front matter TITLE 行已负责展示
+    .replace(/(^|\n):{3,}[ \t]*\{[ \t]*\.title[ \t]*\}[ \t]*\n[\s\S]*?(?:\n:{3,}[ \t]*(?=\n|$))/, "$1")
+    .replace(/^#\s+.+?\r?\n/m, "")
+    .trimStart();
+  // v0.11.76：公式编号自动标签 + 引用 chip（与分页阅读/编辑预览同一管线）
+  // v0.12.21：先把作者-年份裸引用改成 [@Key]，再 token 成带 data-cite 的引用 chip
+  const refEntries = extractReferences(content).entries;
+  const cited = repairKeyCitations(content, new Set(refEntries.map((e) => e.key)));
+  const eqTagged = autoEquationRefs(tokenizePreviewCitations(cited));
+  // v0.11.78：公式编号引用悬停浮窗数据源——eqKey → 公式体 tex（同时收多行/单行 $$ 块）
+  const eqPreviews = new Map<string, string>();
+  const re = /\$\$(?:[ \t]*\n([\s\S]*?)\n\$\$|([^\n]*?)\$\$)[ \t]*(?:\n[ \t]*)?\{#eq:([A-Za-z0-9_'-]+)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(eqTagged))) {
+    const tex = (m[1] ?? m[2] ?? "").trim();
+    if (tex && !eqPreviews.has(m[3])) eqPreviews.set(m[3], tex);
+  }
+  return { title, eqTagged, eqPreviews };
+}
+
+// v0.11.66：正文里的 @slug 包成气泡；排除 eq:/fig:/tbl:/sec:/thm: 等 Pandoc 引用前缀
+const NOTION_MENTION_RE = /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|eg:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
+
+/** 连续阅读 HTML 后处理（@slug / 公式标签与引用 / 块引用 chip）；按块执行与整篇结果一致。 */
+function transformNotionHtml(html: string): string {
+  let bodyHtml = html.replace(
+    NOTION_MENTION_RE,
+    (_all, pre: string, slug: string, label: string) =>
+      `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
+  );
+  bodyHtml = bodyHtml.replace(
+    /\{#eq:(auto-\d{1,2}[a-z]?)('|&#39;)?\}/g,
+    (_a, base: string, pr: string) => {
+      const n = base + (pr ? "'" : "");
+      return `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`;
+    },
+  );
+  // v0.11.79：编号并入 display 公式容器后由 CSS 垂直居中到公式右侧。
+  bodyHtml = mergeDisplayEquationTags(bodyHtml);
+  // v0.11.76：圆括号 (@eq:auto-N) 形态也转成可点 chip
+  bodyHtml = bodyHtml.replace(
+    /([\[(])@eq:(auto-\d{1,2}[a-z]?)('|&#39;)?([\])])/g,
+    (all, open: string, base: string, pr: string, close: string) => {
+      if ((open === "(") !== (close === ")")) return all;
+      const n = base + (pr ? "'" : "");
+      return `${open}<span class="md-eqref" data-eq-src="${open}@eq:${n}${close}">(${n.slice("auto-".length)})</span>${close}`;
+    },
+  );
+  // v0.11.72：块引用 chip + 高亮标签（[@thm:main] / [@slug#thm:main]）
+  bodyHtml = hlLabelPass(bodyHtml);
+  bodyHtml = blockRefChipPass(bodyHtml);
+  return bodyHtml;
+}
+
+function renderNotionChunk(mdChunk: string): string {
+  return transformNotionHtml(renderMdHtml(mdChunk));
+}
+
+function buildNotionPage(md: string, rel: string): NotionPageModel {
+  const cacheKey = `${rel}\u0000${md}`;
+  const hit = NOTION_PAGE_CACHE.get(cacheKey);
+  if (hit) return hit;
+  const src = prepareNotionSource(md, rel);
+  if (src.eqTagged.length <= NOTION_STREAM_MIN) {
+    const bodyHtml = renderNotionChunk(src.eqTagged);
+    const model: NotionPageModel = { title: src.title, bodyHtml, eqPreviews: src.eqPreviews };
+    NOTION_PAGE_CACHE.set(cacheKey, model, bodyHtml.length);
+    return model;
+  }
+  const chunks = splitMarkdownChunks(src.eqTagged, NOTION_CHUNK_TARGET);
+  if (chunks.length <= 1) {
+    const bodyHtml = renderNotionChunk(src.eqTagged);
+    const model: NotionPageModel = { title: src.title, bodyHtml, eqPreviews: src.eqPreviews };
+    NOTION_PAGE_CACHE.set(cacheKey, model, bodyHtml.length);
+    return model;
+  }
+  const firstHtml = renderNotionChunk(chunks[0]);
+  return { title: src.title, bodyHtml: firstHtml, firstHtml, chunks, eqPreviews: src.eqPreviews, cacheKey };
+}
+
 function NotionPage({
   md,
   rel,
@@ -2020,83 +2139,57 @@ function NotionPage({
     coverDataUrl(root).then((url) => { if (!dead) setCover(url); }).catch(() => { if (!dead) setCover(null); });
     return () => { dead = true; };
   }, [root, refreshTree]);
-  const page = useMemo(() => {
-    const frontmatter = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-    const rawBody = frontmatter ? md.slice(frontmatter[0].length) : md;
-    // v0.12.23：融合稿开头的 `# 标题` + `## 全文` 只是存储包装——连续阅读直接跳过，
-    // 不要生成只有标题和「全文」的空白首页。
-    const body = stripStrayMetaBlocks(stripFusionWrapper(rawBody));
-    const frontmatterTitle = frontmatter?.[1].match(/^title:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
-    const heading = body.match(/^#\s+(.+)$/m)?.[1]?.replace(/[*_`]/g, "").trim();
-    const title = heading || frontmatterTitle || rel.split("/").pop()?.replace(/\.md$/i, "") || "未命名";
-    const content = body
-      // v0.11.74：论文页的 {.title} 围栏块整个去掉——页头标题与 front matter TITLE 行已负责展示，
-      // 页头剥走块内 # 标题行后这里只剩一个空「标题」块（dubrovinnovikov1983 实测）
-      .replace(/(^|\n):{3,}[ \t]*\{[ \t]*\.title[ \t]*\}[ \t]*\n[\s\S]*?(?:\n:{3,}[ \t]*(?=\n|$))/, "$1")
-      .replace(/^#\s+.+?\r?\n/m, "")
-      .trimStart();
-    // v0.11.76：公式编号自动标签 + 引用 chip（与分页阅读/编辑预览同一管线）——
-    // 孤儿 (N) 行吸收、正文 (N)→(@eq:auto-N)，再转成 (N) 可点 chip 式文字
-    // v0.12.21：先把作者-年份裸引用改成 [@Key]，再 token 成带 data-cite 的引用 chip，
-    // 连续阅读才有可悬停的参考文献引用（此前 [Rog69] 只是字面文本）。
-    const refEntries = extractReferences(content).entries;
-    const cited = repairKeyCitations(content, new Set(refEntries.map((e) => e.key)));
-    const eqTagged = autoEquationRefs(tokenizePreviewCitations(cited));
-    // v0.11.66：正文里的 @slug 也包成气泡（与分页阅读版同一规则），点击跳转/拉取
-    // v0.11.78：必须排除 eq:/fig:/tbl:/sec:/thm: 等 Pandoc 引用前缀——否则 (@eq:auto-1)
-    // 的 @eq 被当文献气泡截走（"(@eq" 入泡、":auto-1)" 晾在版面，公式引用悬停失效；
-    // 与 renderPreviewDoc 的 MENTION 正则同口径）
-    const MENTION_RE = /(^|[^A-Za-z0-9@])@(?!eq:|fig:|tbl:|sec:|thm:|lem:|cor:|prop:|def:|ass:|rem:|eg:|exa:)([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
-    let bodyHtml = renderMdHtml(eqTagged).replace(
-      MENTION_RE,
-      (_all, pre: string, slug: string, label: string) =>
-        `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
-    );
-    // 公式标签可视化（与 renderPreviewDoc 同两 pass：display 公式后的 {#eq:…} 与正文 [@eq:…]）
-    bodyHtml = bodyHtml.replace(
-      /\{#eq:(auto-\d{1,2}[a-z]?)('|&#39;)?\}/g,
-      (_a, base: string, pr: string) => {
-        const n = base + (pr ? "'" : "");
-        return `<span class="md-eqtag" data-eq-src="{#eq:${n}}">(${n.slice("auto-".length)})</span>`;
-      },
-    );
-    // v0.11.79：编号不再独占后续段落；并入 display 公式容器后由 CSS 垂直居中到公式右侧。
-    bodyHtml = mergeDisplayEquationTags(bodyHtml);
-    // v0.11.76：同 renderPreviewDoc——圆括号 (@eq:auto-N) 形态也转成可点 chip
-    bodyHtml = bodyHtml.replace(
-      /([\[(])@eq:(auto-\d{1,2}[a-z]?)('|&#39;)?([\])])/g,
-      (all, open: string, base: string, pr: string, close: string) => {
-        if ((open === "(") !== (close === ")")) return all;
-        const n = base + (pr ? "'" : "");
-        return `${open}<span class="md-eqref" data-eq-src="${open}@eq:${n}${close}">(${n.slice("auto-".length)})</span>${close}`;
-      },
-    );
-    // v0.11.72：块引用 chip + 高亮标签（[@thm:main] / [@slug#thm:main]）
-    bodyHtml = hlLabelPass(bodyHtml);
-    bodyHtml = blockRefChipPass(bodyHtml);
-    // v0.11.78：公式编号引用悬停浮窗数据源——eqKey → 公式体 tex。
-    // v0.11.79：同时收多行 `$$\n…\n$$` 与 Dubrovin 实际使用的单行 `$$…$$`；
-    // 旧正则只收多行，导致单行公式的引用 chip 虽生成，悬停时却永远查不到目标。
-    const eqPreviews = new Map<string, string>();
-    {
-      const re = /\$\$(?:[ \t]*\n([\s\S]*?)\n\$\$|([^\n]*?)\$\$)[ \t]*(?:\n[ \t]*)?\{#eq:([A-Za-z0-9_'-]+)\}/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(eqTagged))) {
-        const tex = (m[1] ?? m[2] ?? "").trim();
-        if (tex && !eqPreviews.has(m[3])) eqPreviews.set(m[3], tex);
-      }
-    }
-    return { title, bodyHtml, eqPreviews };
-  }, [md, rel]);
+  const page = useMemo(() => buildNotionPage(md, rel), [md, rel]);
+  // 流式分块：首块已同步渲染，其余块在空闲切片里渲染并直接追加到正文容器（DOM 结构与整篇 innerHTML 一致）。
+  const [streamDone, setStreamDone] = useState(0);
   useEffect(() => {
+    setStreamDone(0);
+    if (!page.chunks) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    const chunks = page.chunks;
+    let cancelled = false;
+    let timer: number | null = null;
+    let idx = 1;
+    let full = page.firstHtml ?? "";
+    el.innerHTML = full;
+    const step = () => {
+      timer = null;
+      if (cancelled) return;
+      const started = performance.now();
+      while (idx < chunks.length && performance.now() - started < NOTION_SLICE_MS) {
+        const html = renderNotionChunk(chunks[idx++]);
+        el.insertAdjacentHTML("beforeend", html);
+        full += html;
+      }
+      if (idx < chunks.length) {
+        timer = window.setTimeout(step, 0);
+        return;
+      }
+      if (page.cacheKey) {
+        NOTION_PAGE_CACHE.set(page.cacheKey, { title: page.title, bodyHtml: full, eqPreviews: page.eqPreviews }, full.length);
+      }
+      setStreamDone((n) => n + 1);
+    };
+    timer = window.setTimeout(step, 0);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [page]);
+  // 流式补全完成前不做注水/绑定；完成后一次性接管整篇（与普通整页渲染同一口径）。
+  const hydrateKey = page.chunks ? (streamDone > 0 ? `stream:${streamDone}` : "") : page.bodyHtml;
+  useEffect(() => {
+    if (!hydrateKey) return;
     const element = bodyRef.current;
     if (element) void hydrateImages(element, root, rel);
-  }, [page.bodyHtml, root, rel]);
+  }, [hydrateKey, root, rel]);
 
   // CAS 代码块注水：连续阅读面 .cas-block 挂运行/停止 + 输出 + 临时 AI 对话，
   // 与预览/分页同 casScope(root, rel) 共享键池/状态。scope 清理由 EditorPane 中央效应负责。
   const casRootsRef = useRef<Root[]>([]);
   useEffect(() => {
+    if (!hydrateKey) return;
     const el = bodyRef.current;
     if (!el) return;
     unmountCasRoots(casRootsRef.current);
@@ -2104,7 +2197,7 @@ function NotionPage({
     return () => {
       unmountCasRoots(casRootsRef.current);
     };
-  }, [page.bodyHtml, root, rel]);
+  }, [hydrateKey, root, rel]);
 
   // v0.11.72：块引用 chip 绑定/悬停浮窗/点击跳转（正文渲染后注入，幂等）
   // v0.11.76：正文参考文献条目索引（[@ref-1] 悬停浮窗用：key → 条目文本）
@@ -2129,7 +2222,7 @@ function NotionPage({
     rel,
     root,
     noteText: () => md,
-    refreshDep: page.bodyHtml,
+    refreshDep: hydrateKey,
     sameFileRel: rel,
     onOpenFile,
     mentionCard: (slug) => {

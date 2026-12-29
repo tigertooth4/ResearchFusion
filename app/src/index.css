@@ -1172,6 +1172,9 @@ strong[data-hl-label] {
   box-shadow: 0 1px 2px rgba(40, 30, 10, 0.05), 0 6px 24px rgba(40, 30, 10, 0.07);
   padding: 48px 56px 18px;
   position: relative;
+  /* 大文献只排版/绘制视口附近的页（Oryx 式视口带渲染）；已渲染过的页记住实际高度避免滚动跳动 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1100px;
 }
 .paper-page-body {
   /* 阅读模式正文跟随主题字体；--paper-font 未设置时回退纸张衬线 */
@@ -1687,7 +1690,7 @@ a.xref { text-decoration: none; }
 .cas-block .cas-code {
   margin: 0; border: none; border-radius: 0;
   padding: 10px 12px;
-  background: var(--bg);
+  background: var(--cas-code-bg, var(--bg));
   font: 400 12.5px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   overflow-x: auto;
 }
@@ -1700,7 +1703,7 @@ a.xref { text-decoration: none; }
 .cas-code .tok-builtin { color: var(--syntax-variable-3, var(--syntax-property)); }
 .cas-code .tok-type { color: var(--syntax-property); }
 .cas-code .tok-var { color: var(--syntax-identifier, var(--syntax-variable-2, var(--ink))); }
-.cas-code .tok-op { color: var(--ink-secondary, var(--paper-ink-2)); }
+.cas-code .tok-op { color: var(--syntax-operator, var(--ink-secondary, var(--paper-ink-2))); }
 .cas-result {
   margin: 0;
   padding: 10px 12px;

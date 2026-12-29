@@ -1,5 +1,5 @@
 // CAS 渲染管线回归基线（P1 / F1）：不依赖沙箱临时文件或用户私有文献。
-// 真源码 bundle → 核对 CAS 围栏识别、公式/围栏共存、缩略图静态降级、iOS 阅读器降级、
+// 真源码 bundle → 核对 CAS 围栏识别、公式/围栏共存、缩略图静态降级、iOS 静态高亮卡、
 // 稳定键 reconcile 与边界（未闭合 fence / 空块 / 非 CAS 语言）。
 // 用法：node scripts/cas-regression.mjs；确需接受新行为时显式加 --update-baseline。
 // DOM 相关项（fold-code 跳过、注水运行/停止、回写无损）由浏览器逐阶段测试覆盖，不在本 headless 脚本内。
@@ -116,8 +116,16 @@ try {
   // 降级开关作用域安全：thumb 渲染后普通 renderMdHtml 仍产出交互岛（开关已复位）。
   check("thumbScope: 降级后常规渲染恢复 CAS 岛", desk.renderMdHtml("```wolfram\n1+1\n```").includes("cas-block"));
 
-  // iOS 阅读器降级：复刻 build.mjs 别名后 CAS 围栏走默认代码块（零成本兼容）。
-  check("iosGate: iOS 渲染无 CAS 交互岛", !iosHtml.includes("cas-block") && iosHtml.includes("language-wolfram"));
+  // iOS 阅读器：无执行/对话交互，但保留静态高亮 CAS 卡（多内核语言着色）。
+  check(
+    "iosGate: iOS 渲染为静态高亮 CAS 卡（无交互岛）",
+    iosHtml.includes("cas-block cas-static") &&
+      !iosHtml.includes("data-cas-actions") &&
+      !iosHtml.includes("data-cas-output") &&
+      iosHtml.includes('data-cas-lang="wolfram"') &&
+      iosHtml.includes('class="tok-number"') &&
+      iosHtml.includes('class="cas-lang" data-kernel="wolfram">WOLFRAM</span>'),
+  );
   check("iosGate: iOS 缩略图同样无 CAS 岛", !ios.renderMdThumb(source).includes("cas-block"));
 
   // 稳定键 reconcile：同内容同 scope 复用键；改一块代码只换该块键，邻块键不动。

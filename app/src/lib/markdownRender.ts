@@ -45,12 +45,21 @@ marked.use({
     // 运行/结果/对话由渲染后注水挂载；非 CAS 语言 return false 交回 marked 默认渲染。
     code({ text, lang }: { text: string; lang?: string | null }) {
       const l = (lang ?? "").trim().toLowerCase();
-      // iOS 阅读器（isMobileReader）与缩略图（thumbDegrade）不做交互：交回 marked 默认代码块。
-      if (!isCasLang(l) || isMobileReader || thumbDegrade) return false;
+      // 缩略图（thumbDegrade）不做交互：交回 marked 默认代码块。
+      if (!isCasLang(l) || thumbDegrade) return false;
       // 裁掉围栏内首尾空行（` ```lang\n\ncode\n\n``` ` 常由回写/粘贴带入）：渲染与回写都不留多余空行。
       const body = (text ?? "").replace(/^(?:[ \t]*\r?\n)+/, "").replace(/(?:\r?\n[ \t]*)+$/, "");
       const safeLang = l.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
       const kid = kernelForLang(l)?.id ?? l;
+      // iOS 阅读器：无执行/对话交互，但保留静态高亮代码卡（多内核语言着色）。
+      if (isMobileReader) {
+        return (
+          `<div class="cas-block cas-static" data-cas-lang="${safeLang}" data-cas-key="${casBlockKey(l, body)}">` +
+          `<div class="cas-head"><span class="cas-lang" data-kernel="${kid}">${escapeHtmlText(l.toUpperCase())}</span></div>` +
+          `<pre class="cas-code"><code>${highlightCas(body, l)}</code></pre>` +
+          `</div>`
+        );
+      }
       return (
         `<div class="cas-block" data-cas-lang="${safeLang}" data-cas-key="${casBlockKey(l, body)}" contenteditable="false">` +
         `<div class="cas-head"><span class="cas-lang" data-kernel="${kid}">${escapeHtmlText(l.toUpperCase())}</span>` +
@@ -471,12 +480,15 @@ export function normalizeEscapedLatex(src: string): string {
 /** Markdown body → HTML（marked + KaTeX + 图片占位 + Pandoc 围栏块） */
 /** v0.11.76：promoteEnv=false 的调用方（paper.ts 内部、renderPreviewDoc 可编辑视图）——
  *  提升是渲染期虚构，绝不允许经 editableHtmlToBody 回写进用户 md */
-export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean }): string {
+export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean; skipNormalize?: boolean }): string {
   // v0.11.67：mdast 归一化层开启时，\(...\)/\[...\] 转换与 $$ 同行规范化整体在
   // 树上完成（parse 一次成树，替代下行级状态机）；关闭（rf.mdastNorm=off）时走旧两pass。
-  const useMdast = mdastNormalizeEnabled();
+  const mdastOn = mdastNormalizeEnabled();
+  // 调用方已对整篇做过归一化（如 paper.ts 按页分段渲染）时跳过重复 parse/stringify，
+  // 大文献可省掉每页一次 mdast 往返。
+  const useMdast = mdastOn && !opts?.skipNormalize;
   // v0.11.44：`\(...\)` / `\[...\]`（Pandoc 风格 LaTeX 定界符）→ `$`/`$$`，最先做
-  const preConv = useMdast ? normalizeViaMdast(md) : convertLatexDelims(md);
+  const preConv = opts?.skipNormalize ? md : useMdast ? normalizeViaMdast(md) : convertLatexDelims(md);
   // v0.11.10：PaddleOCR 的图块是原始 HTML（<div><img src="imgs/..."></div>），不经过
   // md 图片 renderer，相对 src 会按应用源解析而裂图——先把相对 src 换成 data-rh-img
   // 占位，与 md 图片统一走 hydrateImages 注水；回写时 editableHtmlToBody 会还原 src。
@@ -489,7 +501,7 @@ export function renderMdHtml(md: string, opts?: { promoteEnv?: boolean }): strin
     return tag.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*')/i, `src="" data-rh-img="${safe}"`);
   });
   // v0.11.33：`$$ 同行内容` 显示公式拆行规范化（在图片/围栏之前，围栏内递归会再套一层，幂等）
-  const pre00 = useMdast ? pre0 : normalizeDisplayMath(pre0);
+  const pre00 = useMdast || opts?.skipNormalize ? pre0 : normalizeDisplayMath(pre0);
   // v0.11.76：启发式环境段落（Definition 1. …）→ 围栏提升，连续阅读视图与分页视图同款式
   const pre000 = opts?.promoteEnv === false ? pre00 : promoteEnvBlocks(pre00);
   // v0.11.78：marked-katex 只认「闭栅栏独占一行」——`$$ {#eq:x}` 连排闭行会让整个
@@ -539,6 +551,18 @@ export function renderMdThumb(md: string, limit = 3600): string {
   }
 }
 
+// 图片 data URL 小缓存：重渲染/切换视图时同一图片不再反复跨 IPC 读取（LRU 64 条）。
+const IMG_DATA_CACHE = new Map<string, string>();
+const IMG_DATA_CACHE_MAX = 64;
+function cacheImageDataUrl(key: string, url: string): void {
+  IMG_DATA_CACHE.set(key, url);
+  while (IMG_DATA_CACHE.size > IMG_DATA_CACHE_MAX) {
+    const oldest = IMG_DATA_CACHE.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    IMG_DATA_CACHE.delete(oldest);
+  }
+}
+
 /**
  * 把容器内 `<img data-rh-img>` 的 src 注成 data URL（异步，逐项失败不阻塞整体）。
  * @param baseRel 当前 md 文件的项目相对路径（图片相对它解析）
@@ -549,16 +573,27 @@ export async function hydrateImages(el: HTMLElement, root: string, baseRel: stri
   const imgs = Array.from(el.querySelectorAll<HTMLImageElement>("img[data-rh-img]"));
   await Promise.all(
     imgs.map(async (img) => {
+      if (img.dataset.rfHydrated === "1") return;
       const raw = (img.getAttribute("data-rh-img") ?? "").trim();
       if (!raw) return;
       if (/^(https?:|data:)/i.test(raw)) {
         img.setAttribute("src", raw);
+        img.dataset.rfHydrated = "1";
         return;
       }
       const rel = baseDir ? `${baseDir}/${raw.replace(/^\.\//, "")}` : raw.replace(/^\.\//, "");
+      const cacheKey = `${root}\u0000${rel}`;
+      const cached = IMG_DATA_CACHE.get(cacheKey);
+      if (cached) {
+        img.setAttribute("src", cached);
+        img.dataset.rfHydrated = "1";
+        return;
+      }
       try {
         const u = await imageDataUrl(root, rel);
+        cacheImageDataUrl(cacheKey, u);
         img.setAttribute("src", u);
+        img.dataset.rfHydrated = "1";
       } catch {
         // 图缺失：标个样式，别留下裂图
         img.classList.add("md-img-missing");
@@ -566,4 +601,120 @@ export async function hydrateImages(el: HTMLElement, root: string, baseRel: stri
       }
     }),
   );
+}
+
+/**
+ * 按顶层块边界把 Markdown 切成若干块（借鉴 Oryx prefix cut：首屏先渲染前缀，其余后台补全）。
+ * 只在代码围栏 / ::: 围栏 / $$ 公式 / 原始 HTML 容器之外切分；优先落在分页标记行前，
+ * 其次落在安全空行处，避免把跨块结构拆到两个块里。
+ */
+export function splitMarkdownChunks(md: string, target = 48_000): string[] {
+  if (md.length <= target) return [md];
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let startLine = 0;
+  let acc = 0;
+  let fenceCh = "";
+  let fenceRun = 0;
+  const colonStack: number[] = [];
+  let mathOpen = false;
+  let htmlDepth = 0;
+  let prevNonEmpty = "";
+  const PAGE_MARK = /^<!--\s*page\s+\d+\s+of\s+\d+\s*-->$/;
+  const flush = (cutLine: number) => {
+    if (cutLine <= startLine) return;
+    const text = lines.slice(startLine, cutLine).join("\n");
+    if (text.trim()) out.push(text);
+    startLine = cutLine;
+    acc = 0;
+    prevNonEmpty = "";
+  };
+  const nextNonEmpty = (from: number): string => {
+    for (let j = from; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (t) return t;
+    }
+    return "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const statesClosed = !fenceCh && colonStack.length === 0 && !mathOpen && htmlDepth === 0;
+
+    // 分页标记是天然的安全切分点：累计到目标的半程即可切，页面块不会拆散跨页结构。
+    if (statesClosed && PAGE_MARK.test(trimmed) && acc >= target * 0.5 && i > startLine) {
+      flush(i);
+    }
+
+    // 更新围栏 / 冒号围栏 / 显示公式 / 原始 HTML 状态（代码围栏内不做其余判定）
+    if (!fenceCh) {
+      const fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        const ch = fm[1][0];
+        const run = fm[1].length;
+        if (!fenceCh) {
+          fenceCh = ch;
+          fenceRun = run;
+        } else if (ch === fenceCh && run >= fenceRun && fm[2].trim() === "") {
+          fenceCh = "";
+          fenceRun = 0;
+        }
+      }
+    } else {
+      const fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (fm && fm[1][0] === fenceCh && fm[1].length >= fenceRun) {
+        fenceCh = "";
+        fenceRun = 0;
+      }
+    }
+    if (!fenceCh) {
+      // ::: 围栏（Pandoc fenced div）：与 paper.ts 同规则——带属性行开层、裸冒号行按长度关层
+      const fk = fenceKind(line);
+      if (fk && !line.trim().endsWith(":::")) {
+        colonStack.push(fk.cols);
+      } else {
+        const cc = bareCloseCols(line);
+        if (cc !== null) {
+          while (colonStack.length && colonStack[colonStack.length - 1] <= cc) colonStack.pop();
+        }
+      }
+      // $$ 显示公式：按出现次数奇偶翻转（单行 $$x$$ 计 2 次，不改变状态）
+      const dbl = (line.match(/\$\$/g) ?? []).length;
+      if (dbl % 2 === 1) mathOpen = !mathOpen;
+      // 原始 HTML 容器（表格/图/折叠块/div/pre 可跨空行）
+      const tagRe = /<(\/)?(table|figure|details|div|pre)\b[^>]*?(\/)?>/gi;
+      let tm: RegExpExecArray | null;
+      while ((tm = tagRe.exec(line))) {
+        if (tm[3]) continue;
+        if (tm[1]) htmlDepth = Math.max(0, htmlDepth - 1);
+        else htmlDepth++;
+      }
+    }
+
+    acc += line.length + 1;
+
+    // 安全空行切分：所有结构闭合，且边界不落在列表/表格/公式标签接续处
+    if (trimmed === "" && statesClosed && acc >= target && i > startLine) {
+      const next = nextNonEmpty(i + 1);
+      const listRe = /^\s*(?:[-*+]|\d+[.)])\s/;
+      const unsafe =
+        !next ||
+        /^\s/.test(lines[i + 1] ?? "") ||
+        next.startsWith("|") ||
+        prevNonEmpty.startsWith("|") ||
+        (listRe.test(prevNonEmpty) && listRe.test(next)) ||
+        prevNonEmpty.endsWith("$$") ||
+        next.startsWith("{#eq");
+      if (!unsafe) {
+        flush(i);
+        continue;
+      }
+    }
+    if (trimmed) prevNonEmpty = trimmed;
+  }
+  if (startLine < lines.length) {
+    const tail = lines.slice(startLine).join("\n");
+    if (tail.trim()) out.push(tail);
+  }
+  return out.length ? out : [md];
 }

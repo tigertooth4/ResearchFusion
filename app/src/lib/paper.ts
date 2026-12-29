@@ -16,6 +16,7 @@ import { renderMdHtml, convertLatexDelims } from "./markdownRender";
 import { splitFrontMatter } from "./frontMatter";
 // v0.11.67：mdast 归一化层（改进方案 P0）——parse 一次成树、规则改写，替代行级状态机
 import { mdastNormalizeEnabled, normalizeViaMdast } from "./mdastNormalize";
+import { LruCache } from "./lru";
 // v0.11.17：围栏解析（fenceKind / 开闭判定 / kind 表）唯一事实来源
 import { BLOCK_KINDS, BLOCK_START_RE, ENV_PREFIX, fenceKind, colonRunAtStart, fenceOpenerString, fenceLabelText, matchBlockStart, envBlockEnd } from "./fenceParse";
 import type { BlockMatch } from "./fenceParse";
@@ -60,6 +61,8 @@ export interface PaperDoc {
   pages: PaperPage[];
   symbols: PaperSymbols;
   hasPages: boolean; // 原文是否带分页标记
+  /** 流式渲染完成标记：缺省/undefined 视为已完成；false 表示后台仍在补齐剩余页。 */
+  complete?: boolean;
 }
 
 // ---------- 区块类型（中英对照）与围栏解析：v0.11.17 起在 fenceParse.ts（上方 import） ----------
@@ -520,6 +523,8 @@ class Ctx {
   refTexts = new Map<string, string>();
   outline: OutlineItem[] = [];
   currentPage = 1;
+  /** 整篇已由 mdast 归一化：分段渲染时跳过重复归一化（大文档按页提速）。 */
+  skipNorm = false;
   targets: PaperSymbols["targets"];
   constructor(entries: RefEntry[], targets: PaperSymbols["targets"]) {
     for (const e of entries) this.refTexts.set(e.key, e.text);
@@ -612,10 +617,10 @@ function renderPlain(md: string, ctx: Ctx): string {
     const anchor = ctx.nextAnchor("sec");
     const text = hm[2].replace(/<[^>]+>/g, "").replace(/[*_`]/g, "").trim();
     ctx.outline.push({ level: hm[1].length, text, anchor, page: ctx.currentPage });
-    const html = renderMdHtml(inlineTokens(md, ctx));
+    const html = renderMdHtml(inlineTokens(md, ctx), { skipNormalize: ctx.skipNorm });
     return html.replace(new RegExp(`<${"h" + hm[1].length}([^>]*)>`), `<h${hm[1].length}$1 id="${anchor}">`);
   }
-  return renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false });
+  return renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false, skipNormalize: ctx.skipNorm });
 }
 
 // v0.10.65：区块正文含嵌套围栏时递归走分段渲染（inBlock=true 关闭启发式环境头识别——
@@ -623,7 +628,7 @@ function renderPlain(md: string, ctx: Ctx): string {
 function renderBlockBody(md: string, ctx: Ctx): string {
   return /(^|\n)[ \t]*:{3,}/m.test(md)
     ? renderSegment(md, ctx, true)
-    : renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false });
+    : renderMdHtml(inlineTokens(md, ctx), { promoteEnv: false, skipNormalize: ctx.skipNorm });
 }
 
 function renderBlock(kind: string, innerMd: string, bm: BlockMatch | null, ctx: Ctx, label?: { type: string; key: string }, cont?: boolean): string {
@@ -991,7 +996,36 @@ function normalizeCrossPageFences(md: string): string {
   return out.join("\n");
 }
 
-export function renderPaper(text: string): PaperDoc {
+const MENTION_RE = /(^|[^A-Za-z0-9@])@([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
+
+function applyMentions(html: string): string {
+  return html.replace(
+    MENTION_RE,
+    (_all, pre: string, slug: string, label: string) =>
+      `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
+  );
+}
+
+interface PaperPageSrc {
+  no: number;
+  total: number;
+  src: string;
+}
+
+interface PaperBuild {
+  entries: ReturnType<typeof extractReferences>["entries"];
+  keys: Set<string>;
+  useMdast: boolean;
+  hasPages: boolean;
+  symbols: PaperSymbols;
+  ctx: Ctx;
+  labels: LabelInfo;
+  pageSrcs: PaperPageSrc[];
+  tailStripped: { md: string; labels: LabelInfo } | null;
+}
+
+/** 文本级准备：归一化 / 引用提取 / 分页切分 / 尾部（文末独立章节）预处理。 */
+function preparePaperBuild(text: string): PaperBuild {
   const { body: rawBody } = splitFrontMatter(text);
   const { body: body0, entries, tail } = extractReferences(stripStrayMetaBlocks(stripFusionWrapper(rawBody)));
   // v0.10.80：渲染期不再做公式自动识别（孤儿编号行 / $$ 块首 (N) / 行内编号提升 / 正文 (N)→@eq）。
@@ -1017,30 +1051,29 @@ export function renderPaper(text: string): PaperDoc {
   const mdPaged = normalizeCrossPageFences(md);
   const symbols: PaperSymbols = { targets: new Map(), cites: new Map(), outline: [] };
   const ctx = new Ctx(entries, symbols.targets);
+  // 整篇已归一化：分段渲染跳过逐页重复 mdast 往返（大文献首屏提速的关键之一）。
+  ctx.skipNorm = useMdast;
 
   const firstMark = mdPaged.match(/<!--\s*page\s+\d+\s+of\s+(\d+)\s*-->/i);
   const total = firstMark ? parseInt(firstMark[1], 10) || 1 : 1;
 
-  const pages: PaperPage[] = [];
+  const pageSrcs: PaperPageSrc[] = [];
   const parts = mdPaged.split(/^<!--\s*page\s+(\d+)\s+of\s+(\d+)\s*-->\s*$/im);
   if (parts.length === 1) {
-    ctx.currentPage = 1;
-    pages.push({ no: 1, total: 1, html: renderSegment(mdPaged, ctx) });
+    pageSrcs.push({ no: 1, total: 1, src: mdPaged });
   } else {
     if (parts[0].trim()) {
-      ctx.currentPage = 1;
-      pages.push({ no: 1, total, html: renderSegment(parts[0], ctx) });
+      pageSrcs.push({ no: 1, total, src: parts[0] });
     }
     for (let k = 1; k + 2 < parts.length; k += 3) {
-      const no = parseInt(parts[k], 10) || pages.length + 1;
-      ctx.currentPage = no;
-      pages.push({ no, total: parseInt(parts[k + 1], 10) || total, html: renderSegment(parts[k + 2] ?? "", ctx) });
+      const no = parseInt(parts[k], 10) || pageSrcs.length + 1;
+      pageSrcs.push({ no, total: parseInt(parts[k + 1], 10) || total, src: parts[k + 2] ?? "" });
     }
   }
 
   // v0.12.41：参考文献区后面的独立章节（融合稿的「## 读书笔记」）走同一套正文管线，
   // 在参考文献列表之后渲染，不参与文献条目编号。
-  let tailHtml = "";
+  let tailStripped: { md: string; labels: LabelInfo } | null = null;
   if (tail?.trim()) {
     const tail1 = useMdast ? normalizeViaMdast(tail) : tail;
     const tailBody = autoEquationRefs(
@@ -1049,46 +1082,55 @@ export function renderPaper(text: string): PaperDoc {
         { skipMathRepair: useMdast }
       )
     );
-    const tailStripped = stripLabels(tailBody);
-    labels.eqs.push(...tailStripped.labels.eqs);
-    labels.figs.push(...tailStripped.labels.figs);
-    labels.tbls.push(...tailStripped.labels.tbls);
-    labels.secs.push(...tailStripped.labels.secs);
-    const lastPage = pages[pages.length - 1];
-    if (lastPage) {
-      ctx.currentPage = lastPage.no;
-      tailHtml = renderSegment(normalizeCrossPageFences(tailStripped.md), ctx);
-    }
+    tailStripped = stripLabels(tailBody);
   }
 
-  symbols.outline = ctx.outline;
-  // v0.10.68：常用参考文献等声明行的 @slug（标注）→ 气泡高亮（与 EditorPane/FusionView 同款 md-mention），
-  // 悬停详情由 PaperReader 的浮卡分支负责。放在最终 html 层做字符串替换，不影响分段/分页逻辑。
-  const MENTION_RE = /(^|[^A-Za-z0-9@])@([A-Za-z0-9][A-Za-z0-9_-]*)(\uff08[^\uff09]*\uff09)?/g;
-  for (const p of pages) {
-    p.html = p.html.replace(
-      MENTION_RE,
-      (_all, pre: string, slug: string, label: string) =>
-        `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
-    );
+  return { entries, keys, useMdast, hasPages: parts.length > 1, symbols, ctx, labels, pageSrcs, tailStripped };
+}
+
+function renderPaperPage(b: PaperBuild, ps: PaperPageSrc): PaperPage {
+  b.ctx.currentPage = ps.no;
+  const html = applyMentions(renderSegment(ps.src, b.ctx));
+  return { no: ps.no, total: ps.total, html };
+}
+
+function makePartialDoc(b: PaperBuild, pages: PaperPage[]): PaperDoc {
+  const doc: PaperDoc = { pages: pages.slice(), symbols: b.symbols, hasPages: b.hasPages, complete: false };
+  // 标签与 DOM 后处理需要的信息挂在内部字段（postProcessPaper 用）
+  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__labels = b.labels;
+  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__ctx = b.ctx;
+  return doc;
+}
+
+/** 全部页渲染完毕后的收尾：尾部章节、参考文献、mention 气泡与内部字段。 */
+function finishPaperBuild(b: PaperBuild, pagesIn: PaperPage[]): PaperDoc {
+  const pages = pagesIn.slice();
+  let tailHtml = "";
+  if (b.tailStripped?.md.trim()) {
+    const tl = b.tailStripped.labels;
+    b.labels.eqs.push(...tl.eqs);
+    b.labels.figs.push(...tl.figs);
+    b.labels.tbls.push(...tl.tbls);
+    b.labels.secs.push(...tl.secs);
+    const lastPage = pages[pages.length - 1];
+    if (lastPage) {
+      b.ctx.currentPage = lastPage.no;
+      tailHtml = applyMentions(renderSegment(normalizeCrossPageFences(b.tailStripped.md), b.ctx));
+    }
   }
-  if (tailHtml) {
-    tailHtml = tailHtml.replace(
-      MENTION_RE,
-      (_all, pre: string, slug: string, label: string) =>
-        `${pre}<span class="md-mention" data-mention="${slug}">@${slug}${label ?? ""}</span>`,
-    );
-  }
+  b.symbols.outline = b.ctx.outline;
+
   // v0.10.31：参考文献区此前只进悬浮卡、正文里被整条删除——现在渲染到末页尾部
-  if (entries.length) {
+  let refsHtml = "";
+  if (b.entries.length) {
     const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     // v0.10.34：条目按引用顺序编号（与正文悬浮卡里的 [n] 一致）；未被引用的条目按顺序补号。
     // 作者-年份制的 key（W93 等）以弱样式保留在编号后，便于对照原文；数字合成的 ref-N key 不显示。
-    const refsHtml =
+    refsHtml =
       `<section class="paper-refs"><h2 class="paper-refs-title">参考文献</h2><div class="paper-ref-list">` +
-      entries
+      b.entries
         .map((e) => {
-          const n = ctx.citeNo(e.key);
+          const n = b.ctx.citeNo(e.key);
           const synthetic = /^ref-\d+$/.test(e.key);
           // v0.10.36：编号与 key 都挂 xref + data-cite——悬停文献区编号/key 与正文引用一样出悬浮卡
           const keyHtml = synthetic ? "" : `<span class="paper-ref-key xref" data-cite="${escAttr(e.key)}">[${esc(e.key)}]</span> `;
@@ -1096,15 +1138,108 @@ export function renderPaper(text: string): PaperDoc {
         })
         .join("") +
       `</div></section>`;
-    const lastPage = pages[pages.length - 1];
-    if (lastPage) lastPage.html += refsHtml;
   }
-  if (tailHtml && pages.length) pages[pages.length - 1].html += tailHtml;
-  const doc: PaperDoc = { pages, symbols, hasPages: parts.length > 1 };
+  const last = pages[pages.length - 1];
+  if (last && (refsHtml || tailHtml)) {
+    pages[pages.length - 1] = { ...last, html: last.html + refsHtml + tailHtml };
+  }
+  const doc: PaperDoc = { pages, symbols: b.symbols, hasPages: b.hasPages, complete: true };
   // 标签与 DOM 后处理需要的信息挂在内部字段（postProcessPaper 用）
-  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__labels = labels;
-  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__ctx = ctx;
+  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__labels = b.labels;
+  (doc as PaperDoc & { __labels: LabelInfo; __ctx: Ctx }).__ctx = b.ctx;
   return doc;
+}
+
+// 已完成的分页文档 LRU：切回同一文档/视图模式时直接复用（按 HTML 字符总量限内存）。
+const PAPER_CACHE = new LruCache<string, PaperDoc>(3, 16_000_000);
+function paperDocCost(doc: PaperDoc): number {
+  let n = 0;
+  for (const p of doc.pages) n += p.html.length;
+  return n;
+}
+
+export function renderPaper(text: string): PaperDoc {
+  const hit = PAPER_CACHE.get(text);
+  if (hit) return hit;
+  const b = preparePaperBuild(text);
+  const pages: PaperPage[] = [];
+  for (const ps of b.pageSrcs) pages.push(renderPaperPage(b, ps));
+  const doc = finishPaperBuild(b, pages);
+  PAPER_CACHE.set(text, doc, paperDocCost(doc));
+  return doc;
+}
+
+export interface PaperStreamHandle {
+  /** 同步可用的首屏文档（多页时为首页部分结果；缓存命中时为完整文档）。 */
+  doc: PaperDoc;
+  cancel(): void;
+}
+
+const STREAM_BUDGET_MS = 10;
+const STREAM_EMIT_GAP_MS = 120;
+
+/**
+ * 流式分页渲染（借鉴 Oryx 的「先首屏、后台补齐」）：
+ * 多页文档同步只渲染第一页立即返回，其余页在空闲切片里按时间预算补齐；
+ * 每批通过 onUpdate 推送部分 doc（complete=false），全部完成后推送 complete=true。
+ * 单页文档与缓存命中直接返回完整结果。
+ */
+export function streamPaper(
+  text: string,
+  onUpdate: (doc: PaperDoc, complete: boolean) => void,
+  opts?: { budgetMs?: number },
+): PaperStreamHandle {
+  const hit = PAPER_CACHE.get(text);
+  if (hit) {
+    onUpdate(hit, true);
+    return { doc: hit, cancel() {} };
+  }
+  const b = preparePaperBuild(text);
+  const pages: PaperPage[] = [];
+  const first = b.pageSrcs[0];
+  if (first) pages.push(renderPaperPage(b, first));
+
+  if (b.pageSrcs.length <= 1) {
+    const doc = finishPaperBuild(b, pages);
+    PAPER_CACHE.set(text, doc, paperDocCost(doc));
+    onUpdate(doc, true);
+    return { doc, cancel() {} };
+  }
+
+  const budget = Math.max(1, opts?.budgetMs ?? STREAM_BUDGET_MS);
+  let idx = 1;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastEmit = Date.now();
+  const firstDoc = makePartialDoc(b, pages);
+
+  const step = () => {
+    timer = null;
+    if (cancelled) return;
+    const started = Date.now();
+    while (idx < b.pageSrcs.length && Date.now() - started < budget) {
+      pages.push(renderPaperPage(b, b.pageSrcs[idx++]));
+    }
+    if (idx < b.pageSrcs.length) {
+      if (Date.now() - lastEmit >= STREAM_EMIT_GAP_MS) {
+        lastEmit = Date.now();
+        onUpdate(makePartialDoc(b, pages), false);
+      }
+      timer = setTimeout(step, 0);
+      return;
+    }
+    const doc = finishPaperBuild(b, pages);
+    PAPER_CACHE.set(text, doc, paperDocCost(doc));
+    onUpdate(doc, true);
+  };
+  timer = setTimeout(step, 0);
+  return {
+    doc: firstDoc,
+    cancel() {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
 }
 
 // ---------- 阶段 B：DOM 后处理（编号 / 绑定 / 回填 / 折叠 / 符号表） ----------

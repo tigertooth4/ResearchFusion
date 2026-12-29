@@ -10,7 +10,7 @@ import {
   type KernelDetect,
 } from "../lib/bridge";
 import { KERNELS } from "../lib/kernels";
-import { EDITOR_THEMES, FONT_SIZES, FONT_STACKS, getEditorTheme, getFontStack, noteFontCss, NOTE_FONTS, resolveThemeColors } from "../lib/editorThemes";
+import { EDITOR_THEMES, FONT_SIZES, FONT_STACKS, getEditorTheme, getFontStack, noteFontCss, NOTE_FONTS, resolveThemeCodeBg, resolveThemeColors, resolveThemeSyntax } from "../lib/editorThemes";
 import { applyAppearance } from "../lib/settings";
 import type { PdfEngine, PdfEngineStatus, Preferences } from "../lib/types";
 
@@ -511,12 +511,13 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
               </p>
               <h3 className="mb-1 text-[13px] font-medium">编辑器主题</h3>
               <p className="mb-3 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-                15 款 Typora 风格主题，每款含多种配色。点主题或配色立即生效并自动保存，无需点「保存」，关闭对话框也不会还原。
+                {EDITOR_THEMES.length} 款精选主题（明暗与冷暖风格区分），每款含独立语法高亮配色。点主题或配色立即生效并自动保存，无需点「保存」，关闭对话框也不会还原。
               </p>
               <div className="grid grid-cols-2 gap-2">
                 {EDITOR_THEMES.map((t) => {
                   const selected = draft.editorTheme === t.id;
                   const tc = resolveThemeColors(t.id, draft.palettes?.[t.id]);
+                  const syn = resolveThemeSyntax(t.id, draft.palettes?.[t.id]);
                   return (
                     <button
                       key={t.id}
@@ -552,7 +553,7 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                         </div>
                       </div>
                       <div className="mt-1.5 flex gap-1.5">
-                        {[tc.bg, tc.ink, tc.muted, tc.accent].map((c, i) => (
+                        {[tc.bg, tc.ink, tc.accent, syn.keyword, syn.string].map((c, i) => (
                           <span key={i} className="h-2.5 w-2.5 rounded-full border" style={{ background: c, borderColor: "var(--hairline)" }} />
                         ))}
                       </div>
@@ -564,11 +565,21 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                 const t = getEditorTheme(draft.editorTheme);
                 const selPalette = draft.palettes?.[t.id] ?? "default";
                 const tc = resolveThemeColors(t.id, selPalette);
+                const syn = resolveThemeSyntax(t.id, selPalette);
+                const codeBg = resolveThemeCodeBg(t.id, selPalette);
                 const swatches: { label: string; value: string }[] = [
                   { label: "背景", value: tc.bg },
                   { label: "正文", value: tc.ink },
                   { label: "次要文字", value: tc.muted },
                   { label: "强调色", value: tc.accent },
+                ];
+                const syntaxSwatches: { label: string; value: string }[] = [
+                  { label: "注释", value: syn.comment },
+                  { label: "关键字", value: syn.keyword },
+                  { label: "数字", value: syn.number },
+                  { label: "字符串", value: syn.string },
+                  { label: "内建", value: syn.function },
+                  { label: "类型", value: syn.type },
                 ];
                 return (
                   <div className="mt-3 rounded-lg border p-2.5" style={{ borderColor: "var(--hairline)" }}>
@@ -614,6 +625,29 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                         </div>
                       ))}
                     </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px]" style={{ color: "var(--ink-secondary)" }}>语法高亮</span>
+                      {syntaxSwatches.map((s) => (
+                        <span key={s.label} className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px]" style={{ borderColor: "var(--hairline)", color: "var(--ink-secondary)" }} title={`${s.label} ${s.value}`}>
+                          <span className="h-2 w-2 rounded-full" style={{ background: s.value }} />
+                          {s.label}
+                        </span>
+                      ))}
+                    </div>
+                    <pre
+                      className="mt-2 overflow-x-auto rounded-md border p-2 font-mono text-[11px] leading-[1.65]"
+                      style={{ borderColor: "var(--hairline)", background: codeBg, color: tc.ink, margin: 0 }}
+                    >
+                      <span style={{ color: syn.comment }}>(* CAS 语法高亮预览 *)</span>{"\n"}
+                      <span style={{ color: syn.keyword }}>If</span>[<span style={{ color: syn.variable }}>n</span>{" "}
+                      <span style={{ color: syn.operator }}>==</span> <span style={{ color: syn.number }}>2</span>,{" "}
+                      <span style={{ color: syn.function }}>Print</span>[<span style={{ color: syn.string }}>"even"</span>],{" "}
+                      <span style={{ color: syn.type }}>True</span>]{"\n"}
+                      <span style={{ color: syn.keyword }}>def</span> <span style={{ color: syn.function }}>f</span>(<span style={{ color: syn.variable }}>x</span>):{" "}
+                      <span style={{ color: syn.keyword }}>return</span> <span style={{ color: syn.variable }}>x</span>{" "}
+                      <span style={{ color: syn.operator }}>**</span> <span style={{ color: syn.number }}>2</span>{" "}
+                      <span style={{ color: syn.comment }}># ok</span>
+                    </pre>
                   </div>
                 );
               })()}

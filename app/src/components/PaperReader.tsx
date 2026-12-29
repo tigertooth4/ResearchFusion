@@ -1,12 +1,12 @@
 // 论文阅读模式（resomark 风格分页排版）
 // 纯阅读视图：非 contentEditable；分页卡片 + 交叉引用悬浮卡 + 区块/章节/代码折叠 + 大纲导航。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
 import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
 import { citeKeyOfRel } from "../lib/citeKey";
 import FrontMatterEditor from "./FrontMatterEditor";
-import { postProcessPaper, renderPaper, refTypeLabel, type PaperDoc, type PaperSymbols } from "../lib/paper";
+import { postProcessPaper, refTypeLabel, streamPaper, type PaperDoc, type PaperSymbols } from "../lib/paper";
 import { noteCards, noteCompareAssets, paragraphNoteAdd, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
@@ -175,8 +175,27 @@ function loadFoldSet(rel: string): Set<string> {
   }
 }
 
+const EMPTY_PAPER_DOC: PaperDoc = {
+  pages: [],
+  symbols: { targets: new Map(), cites: new Map(), outline: [] },
+  hasPages: false,
+  complete: true,
+};
+
 export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree, chrome }: Props) {
-  const doc: PaperDoc = useMemo(() => renderPaper(md), [md]);
+  // 流式分页渲染：首屏只同步渲染第一页，其余页在后台切片补齐（大文献打开不再卡住主线程）。
+  const [doc, setDoc] = useState<PaperDoc>(EMPTY_PAPER_DOC);
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const handle = streamPaper(md, (d) => {
+      if (!cancelled) setDoc(d);
+    });
+    if (!cancelled) setDoc(handle.doc);
+    return () => {
+      cancelled = true;
+      handle.cancel();
+    };
+  }, [md]);
   const { theme, fontScale, pageZoom, applyZoom, outlineOpen, splitOn, noteDrawerOpen, setNoteDrawerOpen } = chrome;
   const pageZoomRef = useRef(pageZoom);
   pageZoomRef.current = pageZoom;
@@ -184,7 +203,7 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   const [noteReload, setNoteReload] = useState(0);
   /** v0.13.0 Phase 1：正文选区浮动工具条（选区视口坐标快照）。 */
   const [selToolbar, setSelToolbar] = useState<SelectionInfo | null>(null);
-  const [symbols, setSymbols] = useState<PaperSymbols>(doc.symbols);
+  const [symbols, setSymbols] = useState<PaperSymbols>(EMPTY_PAPER_DOC.symbols);
   // v0.10.68：@slug 悬停详情查找表（项目文献候选；root 变化时刷新）
   const [mentionMap, setMentionMap] = useState<Map<string, { title: string; rel: string }>>(mentionCacheMap ?? new Map());
   useEffect(() => {
@@ -806,8 +825,13 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   // CAS 代码块注水（P1 / C3）：阅读面 .cas-block 挂运行/停止 + 输出，与预览面同 casScope 共享键池/状态。
   const casRootsRef = useRef<Root[]>([]);
   useEffect(() => {
+    // 流式补齐中：不跑 DOM 后处理/注水，等完整文档落地后一次完成（避免编号半截与重复注水）。
+    if (doc.complete === false) return;
     const els = pageRefs.current.filter(Boolean) as HTMLElement[];
-    if (!els.length) return;
+    if (!els.length) {
+      setSymbols(doc.symbols);
+      return;
+    }
     if (processedDocRef.current !== doc) {
       const sy = postProcessPaper(doc, els);
       setSymbols(sy);

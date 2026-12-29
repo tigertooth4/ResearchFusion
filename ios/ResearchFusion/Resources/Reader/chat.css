@@ -65,3 +65,21 @@ body.on-accent #chat-content a { color: #ffffff; text-decoration: underline; }
   background: rgba(127, 127, 127, 0.10);
 }
 body.on-accent #chat-content .md-fence { background: rgba(255, 255, 255, 0.14); }
+
+/* 静态 CAS 代码卡（问答气泡内的 CAS 围栏） */
+.cas-block { margin: .55em 0; border: 1px solid rgba(120,120,130,.28); border-radius: 10px; overflow: hidden; }
+.cas-head { padding: 4px 10px; font: 600 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; opacity: .75; border-bottom: 1px solid rgba(120,120,130,.2); }
+.cas-code { margin: 0; padding: 8px 10px; font: 400 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow-x: auto; }
+.cas-code code { font: inherit; }
+.cas-code .tok-comment { opacity: .72; font-style: italic; }
+.cas-code .tok-keyword { color: #b4542f; font-weight: 600; }
+.cas-code .tok-number { color: #8b5ea6; }
+.cas-code .tok-string { color: #4c7a3a; }
+.cas-code .tok-builtin { color: #2f6f8f; }
+.cas-code .tok-type { color: #3a7d7c; }
+.cas-code .tok-op { opacity: .8; }
+body[data-theme="dark"] .cas-code .tok-keyword { color: #c084fc; }
+body[data-theme="dark"] .cas-code .tok-number { color: #f472b6; }
+body[data-theme="dark"] .cas-code .tok-string { color: #67e8f9; }
+body[data-theme="dark"] .cas-code .tok-builtin { color: #60a5fa; }
+body[data-theme="dark"] .cas-code .tok-type { color: #fbbf24; }
