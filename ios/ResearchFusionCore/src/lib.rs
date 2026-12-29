@@ -55,6 +55,14 @@ pub(crate) fn proj_abs(root: &str, rel: &str) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
+/// 与桌面 main.rs 一致：bundle 目录名 → base（去尾部 .md，兼容 <name>.md/ 目录）。
+pub(crate) fn bundle_base(dir: &str) -> String {
+    dir.strip_suffix(".md")
+        .or_else(|| dir.strip_suffix(".MD"))
+        .unwrap_or(dir)
+        .to_string()
+}
+
 // search.rs 还保留桌面 git 历史函数；同一源码可在共享核心完整编译。
 pub(crate) fn git_stdout(root: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
@@ -336,6 +344,7 @@ pub mod agent {
             cse_cx,
             mobile_state,
             message,
+            None,
             approvals,
             mobile_mode,
         )
