@@ -7,6 +7,45 @@ struct DocumentRoute: Identifiable, Hashable {
     var id: String { "\(project.id.uuidString)::\(file.relativePath)" }
 }
 
+/// v0.9.3：iPad 右侧主窗口文档标签页模型——从左侧文件树/项目页/画廊打开文档时不走
+/// NavigationStack 推入（旧实现多次推入后点别的文档不刷新），统一进标签页并支持切换/关闭。
+final class PadDocTabs: ObservableObject {
+    @Published var tabs: [DocumentRoute] = []
+    @Published var activeID: String?
+
+    var active: DocumentRoute? {
+        if let activeID, let hit = tabs.first(where: { $0.id == activeID }) { return hit }
+        return tabs.last
+    }
+
+    func open(_ route: DocumentRoute) {
+        if let i = tabs.firstIndex(where: { $0.id == route.id }) {
+            tabs[i] = route
+        } else {
+            tabs.append(route)
+        }
+        activeID = route.id
+    }
+
+    func select(_ id: String) {
+        if tabs.contains(where: { $0.id == id }) { activeID = id }
+    }
+
+    func close(_ id: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs.remove(at: idx)
+        if activeID == id {
+            if tabs.indices.contains(idx) { activeID = tabs[idx].id }
+            else { activeID = tabs.last?.id }
+        }
+    }
+
+    func closeAll() {
+        tabs = []
+        activeID = nil
+    }
+}
+
 /// v0.8.1：iPhone 单栏侧栏「收藏」分区点开目录收藏的导航值。
 struct FavoriteGalleryRoute: Hashable {
     let projectID: UUID
@@ -255,7 +294,7 @@ struct PadDockBar: View {
 
     private var askAIButton: some View {
         Button { showAskAI = true } label: {
-            toolLabel(symbol: "sparkles", title: "问 AI", active: showAskAI)
+            toolLabel(symbol: "sparkles", title: "问 AI", active: showAskAI, lucidePaths: LucideIcons.botMessageSquare)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("问 AI")
@@ -307,11 +346,16 @@ struct PadDockBar: View {
         }
     }
 
-    private func toolLabel(symbol: String, title: String, active: Bool = false) -> some View {
+    private func toolLabel(symbol: String, title: String, active: Bool = false, lucidePaths: [String]? = nil) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(height: 20)
+            if let lucidePaths {
+                LucideIconView(paths: lucidePaths, size: 18)
+                    .frame(height: 20)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(height: 20)
+            }
             Text(title)
                 .font(.system(size: 10, weight: .medium))
         }
@@ -461,6 +505,8 @@ struct HomeView: View {
     @State private var phoneContextProjectID: UUID?
     /// v0.8.26：iPad 侧栏文件树的展开状态（跨页面/启动持久化）+ 扫描刷新键。
     @StateObject private var treeExpansion = FileTreeExpansionStore()
+    /// v0.9.3：iPad 主窗口文档标签页（从左侧树/项目页打开文档统一进标签，可切换/关闭）。
+    @StateObject private var padDocTabs = PadDocTabs()
     @State private var padTreeRefresh = 0
 
     // MARK: - iPad 桌面构型状态（v0.7.0）
@@ -532,7 +578,16 @@ struct HomeView: View {
         guard !name.isEmpty, let file = store.createMarkdown(project: project, name: name) else { return }
         globalNoteName = ""
         phoneContextProjectID = project.id
-        activeDocument = DocumentRoute(project: project, file: file)
+        openDocument(DocumentRoute(project: project, file: file))
+    }
+
+    /// v0.9.3：打开文档——iPad 走右侧标签页（可切换/关闭）；iPhone 维持既有推入导航。
+    private func openDocument(_ route: DocumentRoute) {
+        if horizontalSizeClass == .regular {
+            padDocTabs.open(route)
+        } else {
+            activeDocument = route
+        }
     }
 
     private var recentPageItems: [RecentPageItem] {
@@ -552,6 +607,7 @@ struct HomeView: View {
             }
         }
         .environmentObject(treeExpansion)
+        .environmentObject(padDocTabs)
         .sheet(isPresented: $showNewProject) {
             NewProjectSheet()
         }
@@ -686,7 +742,7 @@ struct HomeView: View {
                     if let rel = ProcessInfo.processInfo.environment["RF_DEBUG_FILE"], !rel.isEmpty {
                         let name = (rel as NSString).lastPathComponent
                         let node = FileNode(relativePath: rel, name: name, isDirectory: false, children: nil)
-                        activeDocument = DocumentRoute(project: project, file: node)
+                        openDocument(DocumentRoute(project: project, file: node))
                     } else if horizontalSizeClass == .compact, dir.isEmpty {
                         phonePath.append(project)
                     }
@@ -772,6 +828,8 @@ struct HomeView: View {
             padDetail
         }
         .onChange(of: padSelection) { _, selection in
+            // v0.9.3：侧栏切换到其它项目/目录/首页时关闭文档标签，回到所选内容。
+            padDocTabs.closeAll()
             // 与 iPhone 点进项目同一行为：记入最近打开的项目。
             if case .project(let id) = selection, let project = store.project(id: id) {
                 store.recordOpen(project)
@@ -823,12 +881,12 @@ struct HomeView: View {
             trailingVertical: AnyView(quickToolTrailing(axis: .vertical, contextProject: padContextProject)),
             quickNote: AnyView(
                 PadQuickNotePanel(initialProject: padContextProject, barEdge: padBarEdge) { route in
-                    activeDocument = route
+                    openDocument(route)
                 }
             ),
             askAI: AnyView(
                 PadAskAIPanel(initialProject: padContextProject, barEdge: padBarEdge) { route in
-                    activeDocument = route
+                    openDocument(route)
                 }
             ),
             edge: padBarEdge,
@@ -914,7 +972,7 @@ struct HomeView: View {
                 },
                 onOpenFile: { file in
                     store.recordPageOpen(project: project, file: file)
-                    activeDocument = DocumentRoute(project: project, file: file)
+                    openDocument(DocumentRoute(project: project, file: file))
                 }
             )
         }
@@ -1111,46 +1169,11 @@ struct HomeView: View {
     /// 搜索、问 AI、速记等底部工具的结果继续以导航推送方式叠放。
     private var padDetail: some View {
         NavigationStack {
-            let selection = padSelection ?? .home
             Group {
-                switch selection {
-                case .home:
-                    padHome
-                        .overlay { PadBarHost(chrome: padBarChrome) }
-                        .modifier(PadSidebarToolbar(control: padSidebarControl))
-                case .project(let id):
-                    if let project = store.project(id: id) {
-                        ProjectDetailView(projectID: project.id, padBar: padBarChrome, padSidebar: padSidebarControl)
-                    } else {
-                        ContentUnavailableView(
-                            "项目不存在",
-                            systemImage: "folder.badge.questionmark",
-                            description: Text("该项目可能已被移除或重命名。")
-                        )
-                    }
-                case .page(let projectID, let rel):
-                    if let item = recentPageItems.first(where: {
-                        $0.project.id == projectID && $0.file.relativePath == rel
-                    }) {
-                        DocumentView(project: item.project, file: item.file, padBar: padBarChrome, padSidebar: padSidebarControl)
-                    } else {
-                        ContentUnavailableView(
-                            "页面不存在",
-                            systemImage: "doc.questionmark",
-                            description: Text("文件可能已被移动或删除，请从侧栏重新选择。")
-                        )
-                    }
-                case .gallery(let projectID, let rel):
-                    // v0.8.0：侧栏收藏的目录直达子目录画廊。
-                    if store.project(id: projectID) != nil {
-                        SubdirGalleryView(projectID: projectID, dirRel: rel, padBar: padBarChrome, padSidebar: padSidebarControl)
-                    } else {
-                        ContentUnavailableView(
-                            "项目不存在",
-                            systemImage: "folder.badge.questionmark",
-                            description: Text("收藏目录所在的项目可能已被移除。")
-                        )
-                    }
+                if let tab = padDocTabs.active {
+                    padDocumentTabs(tab)
+                } else {
+                    padSelectionContent
                 }
             }
             .navigationDestination(item: $activeDocument) { route in
@@ -1159,6 +1182,102 @@ struct HomeView: View {
             .navigationDestination(item: $activeChat) { route in
                 AgentChatView(route: route, padBar: padBarChrome, padSidebar: padSidebarControl)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var padSelectionContent: some View {
+        let selection = padSelection ?? .home
+        switch selection {
+        case .home:
+            padHome
+                .overlay { PadBarHost(chrome: padBarChrome) }
+                .modifier(PadSidebarToolbar(control: padSidebarControl))
+        case .project(let id):
+            if let project = store.project(id: id) {
+                ProjectDetailView(projectID: project.id, padBar: padBarChrome, padSidebar: padSidebarControl)
+            } else {
+                ContentUnavailableView(
+                    "项目不存在",
+                    systemImage: "folder.badge.questionmark",
+                    description: Text("该项目可能已被移除或重命名。")
+                )
+            }
+        case .page(let projectID, let rel):
+            if let item = recentPageItems.first(where: {
+                $0.project.id == projectID && $0.file.relativePath == rel
+            }) {
+                DocumentView(project: item.project, file: item.file, padBar: padBarChrome, padSidebar: padSidebarControl)
+            } else {
+                ContentUnavailableView(
+                    "页面不存在",
+                    systemImage: "doc.questionmark",
+                    description: Text("文件可能已被移动或删除，请从侧栏重新选择。")
+                )
+            }
+        case .gallery(let projectID, let rel):
+            // v0.8.0：侧栏收藏的目录直达子目录画廊。
+            if store.project(id: projectID) != nil {
+                SubdirGalleryView(projectID: projectID, dirRel: rel, padBar: padBarChrome, padSidebar: padSidebarControl)
+            } else {
+                ContentUnavailableView(
+                    "项目不存在",
+                    systemImage: "folder.badge.questionmark",
+                    description: Text("收藏目录所在的项目可能已被移除。")
+                )
+            }
+        }
+    }
+
+    /// v0.9.3：iPad 右侧主窗口文档标签页——顶部标签条可切换/关闭，下方显示当前文档。
+    /// 从左侧文件树、项目页或画廊打开文档都进这里，重复点击不同文档始终能切换显示。
+    private func padDocumentTabs(_ activeTab: DocumentRoute) -> some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(padDocTabs.tabs) { route in
+                        HStack(spacing: 4) {
+                            Button {
+                                padDocTabs.select(route.id)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: recentSymbol(for: route.file))
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(route.id == activeTab.id ? RFTheme.accent : .secondary)
+                                    Text(route.file.name)
+                                        .font(.system(size: 12, weight: route.id == activeTab.id ? .semibold : .regular))
+                                        .lineLimit(1)
+                                        .foregroundStyle(route.id == activeTab.id ? Color.primary : .secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                padDocTabs.close(route.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭标签页")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            route.id == activeTab.id ? RFTheme.fill : Color.clear,
+                            in: RoundedRectangle(cornerRadius: RFTheme.Radius.md, style: .continuous)
+                        )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+            .background(.bar)
+            Divider()
+            DocumentView(project: activeTab.project, file: activeTab.file, padBar: padBarChrome, padSidebar: padSidebarControl)
+                .id(activeTab.id)
         }
     }
 
@@ -1196,7 +1315,8 @@ struct HomeView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
                         ForEach(recentPageItems) { item in
                             Button {
-                                padSelection = .page(projectID: item.project.id, rel: item.file.relativePath)
+                                store.recordPageOpen(project: item.project, file: item.file)
+                                openDocument(DocumentRoute(project: item.project, file: item.file))
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack(spacing: 8) {
@@ -1368,7 +1488,7 @@ struct HomeView: View {
     /// 等底部抽屉完全关闭后再 push，避免抽屉与导航目的地同时切换。
     private func openPendingDestination() {
         if let pendingDocument {
-            activeDocument = pendingDocument
+            openDocument(pendingDocument)
             self.pendingDocument = nil
         }
         if let pendingChat {
@@ -1471,7 +1591,7 @@ struct HomeView: View {
             ForEach(pages.prefix(5)) { item in
                 Button {
                     store.recordOpen(item.project)
-                    activeDocument = DocumentRoute(project: item.project, file: item.file)
+                    openDocument(DocumentRoute(project: item.project, file: item.file))
                 } label: {
                     NotionRow(
                         symbol: recentSymbol(for: item.file),
@@ -1642,7 +1762,7 @@ struct HomeView: View {
                 Button {
                     toggleAskAI()
                 } label: {
-                    quickToolLabel(symbol: "sparkles", title: "问 AI", active: aiAssistantActive)
+                    quickToolLabel(symbol: "sparkles", title: "问 AI", active: aiAssistantActive, lucidePaths: LucideIcons.botMessageSquare)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(aiAssistantActive ? "关闭 AI 助理" : "问 AI")
@@ -1733,11 +1853,16 @@ struct HomeView: View {
         .contentShape(Rectangle())
     }
 
-    private func quickToolLabel(symbol: String, title: String, active: Bool = false) -> some View {
+    private func quickToolLabel(symbol: String, title: String, active: Bool = false, lucidePaths: [String]? = nil) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(height: 20)
+            if let lucidePaths {
+                LucideIconView(paths: lucidePaths, size: 18)
+                    .frame(height: 20)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(height: 20)
+            }
             Text(title)
                 .font(.system(size: 10, weight: .medium))
         }

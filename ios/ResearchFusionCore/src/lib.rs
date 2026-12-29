@@ -1123,6 +1123,20 @@ pub extern "C" fn rf_add_highlight_json(
 }
 
 #[no_mangle]
+pub extern "C" fn rf_remove_highlight_json(
+    root: *const c_char,
+    rel: *const c_char,
+    quote: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let quote = string_arg(quote)?;
+        noteindex::remove_highlight(&root, &rel, &quote)
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn rf_proposal_decide_json(
     root: *const c_char,
     id: *const c_char,

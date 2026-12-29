@@ -11,6 +11,8 @@ declare global {
         rfPDF?: { postMessage(message: { root: string; rel: string; page: number }): Promise<unknown> };
         /** v0.9.1：iPad 选区工具条/高亮/评注等落盘动作由 Rust 核心在同一项目内完成。 */
         rfReaderAction?: { postMessage(message: Record<string, unknown>): Promise<unknown> };
+        /** v0.9.3：滚动/跳页时回传当前页与总页数，原生工具栏同步页码并支持上一页/下一页。 */
+        rfPageChanged?: { postMessage(message: { page: number; count: number }): void };
       };
     };
   }

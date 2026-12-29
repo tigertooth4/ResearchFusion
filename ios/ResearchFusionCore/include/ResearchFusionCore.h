@@ -75,9 +75,10 @@ char *rf_migrate_research_dir_json(const char *root);
 /// 选区「加笔记」→ 追加带 EvidenceRef 的读者评注；note_rel 可为 NULL（沿用或新建）。
 char *rf_paragraph_note_add_json(const char *root, const char *rel, const char *anchor,
                                 const char *quote, const char *comment, const char *note_rel);
-/// 选区划线 sidecar（<stem>.rfhl.json）读取/添加；返回 highlights 数组或 {added, highlights}。
+/// 选区划线 sidecar（<stem>.rfhl.json）读取/添加/取消；返回 highlights 数组或 {added/removed, highlights}。
 char *rf_highlights_json(const char *root, const char *rel);
 char *rf_add_highlight_json(const char *root, const char *rel, const char *quote);
+char *rf_remove_highlight_json(const char *root, const char *rel, const char *quote);
 /// v0.9.1：iPad 笔记抽屉内审阅 AI 提案（接受/拒绝）；返回决定后的 Proposal JSON。
 char *rf_proposal_decide_json(const char *root, const char *id, int accept);
 /// v0.9.1：Proof Audit——六维证明体检，结果作为 proof-audit 提案返回（不直接写 notes/）。

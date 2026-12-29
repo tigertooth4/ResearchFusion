@@ -385,8 +385,6 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
 .rf-mobile-note-prompt {
   position: fixed;
   z-index: 130;
-  left: 50%;
-  bottom: calc(20px + env(safe-area-inset-bottom));
   width: min(92vw, 430px);
   padding: 14px;
   border: 1px solid var(--line);
@@ -394,7 +392,6 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
   background: var(--card);
   box-shadow: 0 14px 46px rgba(0, 0, 0, .28);
   backdrop-filter: blur(20px);
-  transform: translateX(-50%);
 }
 .rf-mobile-note-prompt-title { margin-bottom: 6px; color: var(--accent); font-size: 12px; font-weight: 650; }
 .rf-mobile-note-prompt-quote {

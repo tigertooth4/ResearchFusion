@@ -113,14 +113,10 @@ final class ReaderBridge: ObservableObject {
 
     func jump(toPage page: Int) {
         let safe = max(1, page)
-        webView?.evaluateJavaScript("""
-        (() => {
-          const input = document.getElementById('page-input');
-          if (!input) return;
-          input.value = '\(safe)';
-          document.getElementById('page-form')?.dispatchEvent(new Event('submit', { cancelable: true }));
-        })();
-        """, completionHandler: nil)
+        webView?.evaluateJavaScript(
+            "window.rfJumpToPage ? window.rfJumpToPage(\(safe)) : false",
+            completionHandler: nil
+        )
     }
 
     /// v0.9.1：iPad 笔记抽屉点击锚点 → 阅读器（自动翻回文字页，再滚动并闪两次）。
@@ -146,6 +142,8 @@ struct MarkdownReaderView: UIViewRepresentable {
     var onCite: ((String) -> Void)? = nil
     /// v0.8.2：宿主工具行的目录/翻页控制桥。
     var bridge: ReaderBridge? = nil
+    /// v0.9.3：滚动/跳页后回传当前页与总页数，供宿主工具栏同步页码。
+    var onPageChange: ((Int, Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -156,7 +154,8 @@ struct MarkdownReaderView: UIViewRepresentable {
             fontScale: fontScale,
             paged: paged,
             originalPDFURL: originalPDFURL,
-            onCite: onCite
+            onCite: onCite,
+            onPageChange: onPageChange
         )
     }
 
@@ -182,6 +181,11 @@ struct MarkdownReaderView: UIViewRepresentable {
             contentWorld: .page,
             name: "rfReaderAction"
         )
+        configuration.userContentController.addScriptMessageHandler(
+            context.coordinator,
+            contentWorld: .page,
+            name: "rfPageChanged"
+        )
         // v0.8.2：隐藏阅读器自带的工具行（目录/页码/跳转已并入原生工具行）。
         // 用文档级用户脚本注入 CSS，比 didFinish 里执行 JS 更可靠（渲染不再重建导航）。
         configuration.userContentController.addUserScript(WKUserScript(
@@ -205,6 +209,7 @@ struct MarkdownReaderView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onCite = onCite
+        context.coordinator.onPageChange = onPageChange
         context.coordinator.update(
             source: source,
             projectRoot: projectRoot,
@@ -233,6 +238,10 @@ struct MarkdownReaderView: UIViewRepresentable {
             forName: "rfReaderAction",
             contentWorld: .page
         )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: "rfPageChanged",
+            contentWorld: .page
+        )
         webView.navigationDelegate = nil
     }
 
@@ -255,6 +264,8 @@ struct MarkdownReaderView: UIViewRepresentable {
         private let speechSynthesizer = AVSpeechSynthesizer()
         /// v0.6.0：@引文点击回调（宿主层处理本地打开 / Zotero 拉取）
         var onCite: ((String) -> Void)?
+        /// v0.9.3：当前页/总页数变化回调（原生工具栏同步页码）。
+        var onPageChange: ((Int, Int) -> Void)?
 
         init(
             source: String,
@@ -264,12 +275,14 @@ struct MarkdownReaderView: UIViewRepresentable {
             fontScale: Double,
             paged: Bool,
             originalPDFURL: URL?,
-            onCite: ((String) -> Void)? = nil
+            onCite: ((String) -> Void)? = nil,
+            onPageChange: ((Int, Int) -> Void)? = nil
         ) {
             self.payload = Payload(source: source, baseRel: baseRel, dark: dark, fontScale: fontScale, paged: paged)
             self.projectRoot = projectRoot.standardizedFileURL
             self.originalPDFURL = originalPDFURL?.standardizedFileURL
             self.onCite = onCite
+            self.onPageChange = onPageChange
         }
 
         func update(
@@ -384,6 +397,17 @@ struct MarkdownReaderView: UIViewRepresentable {
                 handleReaderAction(message.body, replyHandler: replyHandler)
                 return
             }
+            if message.name == "rfPageChanged" {
+                if let body = message.body as? [String: Any],
+                   let page = (body["page"] as? NSNumber)?.intValue,
+                   let count = (body["count"] as? NSNumber)?.intValue {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onPageChange?(page, count)
+                    }
+                }
+                replyHandler(nil, nil)
+                return
+            }
             guard message.name == "rfImage",
                   let body = message.body as? [String: Any],
                   let requestedRoot = body["root"] as? String,
@@ -463,6 +487,22 @@ struct MarkdownReaderView: UIViewRepresentable {
                 Task { @MainActor in
                     do {
                         let json = try await CoreService.readerAddHighlightJSON(
+                            rootPath: rootPath, rel: relative, quote: quote
+                        )
+                        replyHandler(json, nil)
+                    } catch {
+                        replyHandler(["error": error.localizedDescription], nil)
+                    }
+                }
+            case "removeHighlight":
+                let quote = (body["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !quote.isEmpty else {
+                    replyHandler("高亮内容为空，无法取消。", nil)
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        let json = try await CoreService.readerRemoveHighlightJSON(
                             rootPath: rootPath, rel: relative, quote: quote
                         )
                         replyHandler(json, nil)

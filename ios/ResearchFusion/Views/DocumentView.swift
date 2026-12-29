@@ -40,6 +40,8 @@ struct DocumentView: View {
     /// v0.8.2：原生工具行 → WebView 阅读器（目录/跳页）的桥。
     @StateObject private var readerBridge = ReaderBridge()
     @State private var jumpPageText = "1"
+    @State private var currentPage = 1
+    @State private var totalPages = 1
     /// v0.8.2：目录索引（父目录 rel → 直接子条目），供路径面包屑弹出同级列表。
     @State private var directoryIndex: [String: [FileNode]] = [:]
     @State private var jumpedDocument: DocumentRoute?
@@ -237,29 +239,49 @@ struct DocumentView: View {
 
                     if isPaged {
                         HStack(spacing: compact ? 2 : 4) {
-                        if !compact { Text("第") }
-                        TextField("1", text: $jumpPageText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.center)
-                            .textFieldStyle(.plain)
-                            .frame(width: compact ? 26 : 34)
-                        if !compact { Text("页") }
-                        Button {
-                            if let page = Int(jumpPageText), page > 0 {
-                                readerBridge.jump(toPage: page)
+                            Button {
+                                let target = max(1, currentPage - 1)
+                                jumpPageText = String(target)
+                                readerBridge.jump(toPage: target)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
                             }
-                        } label: {
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 20, height: 20)
+                            .disabled(currentPage <= 1)
+                            .accessibilityLabel("上一页")
+                            if !compact { Text("第") }
+                            TextField("1", text: $jumpPageText)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.center)
+                                .textFieldStyle(.plain)
+                                .frame(width: compact ? 26 : 34)
+                                .onSubmit {
+                                    if let page = Int(jumpPageText), page > 0 {
+                                        readerBridge.jump(toPage: page)
+                                    }
+                                }
+                            if !compact { Text("页") }
+                            Button {
+                                // 输入了不同页码则跳过去；否则翻到下一页（右上角翻页按钮）
+                                let typed = Int(jumpPageText).map { max(1, $0) } ?? currentPage
+                                let target = typed != currentPage ? min(max(1, totalPages), typed) : min(max(1, totalPages), currentPage + 1)
+                                jumpPageText = String(target)
+                                readerBridge.jump(toPage: target)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(currentPage >= totalPages && (Int(jumpPageText) ?? currentPage) == currentPage)
+                            .accessibilityLabel("下一页")
                         }
-                        .font(.system(size: 12, weight: .semibold))
-                        .accessibilityLabel("跳转页码")
-                    }
-                    .font(.system(size: 12))
-                    .padding(.horizontal, compact ? 5 : 8)
-                    .padding(.vertical, 4)
-                    .background(RFTheme.fill, in: Capsule())
+                        .font(.system(size: 12))
+                        .padding(.horizontal, compact ? 4 : 6)
+                        .padding(.vertical, 2)
+                        .background(RFTheme.fill, in: Capsule())
                     }
                 }
             }
@@ -387,7 +409,12 @@ struct DocumentView: View {
                 paged: isEditing ? false : isPaged,
                 originalPDFURL: store.repository.originalPDF(project: project, file: file),
                 onCite: openCite,
-                bridge: readerBridge
+                bridge: readerBridge,
+                onPageChange: { page, count in
+                    currentPage = max(1, page)
+                    totalPages = max(1, count)
+                    jumpPageText = String(max(1, page))
+                }
             )
             .ignoresSafeArea(edges: .bottom)
         } else {

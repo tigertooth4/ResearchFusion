@@ -19,6 +19,8 @@ declare global {
     renderMobileMarkdown(payload: RenderPayload): Promise<{ ok: boolean; error?: string }>;
     /** v0.9.1：文档笔记抽屉 → 正文锚点（滚动 + 闪两次，与桌面一致）。 */
     rfJumpToAnchor?(anchor: string): boolean;
+    /** v0.9.3：原生翻页 → 跳转到指定页码（paged / continuous 均适用）。 */
+    rfJumpToPage?(page: number): boolean;
   }
 }
 
@@ -678,7 +680,7 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
   });
   host.normalize();
   const items = highlights
-    .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffd400" }))
+    .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffd400", quote: String(h.quote ?? "").trim() }))
     .filter((h) => h.norm.length >= 4);
   if (!items.length) return;
   const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
@@ -701,12 +703,12 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
     }
   }
   if (!norm.length) return;
-  const perNode = new Map<number, { s: number; e: number; color: string }[]>();
-  const addRange = (ni: number, s: number, e: number, color: string) => {
+  const perNode = new Map<number, { s: number; e: number; color: string; quote: string }[]>();
+  const addRange = (ni: number, s: number, e: number, color: string, quote: string) => {
     if (e - s < 2) return;
     const list = perNode.get(ni);
-    if (list) list.push({ s, e, color });
-    else perNode.set(ni, [{ s, e, color }]);
+    if (list) list.push({ s, e, color, quote });
+    else perNode.set(ni, [{ s, e, color, quote }]);
   };
   for (const it of items) {
     let from = 0;
@@ -716,14 +718,14 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
       const start = map[i];
       const end = map[i + it.norm.length - 1];
       if (start.ni === end.ni) {
-        addRange(start.ni, start.off, end.off + 1, it.color);
+        addRange(start.ni, start.off, end.off + 1, it.color, it.quote);
       } else {
         let cur = start;
         while (cur.ni !== end.ni) {
-          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color);
+          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color, it.quote);
           cur = { ni: cur.ni + 1, off: 0 };
         }
-        addRange(end.ni, 0, end.off + 1, it.color);
+        addRange(end.ni, 0, end.off + 1, it.color, it.quote);
       }
       from = i + it.norm.length;
     }
@@ -731,10 +733,10 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
   for (const [ni, raw] of perNode) {
     raw.sort((a, b) => a.s - b.s || b.e - a.e);
     let prevEnd = 0;
-    const live: { s: number; e: number; color: string }[] = [];
+    const live: { s: number; e: number; color: string; quote: string }[] = [];
     for (const r of raw) {
       const s = Math.max(r.s, prevEnd);
-      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color });
+      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color, quote: r.quote });
       prevEnd = Math.max(prevEnd, r.e);
     }
     const text = nodes[ni];
@@ -744,6 +746,7 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
       mid.splitText(r.e - r.s);
       const mark = document.createElement("mark");
       mark.className = "rf-hl";
+      mark.dataset.hlQuote = r.quote;
       mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
       mid.parentNode?.replaceChild(mark, mid);
       mark.appendChild(mid);
@@ -761,6 +764,33 @@ async function loadMobileHighlights(host: HTMLElement, ticket: number): Promise<
     // 旧宿主或 sidecar 损坏时正文照常显示；不阻塞阅读。
   }
 }
+
+/** 再点已高亮区域 → 取消该条划线（仅无文本选区时触发，避免与拖选冲突）。 */
+async function removeMobileHighlight(quote: string): Promise<void> {
+  const host = document.getElementById("paper-host");
+  if (!host || !quote.trim()) return;
+  try {
+    const res = await readerAction<{ removed: boolean; highlights: MobileHighlight[] }>("removeHighlight", { quote });
+    applyMobileHighlights(host, res.highlights);
+    removeSelectionToolbar();
+    showMobileToast(res.removed ? "已取消高亮" : "未找到对应高亮");
+  } catch (error) {
+    showMobileToast(`取消失败：${readerErrorText(error)}`);
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement | null;
+  const mark = target?.closest?.("mark.rf-hl") as HTMLElement | null;
+  if (!mark) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
+  const quote = (mark.dataset.hlQuote ?? mark.textContent ?? "").trim();
+  if (!quote) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void removeMobileHighlight(quote);
+});
 
 function selectionStartElement(range: Range): HTMLElement | null {
   const node = range.startContainer;
@@ -932,6 +962,17 @@ function askMobileNoteComment(sel: MobileSelection): Promise<string | null> {
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) add.click();
     });
     document.body.appendChild(panel);
+    // 批注弹窗就近弹出：锚定选区，优先下方，不够则翻到上方，并限制在视口内。
+    const width = Math.min(window.innerWidth * 0.92, 430);
+    panel.style.width = `${width}px`;
+    const ph = panel.offsetHeight || 220;
+    const rect = sel.rect;
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+    let top = rect.bottom + 10;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, rect.top - ph - 10);
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
     window.setTimeout(() => textarea.focus(), 60);
   });
 }
@@ -1189,6 +1230,55 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+function currentVisiblePage(): number {
+  const host = document.getElementById("paper-host");
+  if (!host) return 1;
+  const sel = currentPaged ? ".paper-page[data-page]" : ".mobile-page-anchor[data-page-anchor]";
+  const attr = currentPaged ? "data-page" : "data-page-anchor";
+  const els = Array.from(host.querySelectorAll<HTMLElement>(sel));
+  if (!els.length) return 1;
+  const anchorY = 120;
+  let page = Number(els[0].getAttribute(attr)) || 1;
+  for (const el of els) {
+    if (el.getBoundingClientRect().top <= anchorY) page = Number(el.getAttribute(attr)) || page;
+    else break;
+  }
+  return page;
+}
+
+let pageReportRaf = 0;
+function reportCurrentPage(countOverride?: number): void {
+  if (pageReportRaf) return;
+  pageReportRaf = window.requestAnimationFrame(() => {
+    pageReportRaf = 0;
+    const host = document.getElementById("paper-host");
+    const sel = currentPaged ? ".paper-page[data-page]" : ".mobile-page-anchor[data-page-anchor]";
+    const count = countOverride ?? Math.max(1, host?.querySelectorAll(sel).length ?? 1);
+    const page = currentVisiblePage();
+    window.webkit?.messageHandlers?.rfPageChanged?.postMessage({ page, count });
+    const input = document.getElementById("page-input") as HTMLInputElement | null;
+    if (input && document.activeElement !== input) input.value = String(page);
+  });
+}
+
+window.rfJumpToPage = (page: number): boolean => {
+  const host = document.getElementById("paper-host");
+  if (!host) return false;
+  const safe = Math.max(1, Math.floor(page));
+  const target = currentPaged
+    ? host.querySelector<HTMLElement>(`.paper-page[data-page="${CSS.escape(String(safe))}"]`)
+    : host.querySelector<HTMLElement>(`.mobile-page-anchor[data-page-anchor="${CSS.escape(String(safe))}"]`);
+  if (!target) return false;
+  target.scrollIntoView({ behavior: "smooth", block: "start" });
+  const input = document.getElementById("page-input") as HTMLInputElement | null;
+  if (input) input.value = String(safe);
+  reportCurrentPage();
+  return true;
+};
+
+window.addEventListener("scroll", () => reportCurrentPage(), { passive: true });
+window.addEventListener("resize", () => reportCurrentPage(), { passive: true });
+
 window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
   currentReaderPayload = payload;
@@ -1271,6 +1361,10 @@ window.renderMobileMarkdown = async (payload) => {
     }
     void hydrateImagesInBackground(rootEls, payload.root, payload.baseRel, ticket);
     void loadMobileHighlights(host, ticket);
+    // 排版落位后回传当前页/总页数，供原生工具栏同步页码与翻页。
+    window.setTimeout(() => {
+      if (ticket === renderTicket) reportCurrentPage(doc.pages.length);
+    }, 120);
     return { ok: true };
   } catch (error) {
     if (ticket === renderTicket) {

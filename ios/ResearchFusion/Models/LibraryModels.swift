@@ -435,3 +435,145 @@ struct ProjectIconView: View {
         .frame(width: size + 5, height: size + 5)
     }
 }
+
+// MARK: - Lucide 线性图标（与桌面 lucide-react 同款路径；用于底部工具条「问 AI」）
+
+enum LucideIcons {
+    /// bot-message-square（Lucide, ISC, 24×24）
+    static let botMessageSquare: [String] = [
+        "M12 6V2H8",
+        "M15 11v2",
+        "M2 12h2",
+        "M20 12h2",
+        "M20 16a2 2 0 0 1-2 2H8.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 4 20.286V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z",
+        "M9 11v2",
+    ]
+}
+
+struct LucideIconView: View {
+    let paths: [String]
+    var size: CGFloat = 18
+    var lineWidth: CGFloat = 2.0
+
+    var body: some View {
+        LucideShape(pathData: paths)
+            .stroke(style: StrokeStyle(lineWidth: lineWidth * size / 24, lineCap: .round, lineJoin: .round))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+struct LucideShape: Shape {
+    let pathData: [String]
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        for d in pathData { SVGPathParser.parse(d, into: &p) }
+        let k = min(rect.width, rect.height) / 24
+        let scaled = p.applying(CGAffineTransform(scaleX: k, y: k))
+        return scaled.applying(CGAffineTransform(translationX: rect.midX - 12 * k, y: rect.midY - 12 * k))
+    }
+}
+
+/// 极简 SVG path 解析：支持 Lucide 图标用到的 M/L/H/V/A/Z（绝对 + 相对）。
+enum SVGPathParser {
+    static func parse(_ d: String, into path: inout Path) {
+        let chars = Array(d)
+        var i = 0
+        let n = chars.count
+        func skipSep() {
+            while i < n, chars[i] == " " || chars[i] == "," || chars[i] == "\n" || chars[i] == "\t" || chars[i] == "\r" { i += 1 }
+        }
+        func number() -> CGFloat? {
+            skipSep()
+            var s = ""
+            if i < n, chars[i] == "-" || chars[i] == "+" { s.append(chars[i]); i += 1 }
+            var dot = false
+            var exp = false
+            while i < n {
+                let c = chars[i]
+                if c.isNumber { s.append(c); i += 1 }
+                else if c == "." && !dot { dot = true; s.append(c); i += 1 }
+                else if (c == "e" || c == "E") && !exp {
+                    exp = true; s.append(c); i += 1
+                    if i < n, chars[i] == "-" || chars[i] == "+" { s.append(chars[i]); i += 1 }
+                } else { break }
+            }
+            return Double(s).map { CGFloat($0) }
+        }
+        func flag() -> Bool {
+            skipSep()
+            if i < n, chars[i] == "1" { i += 1; return true }
+            if i < n, chars[i] == "0" { i += 1; return false }
+            return false
+        }
+        var cmd: Character = "M"
+        var cur = CGPoint.zero
+        var start = CGPoint.zero
+        while true {
+            skipSep()
+            if i >= n { break }
+            let ch = chars[i]
+            if ch.isLetter { cmd = ch; i += 1 }
+            switch cmd {
+            case "M", "m":
+                guard let x = number(), let y = number() else { return }
+                let pt = cmd == "m" ? CGPoint(x: cur.x + x, y: cur.y + y) : CGPoint(x: x, y: y)
+                cur = pt; start = pt
+                path.move(to: pt)
+                cmd = cmd == "m" ? "l" : "L"
+            case "L", "l":
+                guard let x = number(), let y = number() else { return }
+                let pt = cmd == "l" ? CGPoint(x: cur.x + x, y: cur.y + y) : CGPoint(x: x, y: y)
+                path.addLine(to: pt); cur = pt
+            case "H", "h":
+                guard let x = number() else { return }
+                let nx = cmd == "h" ? cur.x + x : x
+                cur = CGPoint(x: nx, y: cur.y); path.addLine(to: cur)
+            case "V", "v":
+                guard let y = number() else { return }
+                let ny = cmd == "v" ? cur.y + y : y
+                cur = CGPoint(x: cur.x, y: ny); path.addLine(to: cur)
+            case "A", "a":
+                guard let rx = number(), let ry = number() else { return }
+                _ = number() // x-axis rotation（本图标均为 0）
+                let large = flag()
+                let sweep = flag()
+                guard let ex = number(), let ey = number() else { return }
+                let end = cmd == "a" ? CGPoint(x: cur.x + ex, y: cur.y + ey) : CGPoint(x: ex, y: ey)
+                addArc(into: &path, from: cur, rx: rx, ry: ry, large: large, sweep: sweep, to: end)
+                cur = end
+            case "Z", "z":
+                path.closeSubpath(); cur = start
+            default:
+                return
+            }
+        }
+    }
+
+    private static func addArc(into path: inout Path, from p0: CGPoint, rx rxIn: CGFloat, ry ryIn: CGFloat, large: Bool, sweep: Bool, to p1: CGPoint) {
+        var rx = abs(rxIn), ry = abs(ryIn)
+        if rx == 0 || ry == 0 { path.addLine(to: p1); return }
+        let dx = (p0.x - p1.x) / 2, dy = (p0.y - p1.y) / 2
+        let lambda = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+        if lambda > 1 { let s = sqrt(lambda); rx *= s; ry *= s }
+        let rx2 = rx * rx, ry2 = ry * ry
+        let num = max(0, rx2 * ry2 - rx2 * dy * dy - ry2 * dx * dx)
+        let den = rx2 * dy * dy + ry2 * dx * dx
+        let coef = (large == sweep ? -1.0 : 1.0) * sqrt(den == 0 ? 0 : num / den)
+        let cxp = coef * rx * dy / ry
+        let cyp = coef * -ry * dx / rx
+        let cx = cxp + (p0.x + p1.x) / 2
+        let cy = cyp + (p0.y + p1.y) / 2
+        let a0 = atan2(p0.y - cy, p0.x - cx)
+        let a1 = atan2(p1.y - cy, p1.x - cx)
+        var delta = a1 - a0
+        if sweep && delta < 0 { delta += 2 * .pi }
+        if !sweep && delta > 0 { delta -= 2 * .pi }
+        let steps = 12
+        for k in 1...steps {
+            let t = a0 + delta * CGFloat(k) / CGFloat(steps)
+            path.addLine(to: CGPoint(x: cx + rx * cos(t), y: cy + ry * sin(t)))
+        }
+    }
+}

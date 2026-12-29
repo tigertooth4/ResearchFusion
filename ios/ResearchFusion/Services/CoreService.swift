@@ -765,6 +765,22 @@ enum CoreService {
         }.value
     }
 
+    static func readerRemoveHighlightJSON(rootPath: String, rel: String, quote: String) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try quote.withCString { quotePointer in
+                        try takeJSON(rf_remove_highlight_json(rootPointer, relPointer, quotePointer))
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     static func readerParagraphNoteAddJSON(
         rootPath: String,
         rel: String,

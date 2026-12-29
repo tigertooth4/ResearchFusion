@@ -805,6 +805,47 @@ pub fn add_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::V
     Ok(serde_json::json!({ "added": true, "highlights": list }))
 }
 
+/// 取消划线：按去空白后的 quote 匹配，从 `.rfhl.json` 删除对应高亮并写回。
+/// 返回 `{removed, highlights}`，前端据此重绘。
+pub fn remove_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::Value, String> {
+    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let target = norm(quote);
+    let path = proj_abs(root, &hl_sidecar_rel(rel))?;
+    if target.is_empty() || !path.exists() {
+        return Ok(serde_json::json!({ "removed": false, "highlights": serde_json::Value::Array(vec![]) }));
+    }
+    let mut doc: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !doc.is_object() {
+        return Ok(serde_json::json!({ "removed": false, "highlights": serde_json::Value::Array(vec![]) }));
+    }
+    let list: Vec<serde_json::Value> = doc
+        .get("highlights")
+        .and_then(|h| h.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let before = list.len();
+    let kept: Vec<serde_json::Value> = list
+        .into_iter()
+        .filter(|h| {
+            h.get("quote")
+                .and_then(|q| q.as_str())
+                .map(|old| norm(old) != target)
+                .unwrap_or(true)
+        })
+        .collect();
+    let removed = kept.len() != before;
+    if removed {
+        doc["fusedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
+        doc["highlights"] = serde_json::Value::Array(kept.clone());
+        fs::write(&path, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("写入高亮失败：{e}"))?;
+    }
+    Ok(serde_json::json!({ "removed": removed, "highlights": kept }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,6 +949,21 @@ mod tests {
         let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
         assert_eq!(doc["source"].as_str(), Some("selection"));
         assert_eq!(doc["version"].as_u64(), Some(1));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn remove_highlight_drops_matching_quote() {
+        let root = temp_root("remove-highlight");
+        let rel = "literature/demo/demo-fusion.md";
+        add_highlight(&root, rel, "能量 守恒").unwrap();
+        add_highlight(&root, rel, "另一段要高亮的文字").unwrap();
+        let res = remove_highlight(&root, rel, "能量守恒").unwrap();
+        assert_eq!(res["removed"].as_bool(), Some(true));
+        let left = res["highlights"].as_array().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["quote"].as_str(), Some("另一段要高亮的文字"));
+        assert_eq!(load_highlights(&root, rel).unwrap().as_array().unwrap().len(), 1);
         fs::remove_dir_all(root).ok();
     }
 }

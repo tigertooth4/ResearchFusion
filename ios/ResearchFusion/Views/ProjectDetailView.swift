@@ -13,6 +13,7 @@ private let galleryViewModeKey = "researchfusion.ios.galleryView"
 
 struct ProjectDetailView: View {
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var padDocTabs: PadDocTabs
     @Environment(\.dismiss) private var dismiss
     /// v0.8.1：iPad（regular）用详情列全局悬浮条，这里不再叠项目工具条；iPhone 保留。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -50,6 +51,15 @@ struct ProjectDetailView: View {
     @State private var fileTreeDirectory: FileTreeDirectoryRoute?
 
     private var project: ResearchProject? { store.project(id: projectID) }
+
+    /// v0.9.3：打开文档——iPad 走右侧主窗口标签页；iPhone 维持推入导航。
+    private func openDocument(_ route: DocumentRoute) {
+        if horizontalSizeClass == .regular {
+            padDocTabs.open(route)
+        } else {
+            activeDocument = route
+        }
+    }
 
     private var mainContent: some View {
         Group {
@@ -174,7 +184,7 @@ struct ProjectDetailView: View {
             DispatchQueue.main.async { fileTreeDirectory = FileTreeDirectoryRoute(rel: rel) }
         case .file(let file):
             guard let project else { return }
-            DispatchQueue.main.async { activeDocument = DocumentRoute(project: project, file: file) }
+            DispatchQueue.main.async { openDocument(DocumentRoute(project: project, file: file)) }
         }
     }
 
@@ -251,7 +261,7 @@ struct ProjectDetailView: View {
                         isDirectory: false,
                         children: nil
                     )
-                    activeDocument = DocumentRoute(project: project, file: file)
+                    openDocument(DocumentRoute(project: project, file: file))
                     store.notice = result.already ? "文献已在项目中" : "Zotero 文献已导入"
                 }
             }
@@ -441,12 +451,12 @@ struct ProjectDetailView: View {
             Button {
                 guard let doc = originalNode(node.relativePath)?.mainMarkdown else {
                     if let expanded = originalNode(node.relativePath), expanded.scanPDF != nil {
-                        activeDocument = DocumentRoute(project: project, file: expanded.scanPDF!)
+                        openDocument(DocumentRoute(project: project, file: expanded.scanPDF!))
                     }
                     return
                 }
                 store.recordPageOpen(project: project, file: doc)
-                activeDocument = DocumentRoute(project: project, file: doc)
+                openDocument(DocumentRoute(project: project, file: doc))
             } label: {
                 listRowLabel(
                     node,
@@ -462,7 +472,7 @@ struct ProjectDetailView: View {
         } else {
             Button {
                 store.recordPageOpen(project: project, file: node)
-                activeDocument = DocumentRoute(project: project, file: node)
+                openDocument(DocumentRoute(project: project, file: node))
             } label: {
                 listRowLabel(node, title: node.name, systemImage: node.symbol)
             }
@@ -500,7 +510,7 @@ struct ProjectDetailView: View {
         if let doc = original.mainMarkdown {
             Button {
                 store.recordPageOpen(project: project, file: doc)
-                activeDocument = DocumentRoute(project: project, file: doc)
+                openDocument(DocumentRoute(project: project, file: doc))
             } label: { Label("打开文稿", systemImage: "text.alignleft") }
             if let url = try? store.repository.fileURL(project: project, file: doc) {
                 ShareLink(item: url) { Label("导出/分享文稿", systemImage: "square.and.arrow.up") }
@@ -509,7 +519,7 @@ struct ProjectDetailView: View {
         if let scan = original.scanPDF {
             Button {
                 store.recordPageOpen(project: project, file: scan)
-                activeDocument = DocumentRoute(project: project, file: scan)
+                openDocument(DocumentRoute(project: project, file: scan))
             } label: { Label("打开扫描稿", systemImage: "doc.richtext") }
             if let url = try? store.repository.fileURL(project: project, file: scan) {
                 ShareLink(item: url) { Label("导出/分享扫描稿", systemImage: "doc.zipper") }
@@ -517,7 +527,7 @@ struct ProjectDetailView: View {
         }
         ForEach(original.bundleLogs, id: \.relativePath) { log in
             Button {
-                activeDocument = DocumentRoute(project: project, file: log)
+                openDocument(DocumentRoute(project: project, file: log))
             } label: { Label("查看日志：\(log.name)", systemImage: "text.magnifyingglass") }
         }
         Divider()
@@ -545,7 +555,7 @@ struct ProjectDetailView: View {
         if !node.isDirectory {
             Button {
                 store.recordPageOpen(project: project, file: node)
-                activeDocument = DocumentRoute(project: project, file: node)
+                openDocument(DocumentRoute(project: project, file: node))
             } label: { Label("打开", systemImage: "doc") }
         }
         if node.isDirectory {
@@ -607,7 +617,7 @@ struct ProjectDetailView: View {
                     } else {
                         Button {
                             store.recordPageOpen(project: project, file: node)
-                            activeDocument = DocumentRoute(project: project, file: node)
+                            openDocument(DocumentRoute(project: project, file: node))
                         } label: {
                             fileCard(node)
                         }
@@ -659,9 +669,9 @@ struct ProjectDetailView: View {
         .onTapGesture {
             if let doc = original.mainMarkdown {
                 store.recordPageOpen(project: project, file: doc)
-                activeDocument = DocumentRoute(project: project, file: doc)
+                openDocument(DocumentRoute(project: project, file: doc))
             } else if let scan = original.scanPDF {
-                activeDocument = DocumentRoute(project: project, file: scan)
+                openDocument(DocumentRoute(project: project, file: scan))
             }
         }
     }
@@ -741,7 +751,7 @@ struct ProjectDetailView: View {
     /// 等速记抽屉完全关闭后再 push，避免抽屉与导航目的地同时切换。
     private func openPendingDestination() {
         if let pendingDocument {
-            activeDocument = pendingDocument
+            openDocument(pendingDocument)
             self.pendingDocument = nil
         }
     }
@@ -846,7 +856,7 @@ struct ProjectDetailView: View {
     private func createFile() {
         guard let project else { return }
         if let file = store.createMarkdown(project: project, name: newFileName) {
-            activeDocument = DocumentRoute(project: project, file: file)
+            openDocument(DocumentRoute(project: project, file: file))
             newFileName = ""
             reload()
         }
@@ -1525,6 +1535,7 @@ struct GalleryNamedViews {
 
 struct SubdirGalleryView: View {
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var padDocTabs: PadDocTabs
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let projectID: UUID
     let dirRel: String
@@ -1557,6 +1568,15 @@ struct SubdirGalleryView: View {
     @State private var viewToRename: RFNamedView?
     @State private var renameNode: FileNode?
     @State private var renameText = ""
+
+    /// v0.9.3：打开文档——iPad 走右侧主窗口标签页；iPhone 维持推入导航。
+    private func openDocument(_ route: DocumentRoute) {
+        if horizontalSizeClass == .regular {
+            padDocTabs.open(route)
+        } else {
+            activeDocument = route
+        }
+    }
     @Environment(\.dismiss) private var dismiss
 
     private var project: ResearchProject? { store.project(id: projectID) }
@@ -1925,7 +1945,7 @@ struct SubdirGalleryView: View {
         case .directory(let rel):
             DispatchQueue.main.async { fileTreeDirectory = FileTreeDirectoryRoute(rel: rel) }
         case .file(let file):
-            DispatchQueue.main.async { activeDocument = DocumentRoute(project: project, file: file) }
+            DispatchQueue.main.async { openDocument(DocumentRoute(project: project, file: file)) }
         }
     }
 
@@ -2035,7 +2055,7 @@ struct SubdirGalleryView: View {
         if node.isDirectory && node.isBundle {
             SubdirBundleCard(project: project, node: node, original: original(node.relativePath) ?? node, relatedCount: relatedCounts[node.relativePath] ?? 0, relatedSlugs: relatedNotes[node.relativePath] ?? []) {
                 store.recordPageOpen(project: project, file: $0)
-                activeDocument = DocumentRoute(project: project, file: $0)
+                openDocument(DocumentRoute(project: project, file: $0))
             } toggleExpand: {
                 if expandedBundles.contains(node.relativePath) {
                     expandedBundles.remove(node.relativePath)
@@ -2067,7 +2087,7 @@ struct SubdirGalleryView: View {
         } else {
             Button {
                 store.recordPageOpen(project: project, file: node)
-                activeDocument = DocumentRoute(project: project, file: node)
+                openDocument(DocumentRoute(project: project, file: node))
             } label: {
                 Label(node.name, systemImage: node.symbol)
                     .lineLimit(2)
@@ -2078,7 +2098,7 @@ struct SubdirGalleryView: View {
             .contextMenu {
                 Button {
                     store.recordPageOpen(project: project, file: node)
-                    activeDocument = DocumentRoute(project: project, file: node)
+                    openDocument(DocumentRoute(project: project, file: node))
                 } label: { Label("打开", systemImage: "doc") }
                 if let url = try? store.repository.fileURL(project: project, file: node) {
                     ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
@@ -2180,7 +2200,7 @@ struct SubdirGalleryView: View {
                 relatedCount: relatedCounts[node.relativePath] ?? 0,
                 open: { file in
                     store.recordPageOpen(project: project, file: file)
-                    activeDocument = DocumentRoute(project: project, file: file)
+                    openDocument(DocumentRoute(project: project, file: file))
                 },
                 importHere: { showImporter = true },
                 delete: { pendingDeleteNode = node },
@@ -2199,7 +2219,7 @@ struct SubdirGalleryView: View {
         } else {
             Button {
                 store.recordPageOpen(project: project, file: node)
-                activeDocument = DocumentRoute(project: project, file: node)
+                openDocument(DocumentRoute(project: project, file: node))
             } label: {
                 plainTableRow(node)
             }
@@ -2207,7 +2227,7 @@ struct SubdirGalleryView: View {
             .contextMenu {
                 Button {
                     store.recordPageOpen(project: project, file: node)
-                    activeDocument = DocumentRoute(project: project, file: node)
+                    openDocument(DocumentRoute(project: project, file: node))
                 } label: { Label("打开", systemImage: "doc") }
                 if let url = try? store.repository.fileURL(project: project, file: node) {
                     ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
