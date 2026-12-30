@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { createPortal } from "react-dom";
 import { Decoration, EditorView, ViewPlugin, keymap, drawSelection, highlightActiveLine } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
-import { EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
+import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -11,7 +11,8 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml, splitMarkdownChunks } from "../lib/markdownRender";
 import { LruCache } from "../lib/lru";
-import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
+import { addHighlight, applyHighlights, loadHighlights, normOf, type FusionQuote } from "../lib/fusion";
+import { DEFAULT_HIGHLIGHT_COLOR } from "../lib/highlightColors";
 import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
 import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, paragraphNoteAdd, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
@@ -1902,6 +1903,74 @@ const frontMatterSourcePlugin = ViewPlugin.fromClass(
   { decorations: (value) => value.decorations },
 );
 
+// v0.13.47：源码选区高亮。sidecar 里 quote 型高亮原本只在渲染 DOM 上 applyHighlights，
+// 源码模式看不到任何结果；而源码选区包含 fenced code 时，渲染侧也因 pre/code skip 而不可见。
+// 这里把同一份 sidecar 叠加为 CodeMirror 文本 mark；code=true 的选区在渲染侧允许进入 pre/code。
+const setCodeHighlights = StateEffect.define<FusionQuote[]>();
+
+const codeHighlightsField = StateField.define<FusionQuote[]>({
+  create: () => [],
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCodeHighlights)) return e.value;
+    return value;
+  },
+});
+
+const codeHighlightsPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildCodeHighlightDecorations(view);
+    }
+    update(u: ViewUpdate) {
+      if (
+        u.docChanged ||
+        u.viewportChanged ||
+        u.startState.field(codeHighlightsField) !== u.state.field(codeHighlightsField)
+      ) {
+        this.decorations = buildCodeHighlightDecorations(u.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
+function buildCodeHighlightDecorations(view: EditorView): DecorationSet {
+  const hs = view.state.field(codeHighlightsField).filter((h) => !h.locator);
+  if (!hs.length) return Decoration.none;
+  const text = view.state.doc.toString();
+  const normPos: number[] = [];
+  for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) normPos.push(i);
+  if (!normPos.length) return Decoration.none;
+  const normText = normPos.map((i) => text[i]).join("");
+  const ranges: { from: number; to: number; color: string }[] = [];
+  for (const h of hs) {
+    const q = normOf(h.quote);
+    if (!q) continue;
+    let from = 0;
+    for (let k = 0; k < 8; k++) {
+      const idx = normText.indexOf(q, from);
+      if (idx < 0) break;
+      const a = normPos[idx];
+      const b = normPos[idx + q.length - 1] + 1;
+      if (b > a) ranges.push({ from: a, to: b, color: h.color || DEFAULT_HIGHLIGHT_COLOR });
+      from = idx + q.length;
+    }
+  }
+  if (!ranges.length) return Decoration.none;
+  // RangeSetBuilder 要求按位置升序；同一 from 的 mark 也要固定顺序。
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const r of ranges) {
+    builder.add(
+      r.from,
+      r.to,
+      Decoration.mark({ class: "cm-rf-hl", attributes: { style: `background-color: ${r.color};` } }),
+    );
+  }
+  return builder.finish();
+}
+
 function buildFrontMatterSourceDecorations(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const fm = splitFrontMatter(view.state.doc.toString());
@@ -2411,6 +2480,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
   // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
   const [codeSel, setCodeSel] = useState<SelectionInfo | null>(null);
+  const [codeNote, setCodeNote] = useState<{ snap: SelectionInfo; text: string } | null>(null);
+  const [codeNoteBusy, setCodeNoteBusy] = useState(false);
   // v0.12.10：文献稿 OCR 质检状态（只读 sidecar `.rfocr.json`）+ 详情面板
   const [ocrState, setOcrState] = useState<OcrHealthLite | null>(null);
   const [ocrPanel, setOcrPanel] = useState<{ x: number; y: number } | null>(null);
@@ -3486,6 +3557,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         syntaxHighlighting(highlight),
         mentionPlugin,
         frontMatterSourcePlugin,
+        codeHighlightsField,
+        codeHighlightsPlugin,
         cmTheme,
         EditorView.updateListener.of((u) => {
           // 页锚点指示随光标/内容更新
@@ -3537,6 +3610,13 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       relRef.current = rel;
       atCtx.rel = rel;
       view?.setState(buildState(text));
+      if (view) {
+        // setState 会重建 StateField；载入文档后从 sidecar 恢复源码高亮。
+        void loadHighlights(project.root, rel).then((hls) => {
+          if (relRef.current !== rel || viewRef.current !== view) return;
+          view.dispatch({ effects: setCodeHighlights.of(hls) });
+        });
+      }
       // 渲染模式开着时，切文档立即重渲染预览
       if (previewOnRef.current) {
         setPreviewDoc(renderPreviewDoc(text));
@@ -4056,28 +4136,49 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
 
   useEffect(() => {
     setCodeSel(null);
+    setCodeNote(null);
+    setCodeNoteBusy(false);
   }, [active]);
 
   const handleCodeHighlight = async (color: string): Promise<boolean> => {
     const snap = codeSel;
     if (!snap) return false;
-    const added = await addHighlight(project.root, active, snap.quote, color);
-    if (added) {
-      const hls = await loadHighlights(project.root, active);
-      if (previewBodyRef.current) applyHighlights(previewBodyRef.current, hls);
-      onInfo?.("已高亮（阅读视图可见）");
-    }
+    // 源码选区必须带 code 标记：短引文（如 1+1）不再被 <4 字门槛吞掉，也允许在 pre/code 中显示。
+    const added = await addHighlight(project.root, active, snap.quote, color, "高亮", undefined, { code: true });
+    const hls = await loadHighlights(project.root, active);
+    viewRef.current?.dispatch({ effects: setCodeHighlights.of(hls) });
+    if (previewBodyRef.current) applyHighlights(previewBodyRef.current, hls);
+    onInfo?.(added ? "已高亮" : "该选区已经高亮");
     return true;
   };
 
+  // v0.13.47：Tauri WKWebView 不支持 window.prompt；源码选区加笔记改为应用内对话框。
   const handleCodeAddNote = async (): Promise<boolean> => {
     const snap = codeSel;
     if (!snap) return false;
-    const comment = window.prompt("评注（直接追加到当前论文的阅读笔记；可留空取消）", "");
-    if (comment === null || !comment.trim()) return false;
-    await paragraphNoteAdd(project.root, active, snap.anchor, snap.quote, comment.trim());
-    onChanged();
-    return true;
+    setCodeNote({ snap, text: "" });
+    setCodeSel(null);
+    return false;
+  };
+
+  const closeCodeNote = () => {
+    if (codeNoteBusy) return;
+    setCodeNote(null);
+  };
+
+  const saveCodeNote = async () => {
+    if (!codeNote || codeNoteBusy || !codeNote.text.trim()) return;
+    setCodeNoteBusy(true);
+    try {
+      await paragraphNoteAdd(project.root, active, codeNote.snap.anchor, codeNote.snap.quote, codeNote.text.trim());
+      onChanged();
+      setCodeNote(null);
+      onInfo?.("已写入阅读笔记");
+    } catch (err) {
+      onError(`写入笔记失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCodeNoteBusy(false);
+    }
   };
 
   const handleCodeAskAi = () => {
@@ -4903,6 +5004,71 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
             void projRemove(project.root, active).then(() => { onChanged(); closeTab(active); onInfo?.("页面已删除"); }).catch((error) => onError(`删除失败：${String(error)}`));
           }}>删除页面…</button>
         </div>
+      )}
+      {codeNote && createPortal(
+        <div
+          className="quick-note-overlay"
+          style={{ zIndex: 1400 }}
+          onMouseDown={(event) => { if (event.target === event.currentTarget) closeCodeNote(); }}
+        >
+          <div
+            className="quick-note-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="code-note-title"
+            style={{ width: "min(560px, calc(100vw - 32px))" }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") { event.stopPropagation(); closeCodeNote(); }
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void saveCodeNote(); }
+            }}
+          >
+            <header className="quick-note-head" style={{ gridTemplateColumns: "minmax(0, 1fr) auto" }}>
+              <h2 id="code-note-title" style={{ justifySelf: "start" }}>加笔记</h2>
+              <button type="button" className="icon-button quick-note-close" onClick={closeCodeNote} aria-label="关闭评注" title="关闭">
+                <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+                  <path d="m5 5 10 10M15 5 5 15" />
+                </svg>
+              </button>
+            </header>
+            <div className="quick-note-body" style={{ paddingTop: 0 }}>
+              <div
+                aria-label="所选引文"
+                style={{
+                  maxHeight: 120,
+                  overflowY: "auto",
+                  borderLeft: "3px solid var(--accent)",
+                  borderRadius: 6,
+                  padding: "8px 10px",
+                  background: "var(--rf-color-surface-soft)",
+                  color: "var(--ink-secondary)",
+                  fontSize: 12,
+                  lineHeight: 1.7,
+                  whiteSpace: "pre-wrap",
+                }}
+              >
+                {codeNote.snap.quote}
+              </div>
+              <textarea
+                className="quick-note-text"
+                style={{ minHeight: 140, flex: "none" }}
+                autoFocus
+                aria-label="选区评注"
+                placeholder="写下这一段的理解、疑问或推导线索…"
+                value={codeNote.text}
+                disabled={codeNoteBusy}
+                onChange={(event) => setCodeNote({ ...codeNote, text: event.target.value })}
+              />
+              <p className="quick-note-hint">按 ⌘↵ 保存 · Esc 取消</p>
+            </div>
+            <div className="quick-note-footer">
+              <button type="button" className="btn-ghost" onClick={closeCodeNote} disabled={codeNoteBusy}>取消</button>
+              <button type="button" className="btn-primary" onClick={() => void saveCodeNote()} disabled={codeNoteBusy || !codeNote.text.trim()}>
+                {codeNoteBusy ? "保存中…" : "保存到笔记"}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
       {codeSel && (
         <SelectionToolbar

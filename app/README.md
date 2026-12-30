@@ -9,7 +9,15 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.46（2026-12-30）
+## 当前版本：v0.13.47（2026-12-30）
+
+### CAS 源码模式选区工具栏修复（v0.13.47）
+
+- 源码模式（含 CAS 围栏）选中文字后，工具条的「高亮」现在会立即在 CodeMirror 中显示，不再只静默写入 `.rfhl.json`。新增源码高亮装饰（`codeHighlightsField` / `codeHighlightsPlugin`，`cm-rf-hl`），载入或切换文档时从 sidecar 恢复；带 `code: true` 的引文允许进入 `pre/code` 匹配，`1+1` 等短选区也不再被旧的 4 字门槛忽略，渲染编辑视图同步看到同一份高亮。
+- 「加笔记」不再调用 Tauri/WKWebView 不支持的 `window.prompt`，改为应用内对话框（可滚动引文预览、评注输入、⌘↵ 保存、Esc 取消）；确认后写阅读笔记并提示「已写入阅读笔记」。
+- 回归：Playwright mock 验证 8 色高亮、源码选区渲染颜色/对比度、短引文 `1+1`、渲染编辑回显、加笔记弹窗、问 AI 预填与复制引用，全程无 pageerror；`tsc --noEmit`、`npm run test:math`、`npm run build`、Rust `434 passed / 17 ignored` 通过；`npm run tauri build` 成功（30.85 MiB），v0.13.47 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.46（2026-12-30）
 
 ### 设置拆分、CAS 输出直角、停靠坞速记与新建 Markdown（v0.13.46）
 

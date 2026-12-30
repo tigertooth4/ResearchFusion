@@ -27,6 +27,8 @@ export interface FusionQuote {
   ok?: boolean;
   /** 新式选区定位：正文可见偏移 + 语义公式子串；旧 Zotero 引文没有该字段。 */
   locator?: HighlightLocator;
+  /** 来源是源码模式选区：允许高亮出现在 pre/code 内，短引文也按原文匹配。 */
+  code?: boolean;
 }
 
 export interface FusionReport {
@@ -131,7 +133,7 @@ export function parseAiNotes(text: string): FusionQuote[] {
 }
 
 /** 匹配归一化：去掉全部空白（吸收 PDF↔md 的换行/折行差异） */
-const normOf = (s: string): string => s.replace(/\s+/gu, "");
+export const normOf = (s: string): string => s.replace(/\s+/gu, "");
 
 /** quote 在 docText 中的命中次数（封顶 8 处，防退化） */
 export function countMatches(docText: string, quote: string): number {
@@ -227,9 +229,11 @@ export async function addHighlight(
   color = DEFAULT_HIGHLIGHT_COLOR,
   type = "高亮",
   locator?: HighlightLocator,
+  options?: { code?: boolean },
 ): Promise<boolean> {
   const q = quote.trim();
-  if (normOf(q).length < 4) return false;
+  const code = !!options?.code;
+  if (!q || (!code && normOf(q).length < 4)) return false;
   let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
   try {
     sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
@@ -242,12 +246,12 @@ export async function addHighlight(
     if (locator && h.locator) {
       return h.locator.start === locator.start && h.locator.end === locator.end && h.locator.textHash === locator.textHash;
     }
-    return normOf(h.quote) === normOf(q);
+    return normOf(h.quote) === normOf(q) && !!h.code === code;
   });
   if (duplicate) {
     return false;
   }
-  list.push({ quote: q, color, type, ok: true, ...(locator ? { locator } : {}) });
+  list.push({ quote: q, color, type, ok: true, ...(locator ? { locator } : {}), ...(code ? { code: true } : {}) });
   const out = {
     ...sidecar,
     version: sidecar.version ?? 1,
@@ -315,78 +319,86 @@ export function clearHighlights(container: HTMLElement): void {
 
 /**
  * 渲染后高亮注入：在容器 DOM 上按引文再匹配，包 <mark class="rf-hl">。
- * 跳过 pre/code/.katex（代码与公式不染色）；引文跨行内元素时按文本节点切段包裹。
- * 每次渲染重新执行（React 重注 innerHTML 会清掉旧 mark，不会累积）。
+ * 普通引文跳过 pre/code/.katex（代码与公式不染色）；只有源码选区产生的 code 高亮
+ * 才纳入代码块文本。引文跨行内元素时按文本节点切段包裹。每次渲染重新执行。
  */
 export function applyHighlights(container: HTMLElement, highlights: FusionQuote[]): void {
   const items = highlights
     .filter((h) => !h.locator)
-    .map((h) => ({ norm: normOf(h.quote), color: h.color || DEFAULT_HIGHLIGHT_COLOR, quote: h.quote }))
-    .filter((h) => h.norm.length >= 4);
+    .map((h) => ({ norm: normOf(h.quote), color: h.color || DEFAULT_HIGHLIGHT_COLOR, quote: h.quote, code: !!h.code }))
+    .filter((h) => h.norm.length >= (h.code ? 1 : 4));
   if (!container.isConnected) return;
   clearHighlights(container);
   if (!items.length) return;
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  let n: Node | null = null;
-  while ((n = walker.nextNode())) {
-    const p = (n as Text).parentElement;
-    if (!p || p.closest("script,style,pre,code,.katex,textarea")) continue;
-    nodes.push(n as Text);
-  }
-  if (!nodes.length) return;
-  // 全局归一化串 + normPos → {节点序号, 节点内偏移} 映射
-  let norm = "";
-  const map: { ni: number; off: number }[] = [];
-  for (let ni = 0; ni < nodes.length; ni++) {
-    const data = nodes[ni].data;
-    for (let off = 0; off < data.length; off++) {
-      if (/\s/.test(data[off])) continue;
-      norm += data[off];
-      map.push({ ni, off });
+  // 普通引文仍跳过代码块，避免 Zotero 引文误染代码；只有源码选区产生的 code 高亮
+  // 才把 pre/code 纳入文本索引，这样 `1+1` 或 fenced CAS 内的选段都可以真正显示。
+  const indexText = (includeCode: boolean) => {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let n: Node | null = null;
+    while ((n = walker.nextNode())) {
+      const p = (n as Text).parentElement;
+      if (!p || p.closest(includeCode ? "script,style,.katex,textarea" : "script,style,pre,code,.katex,textarea")) continue;
+      nodes.push(n as Text);
     }
-  }
-  if (!norm.length) return;
+    let norm = "";
+    const map: { node: Text; off: number }[] = [];
+    for (const node of nodes) {
+      const data = node.data;
+      for (let off = 0; off < data.length; off++) {
+        if (/\s/.test(data[off])) continue;
+        norm += data[off];
+        map.push({ node, off });
+      }
+    }
+    return { nodes, norm, map };
+  };
+  const base = indexText(false);
+  const withCode = items.some((it) => it.code) ? indexText(true) : null;
+  if (!base.norm.length && !withCode?.norm.length) return;
   // 收集命中区间（节点内 [s,e) 半开）；每条引文最多染 8 处
-  const perNode = new Map<number, { s: number; e: number; color: string; quote: string }[]>();
-  const addRange = (ni: number, s: number, e: number, color: string, quote: string) => {
-    if (e - s < 2) return;
-    const list = perNode.get(ni);
+  const perNode = new Map<Text, { s: number; e: number; color: string; quote: string }[]>();
+  const addRange = (node: Text, s: number, e: number, color: string, quote: string) => {
+    if (e - s < 1) return;
+    const list = perNode.get(node);
     if (list) list.push({ s, e, color, quote });
-    else perNode.set(ni, [{ s, e, color, quote }]);
+    else perNode.set(node, [{ s, e, color, quote }]);
   };
   for (const it of items) {
+    const idx = it.code && withCode ? withCode : base;
     let from = 0;
     for (let k = 0; k < 8; k++) {
-      const i = norm.indexOf(it.norm, from);
+      const i = idx.norm.indexOf(it.norm, from);
       if (i < 0) break;
-      const start = map[i];
-      const end = map[i + it.norm.length - 1];
-      if (start.ni === end.ni) {
-        addRange(start.ni, start.off, end.off + 1, it.color, it.quote);
+      const start = idx.map[i];
+      const end = idx.map[i + it.norm.length - 1];
+      if (start.node === end.node) {
+        addRange(start.node, start.off, end.off + 1, it.color, it.quote);
       } else {
         // 跨文本节点：按节点切成多段，逐段染色
         let cur = start;
-        while (cur.ni !== end.ni) {
-          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color, it.quote);
-          cur = { ni: cur.ni + 1, off: 0 };
+        let ni = idx.nodes.indexOf(cur.node);
+        while (cur.node !== end.node && ni >= 0) {
+          addRange(cur.node, cur.off, cur.node.data.length, it.color, it.quote);
+          ni += 1;
+          if (ni >= idx.nodes.length) break;
+          cur = { node: idx.nodes[ni], off: 0 };
         }
-        addRange(end.ni, 0, end.off + 1, it.color, it.quote);
+        addRange(end.node, 0, end.off + 1, it.color, it.quote);
       }
       from = i + it.norm.length;
     }
   }
   // 包裹：节点内按起点升序 + 重叠裁剪（不同引文命中交叠时保留先到的），倒序 splitText 包 mark
-  for (const [ni, rs] of perNode) {
+  for (const [text, rs] of perNode) {
     rs.sort((a, b) => a.s - b.s || b.e - a.e);
     let prevEnd = 0;
     const live: { s: number; e: number; color: string; quote: string }[] = [];
     for (const r of rs) {
       const s = Math.max(r.s, prevEnd);
-      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color, quote: r.quote });
+      if (r.e - s >= 1) live.push({ s, e: r.e, color: r.color, quote: r.quote });
       prevEnd = Math.max(prevEnd, r.e);
     }
-    const text = nodes[ni];
     for (let k = live.length - 1; k >= 0; k--) {
       const r = live[k];
       const mid = text.splitText(r.s);
