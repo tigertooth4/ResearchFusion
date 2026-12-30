@@ -9,7 +9,17 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.45（2026-12-30）
+## 当前版本：v0.13.46（2026-12-30）
+
+### 设置拆分、CAS 输出直角、停靠坞速记与新建 Markdown（v0.13.46）
+
+- 设置新增独立「Zotero」标签页（文献数据目录、Zotero Web API）；「WebDAV与同步」标签页保留 WebDAV 连接、OCR/LLM 与同步，标签和错误提示统一去掉「WebDAV 与同步」之间的空格。
+- `.md-preview .cas-block .cas-result`（含矩阵结果）不再继承 `.md-preview pre` 的圆角，输出框改为直角，与 TinyTalk 的紧凑代码卡保持一致。
+- 底部停靠坞新增「速记」弹窗：文字 / 语音 / 扫描三种模式，可切换项目；文字和语音保存为 `ideas/速记 MM-DD HH-mm-ss.md/速记 MM-DD HH-mm-ss.md` bundle，扫描复用现有手写导入与 OCR 管线（notes bundle）。保存后自动切换到所属项目并打开新稿。
+- 停靠坞新增「新建 Markdown」弹窗：五种类型入口（计算 computation、笔记 notes、想法 ideas、写作 writing、文献 literature），输入名称后以 `<名称>.md/<名称>.md` bundle 创建并打开。
+- 验证：`tsc --noEmit`、`npm run test:math`、`npm run build`、桌面 Rust `434 passed / 17 ignored` 通过；浏览器 mock 验证 Zotero 独立标签、无空格的 WebDAV 标签、速记跨项目创建并自动切换打开，以及新建 Markdown bundle 创建并打开，无 pageerror。`npm run tauri build` 成功（30.85 MiB），v0.13.46 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.45（2026-12-30）
 
 ### 相邻代码围栏不再吞并第二个块（v0.13.45）
 
@@ -42,7 +52,7 @@
 
 - 桌面侧栏的收藏文档/目录移到「最近」之后，作为始终可见的顶层分区；修复切换项目时树尚未加载就被误判为“已删除”导致收藏被清空的问题（加载完成守卫）。
 - 侧栏项目旁同步按钮仍选择“双向合并 / 以本地为准 / 以远端为准”，选完直接对全部项目同步；停靠坞同步按钮改为项目专用 popup（先选项目，再选三种方式之一）。右下角同步图标移除。
-- 原「WebDAV 同步」对话框整体嵌入 设置 →「WebDAV 与 同步」标签页：WebDAV 连接 → 同步 OCR/LLM → 全部项目/某项目同步；Zotero 配置收进折叠区。
+- 原「WebDAV 同步」对话框整体嵌入 设置 →「WebDAV与同步」标签页：WebDAV 连接 → 同步 OCR/LLM → 全部项目/某项目同步；Zotero 配置收进折叠区。
 - 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；浏览器 mock 验证收藏切换后保留 2 项、项目同步 popup 的 3 个模式/项目选择可用、右下角图标为 0、设置内嵌 `.sync-embedded` 正常且无 page error。
 
 ### 高亮覆盖层连续性与可读性修复（v0.13.41 / iOS v0.9.14）

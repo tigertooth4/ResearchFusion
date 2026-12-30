@@ -70,7 +70,7 @@ export default function ProjectSyncDialog({ projects, initialRoot, onClose, onPr
     const rootValue = project.root;
     const cfg = loadDavConfig();
     if (!cfg) {
-      setError("未配置 WebDAV：请先在 设置 → WebDAV 与 同步 填写地址、账号与密码");
+      setError("未配置 WebDAV：请先在 设置 → WebDAV与同步 填写地址、账号与密码");
       return;
     }
     const m = mode;

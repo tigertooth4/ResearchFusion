@@ -21,7 +21,7 @@ interface Props {
   onClose: () => void;
   /** 主题/配色即时预览：点主题或配色时回调（null 表示退出预览） */
   onPreviewTheme?: (theme: string | null, palette?: string | null) => void;
-  /** v0.13.42：WebDAV 与同步标签页内嵌的同步中心上下文（由 App 注入） */
+  /** v0.13.42：WebDAV与同步标签页内嵌的同步中心上下文（由 App 注入） */
   projects?: ProjectMeta[];
   activeProject?: ProjectMeta | null;
   initialTab?: TabId;
@@ -78,11 +78,18 @@ const TAB_ICONS: Record<string, React.ReactNode> = {
       <path d="M6 9.5h4M6 11.5h4" />
     </Svg>
   ),
-  // Zotero / WebDAV：云 + 上下箭头（同步）
+  // WebDAV：云 + 上下箭头（同步）
   sync: (
     <Svg>
       <path d="M4.5 12.5a2.8 2.8 0 0 1-.4-5.6A3.6 3.6 0 0 1 11 7.4a2.5 2.5 0 0 1-.5 5.1z" />
       <path d="M8 6.2v5.4M6.2 9.8L8 11.6l1.8-1.8" />
+    </Svg>
+  ),
+  // Zotero：翻开的书
+  zotero: (
+    <Svg>
+      <path d="M2.5 3.2h4.1c.8 0 1.4.6 1.4 1.4v8.2H3.7c-.7 0-1.2-.5-1.2-1.2z" />
+      <path d="M13.5 3.2H9.4c-.8 0-1.4.6-1.4 1.4v8.2h4.3c.7 0 1.2-.5 1.2-1.2z" />
     </Svg>
   ),
   // AI 服务：星芒（sparkles）
@@ -106,15 +113,16 @@ const TABS = [
   ["general", "常规"],
   ["theme", "主题"],
   ["convert", "文献转换"],
-  ["sync", "WebDAV 与 同步"],
+  ["sync", "WebDAV与同步"],
+  ["zotero", "Zotero"],
   ["ai", "AI 服务"],
   ["kernel", "内核"],
 ] as const;
 type TabId = (typeof TABS)[number][0];
 
 // secret=true 的输入框用密码样式遮蔽（Key/Token）；URL、模型名等明文显示，方便核对
-// v0.10.75：按标签页分组——ai = AI 服务页；sync = WebDAV 与同步页（存储仍统一在 apiKeys）
-const KEY_FIELDS: { key: keyof Preferences["apiKeys"]; label: string; placeholder: string; secret?: boolean; tab: "ai" | "sync" }[] = [
+// v0.10.75：按标签页分组——ai = AI 服务页；sync = WebDAV与同步页；zotero = Zotero 页（存储仍统一在 apiKeys）
+const KEY_FIELDS: { key: keyof Preferences["apiKeys"]; label: string; placeholder: string; secret?: boolean; tab: "ai" | "sync" | "zotero" }[] = [
   { key: "llmBaseUrl", label: "LLM Base URL", placeholder: "https://api.deepseek.com", tab: "ai" },
   { key: "llmApiKey", label: "LLM API Key", placeholder: "sk-…", secret: true, tab: "ai" },
   { key: "llmModel", label: "LLM 模型", placeholder: "deepseek-chat", tab: "ai" },
@@ -130,8 +138,8 @@ const KEY_FIELDS: { key: keyof Preferences["apiKeys"]; label: string; placeholde
   { key: "oxrApiKey", label: "SoMark OXR Key", placeholder: "sk-…（somark.cn/workbench/apikey 获取）", secret: true, tab: "ai" },
   { key: "googleCseKey", label: "Google CSE Key", placeholder: "AIza…", secret: true, tab: "ai" },
   { key: "googleCseCx", label: "Google CSE CX", placeholder: "搜索引擎 ID", tab: "ai" },
-  { key: "zoteroApiKey", label: "Zotero API Key", placeholder: "zotero.org → Settings → Feeds/API", secret: true, tab: "sync" },
-  { key: "zoteroUserId", label: "Zotero userID", placeholder: "留空自动解析", tab: "sync" },
+  { key: "zoteroApiKey", label: "Zotero API Key", placeholder: "zotero.org → Settings → Feeds/API", secret: true, tab: "zotero" },
+  { key: "zoteroUserId", label: "Zotero userID", placeholder: "留空自动解析", tab: "zotero" },
   { key: "webdavUrl", label: "WebDAV 地址", placeholder: "https://dav.jianguoyun.com/dav/", tab: "sync" },
   { key: "webdavUser", label: "WebDAV 账号", placeholder: "坚果云邮箱", tab: "sync" },
   { key: "webdavPass", label: "WebDAV 密码", placeholder: "坚果云第三方应用密码", secret: true, tab: "sync" },
@@ -445,7 +453,7 @@ export default function SettingsDialog({
                   关闭后跳过 LLM 核查与一键修复；环境识别与引用对账不受影响
                 </label>
               </section>
-              {/* v0.10.75：Zotero/WebDAV 迁至独立「Zotero / WebDAV」标签页 */}
+              {/* v0.13.46：Zotero 与 WebDAV 已拆成独立设置标签页 */}
             </>
           )}
 
@@ -994,42 +1002,47 @@ export default function SettingsDialog({
                 onSettingsPulled={onSyncSettingsPulled}
                 getHoldPaths={getSyncHoldPaths}
               />
-              <details className="mb-3">
-                <summary className="cursor-pointer text-[13px] font-medium">Zotero 文献库设置（可选）</summary>
-                <section className="mt-3">
-                  <h3 className="mb-2 text-[13px] font-medium">文献（Zotero）</h3>
-                  <label className="flex items-center gap-2">
-                    <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>数据目录</span>
-                    <input
-                      className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
-                      style={{ borderColor: "var(--hairline)" }}
-                      placeholder="~/Zotero"
-                      value={draft.zoteroDir}
-                      onChange={(e) => setDraft({ ...draft, zoteroDir: e.target.value.trim() })}
-                    />
-                  </label>
-                </section>
-                <section className="mt-3">
-                  <h3 className="mb-2 text-[13px] font-medium">Zotero Web API（iPad 等读不到本地库时用）</h3>
-                  <div className="grid grid-cols-1 gap-2">
-                    {KEY_FIELDS.filter((f) => f.tab === "sync" && f.key.startsWith("zotero")).map((f) => (
-                      <label key={f.key} className="flex items-center gap-2">
-                        <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>{f.label}</span>
-                        <input
-                          className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
-                          style={{ borderColor: "var(--hairline)" }}
-                          type={f.secret ? "password" : "text"}
-                          placeholder={f.placeholder}
-                          value={draft.apiKeys[f.key] ?? ""}
-                          onChange={(e) =>
-                            setDraft({ ...draft, apiKeys: { ...draft.apiKeys, [f.key]: e.target.value.trim() } })
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </section>
-              </details>
+            </>
+          )}
+
+          {tab === "zotero" && (
+            <>
+              <section>
+                <h3 className="mb-2 text-[13px] font-medium">文献（Zotero）</h3>
+                <label className="flex items-center gap-2">
+                  <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>数据目录</span>
+                  <input
+                    className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+                    style={{ borderColor: "var(--hairline)" }}
+                    placeholder="~/Zotero"
+                    value={draft.zoteroDir}
+                    onChange={(e) => setDraft({ ...draft, zoteroDir: e.target.value.trim() })}
+                  />
+                </label>
+              </section>
+              <section className="mt-4">
+                <h3 className="mb-2 text-[13px] font-medium">Zotero Web API（iPad 等读不到本地库时用）</h3>
+                <div className="grid grid-cols-1 gap-2">
+                  {KEY_FIELDS.filter((f) => f.tab === "zotero").map((f) => (
+                    <label key={f.key} className="flex items-center gap-2">
+                      <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>{f.label}</span>
+                      <input
+                        className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+                        style={{ borderColor: "var(--hairline)" }}
+                        type={f.secret ? "password" : "text"}
+                        placeholder={f.placeholder}
+                        value={draft.apiKeys[f.key] ?? ""}
+                        onChange={(e) =>
+                          setDraft({ ...draft, apiKeys: { ...draft.apiKeys, [f.key]: e.target.value.trim() } })
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+              </section>
+              <p className="mt-3 text-[11px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
+                数据目录用于读取本地 Zotero 文献库；iPad 等读不到本地库的设备可填写 Zotero Web API。
+              </p>
             </>
           )}
           </div>

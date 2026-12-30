@@ -27,6 +27,8 @@ import { runProjectFusion } from "../lib/fusion";
 import type { FsItem, PdfEngine, ProjectMeta } from "../lib/types";
 import TablerIcon from "./TablerIcon";
 import FileTypeIcon from "./FileTypeIcon";
+import QuickNoteDialog from "./QuickNoteDialog";
+import NewMarkdownDialog from "./NewMarkdownDialog";
 import type { SyncAutoMode } from "./SyncDialog";
 import { tablerName, tablerValue } from "../lib/projectAppearance";
 // v0.12.7：收藏存储抽到 lib/favorites——画廊标题栏 ☆ 与侧栏「收藏页面」读写同一份，
@@ -467,6 +469,8 @@ export default function Sidebar(props: Props) {
   const [renameValue, setRenameValue] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<SidebarCollapsed>(loadSidebarCollapsed);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const [newMarkdownOpen, setNewMarkdownOpen] = useState(false);
 
   const toggleSection = (section: SidebarSection) => {
     setCollapsedSections((current) => {
@@ -1270,6 +1274,19 @@ export default function Sidebar(props: Props) {
           >
             <BotMessageSquare size={16} strokeWidth={1.8} aria-hidden />
           </button>
+          {/* v0.13.46：桌面停靠坞补齐 iOS 的速记 / 新建 Markdown 入口。 */}
+          <button className="notion-tool-button" title="速记：新建文字、语音或扫描笔记" aria-label="速记" onClick={() => setQuickNoteOpen(true)}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z" />
+            </svg>
+          </button>
+          <button className="notion-tool-button" title="新建 Markdown：选择类型，以 bundle 形式创建" aria-label="新建 Markdown" onClick={() => setNewMarkdownOpen(true)}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6M9 15h6M12 12v6" />
+            </svg>
+          </button>
           {/* v0.11.94：项目根目录画廊（列表/卡片两种显示） */}
           <button className="notion-tool-button" title="打开项目画廊（根目录的列表/卡片视图）" onClick={() => onOpenGallery("")}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
@@ -1340,14 +1357,46 @@ export default function Sidebar(props: Props) {
       )
     : null;
 
+  const openCreatedFromDock = (root: string, rel: string) => {
+    if (root !== activeRoot) onSelect(root);
+    onMutate();
+    onOpenFile(rel);
+  };
+
+  const dockDialogs = (
+    <>
+      {quickNoteOpen && activeRoot && (
+        <QuickNoteDialog
+          projects={projects}
+          initialRoot={activeRoot}
+          onClose={() => setQuickNoteOpen(false)}
+          onCreated={openCreatedFromDock}
+          onMutate={onMutate}
+          onInfo={onInfo}
+          onError={onError}
+        />
+      )}
+      {newMarkdownOpen && activeRoot && (
+        <NewMarkdownDialog
+          projects={projects}
+          initialRoot={activeRoot}
+          onClose={() => setNewMarkdownOpen(false)}
+          onCreated={openCreatedFromDock}
+          onMutate={onMutate}
+        />
+      )}
+    </>
+  );
+
   // 收起时仍返回停靠坞 portal（createPortal 只是元素，不进返回树就不挂载）——
   // 侧栏可以收，工具入口不能丢
-  if (collapsed) return <>{toolsDock}</>;
+  if (collapsed) return <>{toolsDock}{dockDialogs}</>;
 
   return (
     <aside className="notion-sidebar" aria-label="项目导航">
       {/* v0.11.68：项目工具悬浮停靠坞（实际渲染到 App 主栏底部） */}
       {toolsDock}
+      {dockDialogs}
       <div className="notion-sidebar-top">
         <div className="notion-brand-mark" role="img" aria-label="ResearchFusion">RF</div>
         <button

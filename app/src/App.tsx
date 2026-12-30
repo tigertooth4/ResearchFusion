@@ -426,7 +426,7 @@ export default function App() {
     const manual = trigger === "manual";
     const cfg = loadDavConfig();
     if (!cfg) {
-      if (manual) setError("未配置 WebDAV：请在 设置 → Zotero / WebDAV 填写地址、账号与第三方应用密码");
+      if (manual) setError("未配置 WebDAV：请在 设置 → WebDAV与同步 填写地址、账号与第三方应用密码");
       return false;
     }
     lastSyncAttemptRef.current.set(root, Date.now());
@@ -1189,7 +1189,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
-        { id: "webdav", label: "WebDAV 与同步设置…", run: () => setSettingsOpen(true) },
+        { id: "webdav", label: "WebDAV与同步设置…", run: () => setSettingsOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
         activeRoot
           ? {
@@ -1425,7 +1425,7 @@ export default function App() {
           onOpenProject={() => void openProject()}
           onSyncAll={(mode) => {
             const cfg = loadDavConfig();
-            if (!cfg) { setError("未配置 WebDAV：请先在 设置 → WebDAV 与 同步 填写地址、账号与密码"); return; }
+            if (!cfg) { setError("未配置 WebDAV：请先在 设置 → WebDAV与同步 填写地址、账号与密码"); return; }
             void (async () => {
               setInfo(`开始对全部项目同步（${mode === "merge" ? "双向合并" : mode === "local" ? "以本地为准" : "以远端为准"}）…`);
               try {

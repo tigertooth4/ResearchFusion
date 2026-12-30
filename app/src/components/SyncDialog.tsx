@@ -30,7 +30,7 @@ export interface SyncDialogProps {
   prefs: Preferences;
   /** 从项目分区的「同步全部项目」菜单打开时，自动执行所选方式。 */
   autoMode?: SyncAutoMode | null;
-  /** 嵌入 设置 → WebDAV 与 同步 标签页：去掉固定定位弹层与自己的头部/底部。 */
+  /** 嵌入 设置 → WebDAV与同步 标签页：去掉固定定位弹层与自己的头部/底部。 */
   embedded?: boolean;
   /** 嵌入时默认选中的项目（"" = 全部项目）。 */
   initialTargetRoot?: string;
@@ -532,7 +532,7 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
         <div className="sync-dialog-body">
           {!cfg && (
             <div className="sync-warning">
-              尚未配置 WebDAV。请先在 设置 → WebDAV 与 同步 填写地址、账号和第三方应用密码。
+              尚未配置 WebDAV。请先在 设置 → WebDAV与同步 填写地址、账号和第三方应用密码。
             </div>
           )}
 
