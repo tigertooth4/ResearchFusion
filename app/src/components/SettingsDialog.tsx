@@ -12,7 +12,8 @@ import {
 import { KERNELS } from "../lib/kernels";
 import { EDITOR_THEMES, FONT_SIZES, FONT_STACKS, getEditorTheme, getFontStack, noteFontCss, NOTE_FONTS, resolveThemeCodeBg, resolveThemeColors, resolveThemeSyntax } from "../lib/editorThemes";
 import { applyAppearance } from "../lib/settings";
-import type { PdfEngine, PdfEngineStatus, Preferences } from "../lib/types";
+import type { PdfEngine, PdfEngineStatus, Preferences, ProjectMeta } from "../lib/types";
+import SyncDialog from "./SyncDialog";
 
 interface Props {
   prefs: Preferences;
@@ -20,6 +21,14 @@ interface Props {
   onClose: () => void;
   /** 主题/配色即时预览：点主题或配色时回调（null 表示退出预览） */
   onPreviewTheme?: (theme: string | null, palette?: string | null) => void;
+  /** v0.13.42：WebDAV 与同步标签页内嵌的同步中心上下文（由 App 注入） */
+  projects?: ProjectMeta[];
+  activeProject?: ProjectMeta | null;
+  initialTab?: TabId;
+  onSyncProjectApplied?: (root: string, pulled: string[]) => void;
+  onSyncProjectImported?: (meta: ProjectMeta) => void;
+  onSyncSettingsPulled?: (next: Preferences) => void;
+  getSyncHoldPaths?: (root: string) => string[];
 }
 
 // —— 标签页图标（v0.10.75）：与文件树同一手绘风格——
@@ -97,14 +106,14 @@ const TABS = [
   ["general", "常规"],
   ["theme", "主题"],
   ["convert", "文献转换"],
-  ["sync", "Zotero / WebDAV"],
+  ["sync", "WebDAV 与 同步"],
   ["ai", "AI 服务"],
   ["kernel", "内核"],
 ] as const;
 type TabId = (typeof TABS)[number][0];
 
 // secret=true 的输入框用密码样式遮蔽（Key/Token）；URL、模型名等明文显示，方便核对
-// v0.10.75：按标签页分组——ai = AI 服务页；sync = Zotero / WebDAV 页（存储仍统一在 apiKeys）
+// v0.10.75：按标签页分组——ai = AI 服务页；sync = WebDAV 与同步页（存储仍统一在 apiKeys）
 const KEY_FIELDS: { key: keyof Preferences["apiKeys"]; label: string; placeholder: string; secret?: boolean; tab: "ai" | "sync" }[] = [
   { key: "llmBaseUrl", label: "LLM Base URL", placeholder: "https://api.deepseek.com", tab: "ai" },
   { key: "llmApiKey", label: "LLM API Key", placeholder: "sk-…", secret: true, tab: "ai" },
@@ -128,8 +137,12 @@ const KEY_FIELDS: { key: keyof Preferences["apiKeys"]; label: string; placeholde
   { key: "webdavPass", label: "WebDAV 密码", placeholder: "坚果云第三方应用密码", secret: true, tab: "sync" },
 ];
 
-export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme }: Props) {
-  const [tab, setTab] = useState<TabId>("general");
+export default function SettingsDialog({
+  prefs, onSave, onClose, onPreviewTheme, projects = [], activeProject = null, initialTab = "general",
+  onSyncProjectApplied = () => {}, onSyncProjectImported = () => {}, onSyncSettingsPulled = () => {},
+  getSyncHoldPaths,
+}: Props) {
+  const [tab, setTab] = useState<TabId>(initialTab);
   const [draft, setDraft] = useState<Preferences>(structuredClone(prefs));
   const [engineSt, setEngineSt] = useState<PdfEngineStatus | null>(null);
   const [checking, setChecking] = useState(false);
@@ -942,24 +955,9 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
           {tab === "sync" && (
             <>
               <section>
-                <h3 className="mb-2 text-[13px] font-medium">文献（Zotero）</h3>
-                <label className="flex items-center gap-2">
-                  <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>
-                    数据目录
-                  </span>
-                  <input
-                    className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
-                    style={{ borderColor: "var(--hairline)" }}
-                    placeholder="~/Zotero"
-                    value={draft.zoteroDir}
-                    onChange={(e) => setDraft({ ...draft, zoteroDir: e.target.value.trim() })}
-                  />
-                </label>
-              </section>
-              <section>
-                <h3 className="mb-2 text-[13px] font-medium">Zotero Web API（iPad 等读不到本地库时用）</h3>
+                <h3 className="mb-2 text-[13px] font-medium">WebDAV 连接</h3>
                 <div className="grid grid-cols-1 gap-2">
-                  {KEY_FIELDS.filter((f) => f.tab === "sync").map((f) => (
+                  {KEY_FIELDS.filter((f) => f.tab === "sync" && f.key.startsWith("webdav")).map((f) => (
                     <label key={f.key} className="flex items-center gap-2">
                       <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>
                         {f.label}
@@ -981,11 +979,57 @@ export default function SettingsDialog({ prefs, onSave, onClose, onPreviewTheme 
                   ))}
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-                  WebDAV 用于项目目录同步（双向合并 / 以本地为准 / 以远端为准）与 OCR / LLM 设置同步；
-                  点击右下角 WebDAV 图标打开同步中心。远端项目目录自动使用{" "}
-                  <code>ResearchFusion/&lt;项目名&gt;/</code> 前缀。
+                  WebDAV 用于项目目录同步（双向合并 / 以本地为准 / 以远端为准）与 OCR / LLM 设置同步。
+                  远端项目目录自动使用 <code>ResearchFusion/&lt;项目名&gt;/</code> 前缀。
                 </p>
               </section>
+              <SyncDialog
+                embedded
+                projects={projects}
+                project={activeProject}
+                prefs={draft}
+                onClose={() => {}}
+                onProjectApplied={onSyncProjectApplied}
+                onProjectImported={onSyncProjectImported}
+                onSettingsPulled={onSyncSettingsPulled}
+                getHoldPaths={getSyncHoldPaths}
+              />
+              <details className="mb-3">
+                <summary className="cursor-pointer text-[13px] font-medium">Zotero 文献库设置（可选）</summary>
+                <section className="mt-3">
+                  <h3 className="mb-2 text-[13px] font-medium">文献（Zotero）</h3>
+                  <label className="flex items-center gap-2">
+                    <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>数据目录</span>
+                    <input
+                      className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+                      style={{ borderColor: "var(--hairline)" }}
+                      placeholder="~/Zotero"
+                      value={draft.zoteroDir}
+                      onChange={(e) => setDraft({ ...draft, zoteroDir: e.target.value.trim() })}
+                    />
+                  </label>
+                </section>
+                <section className="mt-3">
+                  <h3 className="mb-2 text-[13px] font-medium">Zotero Web API（iPad 等读不到本地库时用）</h3>
+                  <div className="grid grid-cols-1 gap-2">
+                    {KEY_FIELDS.filter((f) => f.tab === "sync" && f.key.startsWith("zotero")).map((f) => (
+                      <label key={f.key} className="flex items-center gap-2">
+                        <span className="w-32 shrink-0 text-xs" style={{ color: "var(--ink-secondary)" }}>{f.label}</span>
+                        <input
+                          className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+                          style={{ borderColor: "var(--hairline)" }}
+                          type={f.secret ? "password" : "text"}
+                          placeholder={f.placeholder}
+                          value={draft.apiKeys[f.key] ?? ""}
+                          onChange={(e) =>
+                            setDraft({ ...draft, apiKeys: { ...draft.apiKeys, [f.key]: e.target.value.trim() } })
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </section>
+              </details>
             </>
           )}
           </div>

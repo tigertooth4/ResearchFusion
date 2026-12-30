@@ -39,6 +39,32 @@ function loadShowHidden(): boolean {
   return localStorage.getItem(SHOW_HIDDEN_KEY) === "1";
 }
 
+/** v0.13.43：侧栏「收藏 / 最近 / 全部项目」三个分区可点击标题折叠。 */
+const SIDEBAR_SECTIONS_KEY = "researchfusion.sidebar.sections.v1";
+type SidebarSection = "favorites" | "recent" | "projects";
+type SidebarCollapsed = Record<SidebarSection, boolean>;
+const DEFAULT_SIDEBAR_COLLAPSED: SidebarCollapsed = { favorites: false, recent: false, projects: false };
+function loadSidebarCollapsed(): SidebarCollapsed {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_SECTIONS_KEY) ?? "{}") as Record<string, unknown>;
+    return {
+      favorites: raw.favorites === true,
+      recent: raw.recent === true,
+      projects: raw.projects === true,
+    };
+  } catch {
+    return { ...DEFAULT_SIDEBAR_COLLAPSED };
+  }
+}
+
+function SidebarCaret({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg className="notion-sidebar-caret" viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={collapsed ? "m6 3.5 4.5 4.5L6 12.5" : "m3.5 6 4.5 4.5L12.5 6"} />
+    </svg>
+  );
+}
+
 /** v0.12.8：最近行按「文档所属类型」出图标（与 iOS v0.8.2 同口径）：
  *  文献用书、笔记用笔记本，其余按扩展名。 */
 function recentGlyph(rel: string) {
@@ -410,6 +436,9 @@ export default function Sidebar(props: Props) {
     onToggleAi,
   } = props;
   const [trees, setTrees] = useState<Record<string, FsItem[]>>({});
+  // 首次切到某个项目时 trees 仍是空数组；收藏清理必须等该项目的树真正加载后才运行，
+  // 否则会把“尚未加载”误当成“文件都已删除”，清空全部收藏。
+  const [loadedTrees, setLoadedTrees] = useState<Record<string, boolean>>({});
   const tree = activeRoot ? (trees[activeRoot] ?? []) : [];
   const [favAll, setFavAll] = useState<Record<string, string[]>>(loadFavs);
   const favorites = activeRoot ? (favAll[activeRoot] ?? []) : [];
@@ -426,10 +455,19 @@ export default function Sidebar(props: Props) {
   const [renamingRoot, setRenamingRoot] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
+  const [collapsedSections, setCollapsedSections] = useState<SidebarCollapsed>(loadSidebarCollapsed);
 
-  const toggleFav = (rel: string) => {
-    if (!activeRoot) return;
-    const all = toggleFavIn(favAll, activeRoot, rel);
+  const toggleSection = (section: SidebarSection) => {
+    setCollapsedSections((current) => {
+      const next = { ...current, [section]: !current[section] };
+      try { localStorage.setItem(SIDEBAR_SECTIONS_KEY, JSON.stringify(next)); } catch { /* 私密模式 */ }
+      return next;
+    });
+  };
+
+  const toggleFav = (rel: string, root: string | null = activeRoot) => {
+    if (!root) return;
+    const all = toggleFavIn(favAll, root, rel);
     setFavAll(all);
     saveFavs(all);
     notifyFavsChanged();
@@ -493,12 +531,41 @@ export default function Sidebar(props: Props) {
     if (!activeRoot) return;
     let dead = false;
     projList(activeRoot, showHidden).then((t) => {
-      if (!dead) setTrees((current) => ({ ...current, [activeRoot]: t }));
+      if (!dead) {
+        setTrees((current) => ({ ...current, [activeRoot]: t }));
+        setLoadedTrees((current) => ({ ...current, [activeRoot]: true }));
+      }
     });
     return () => {
       dead = true;
     };
   }, [activeRoot, refreshTree, showHidden]);
+
+  // v0.13.43：收藏跨项目聚合显示。非当前项目的收藏目录类型尚未在本机树中，
+  // 按收藏所属项目补读目录树，避免把目录收藏误当文件打开。
+  useEffect(() => {
+    const missing = Object.keys(favAll).filter(
+      (root) => projects.some((p) => p.root === root) && !(root in trees),
+    );
+    if (missing.length === 0) return;
+    let dead = false;
+    Promise.all(missing.map((root) => projList(root, showHidden).then((items) => [root, items] as const)))
+      .then((loaded) => {
+        if (dead) return;
+        setTrees((current) => {
+          const next = { ...current };
+          for (const [root, items] of loaded) next[root] = items;
+          return next;
+        });
+        setLoadedTrees((current) => {
+          const next = { ...current };
+          for (const [root] of loaded) next[root] = true;
+          return next;
+        });
+      })
+      .catch(() => { /* 单个项目不可读时不阻塞侧栏 */ });
+    return () => { dead = true; };
+  }, [favAll, projects, trees, showHidden, refreshTree]);
 
   useEffect(() => {
     const expandedRoots = activeRoot && expandedProjectRoot === activeRoot ? [activeRoot] : [];
@@ -668,18 +735,28 @@ export default function Sidebar(props: Props) {
   };
 
   // 收藏清理：磁盘上已删除的条目自动移出收藏（树刷新时校验；v0.12.7 起收藏可以是目录）
-  const dirRels = useMemo(() => {
-    const s = new Set<string>();
-    const walk = (items: FsItem[]) => {
-      for (const it of items) {
-        if (it.kind === "dir") { s.add(it.rel); walk(it.children ?? []); }
-      }
-    };
-    walk(tree);
-    return s;
-  }, [tree]);
+  const dirRelsByRoot = useMemo(() => {
+    const out: Record<string, Set<string>> = {};
+    for (const [root, items] of Object.entries(trees)) {
+      const s = new Set<string>();
+      const walk = (nodes: FsItem[]) => {
+        for (const it of nodes) {
+          if (it.kind === "dir") { s.add(it.rel); walk(it.children ?? []); }
+        }
+      };
+      walk(items);
+      out[root] = s;
+    }
+    return out;
+  }, [trees]);
+  const dirRels = useMemo(
+    () => (activeRoot ? dirRelsByRoot[activeRoot] ?? new Set<string>() : new Set<string>()),
+    [dirRelsByRoot, activeRoot],
+  );
   useEffect(() => {
-    if (!activeRoot || favorites.length === 0) return;
+    // v0.13.42：项目刚切过来时 tree 还是空数组（projList 尚未返回），不能拿它做
+    // “收藏是否还存在”的判断，否则会误删当前项目的所有收藏。
+    if (!activeRoot || favorites.length === 0 || !loadedTrees[activeRoot]) return;
     const exist = new Set<string>();
     const walk = (items: FsItem[]) => {
       for (const it of items) {
@@ -696,7 +773,7 @@ export default function Sidebar(props: Props) {
       saveFavs(all);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, activeRoot]);
+  }, [tree, activeRoot, loadedTrees]);
 
   // v0.11.0/0.11.1：增强产物命名 .enhanced.png（彩色）/ .ink.png（笔迹）/ .clean.png（灰度），都不再作为源图出现
   const isImageFile = (name: string) => /\.(png|jpe?g)$/i.test(name) && !/\.(clean|enhanced|ink)\.png$/i.test(name);
@@ -793,28 +870,98 @@ export default function Sidebar(props: Props) {
   const visibleProjects = projects.filter((project) =>
     project.name.toLowerCase().includes(projectQuery.trim().toLowerCase()),
   );
+  const visibleRecent = recentFiles.filter((f) => projects.some((p) => p.root === f.root));
+  const favoriteRows = Object.entries(favAll).flatMap(([root, rels]) => {
+    const project = projects.find((p) => p.root === root);
+    if (!project) return [];
+    return rels.map((rel) => ({
+      root,
+      rel,
+      projectName: project.name,
+      isDir: dirRelsByRoot[root]?.has(rel) ?? false,
+    }));
+  });
 
-  const renderProjectActions = () => (
-    <div className="notion-project-tree">
-      {/* v0.11.79：最爱项目区挪到侧栏顶层（最近之后、项目之前），不再嵌在项目树里 */}
-      {favorites.length > 0 && (
-        <div className="notion-sidebar-section">
-          <p className="notion-sidebar-label">收藏</p>
-          {favorites.map((rel) => (
-            <div key={rel} className="notion-nav-row group">
+  const favoritesSection = (
+    <div className="notion-sidebar-section">
+      <button
+        type="button"
+        className="notion-sidebar-label notion-sidebar-collapse"
+        aria-expanded={!collapsedSections.favorites}
+        aria-controls="notion-sidebar-favorites"
+        onClick={() => toggleSection("favorites")}
+      >
+        <SidebarCaret collapsed={collapsedSections.favorites} />
+        收藏
+      </button>
+      {!collapsedSections.favorites && (
+        <div id="notion-sidebar-favorites">
+          {favoriteRows.length === 0 ? (
+            <p className="notion-sidebar-empty">给文档或目录点 ☆ 后可在这里快速打开</p>
+          ) : favoriteRows.map((row) => (
+            <div key={`${row.root}::${row.rel}`} className="notion-nav-row group">
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                onClick={() => (dirRels.has(rel) ? onOpenGallery(rel) : onOpenFile(rel))}
-                title={rel}
+                onClick={() => {
+                  if (row.root !== activeRoot) onSelect(row.root);
+                  if (row.isDir) onOpenGallery(row.rel); else onOpenFile(row.rel);
+                }}
+                title={`${row.root}/${row.rel}`}
               >
-                <span className="text-[var(--ink-tertiary)]">{dirRels.has(rel) ? "▸" : "☆"}</span>
-                <span className="truncate">{rel.split("/").pop()}</span>
+                <span className="text-[var(--ink-tertiary)]">{row.isDir ? "▸" : "☆"}</span>
+                <span className="truncate">{row.rel.split("/").pop()}</span>
+                <span className="ml-auto max-w-[45%] shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
+                  {row.projectName}
+                </span>
               </button>
-              <button className="notion-row-action" title="取消收藏" onClick={() => toggleFav(rel)}>×</button>
+              <button className="notion-row-action" title="取消收藏" onClick={() => toggleFav(row.rel, row.root)}>×</button>
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+
+  const recentSection = (
+    <div className="notion-sidebar-section">
+      <button
+        type="button"
+        className="notion-sidebar-label notion-sidebar-collapse"
+        aria-expanded={!collapsedSections.recent}
+        aria-controls="notion-sidebar-recent"
+        onClick={() => toggleSection("recent")}
+      >
+        <SidebarCaret collapsed={collapsedSections.recent} />
+        最近
+      </button>
+      {!collapsedSections.recent && (
+        <div id="notion-sidebar-recent">
+          {visibleRecent.length === 0 ? (
+            <p className="notion-sidebar-empty">最近打开的 5 个文件会保留在这里</p>
+          ) : visibleRecent.map((f) => (
+            <button
+              key={`${f.root}::${f.rel}`}
+              className="notion-nav-row"
+              title={`${f.root}/${f.rel}`}
+              onClick={() => {
+                if (f.root !== activeRoot) onSelect(f.root);
+                onOpenFile(f.rel);
+              }}
+            >
+              <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}>{recentGlyph(f.rel)}</span>
+              <span className="min-w-0 flex-1 truncate text-left">{f.rel.split("/").pop()}</span>
+              <span className="ml-1 shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
+                {projects.find((p) => p.root === f.root)?.name}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderProjectActions = () => (
+    <div className="notion-project-tree">
       {/* v0.11.68：库内搜索框与工具条均已挪走（搜索框撤除，工具条悬浮停靠主栏底部） */}
       {editing && (editing.mode === "newFile" || editing.mode === "newDir") && editing.rel === "" && (
         <div style={{ paddingLeft: 22, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}>
@@ -1061,7 +1208,7 @@ export default function Sidebar(props: Props) {
           {/* v0.12.39：无感同步——检查/执行/快照期间图标旋转；不阻塞编辑，点击立即排队一轮安全同步 */}
           <button
             className={`notion-tool-button${syncBusy ? " is-spinning" : ""}`}
-            title={syncBusy ? "正在后台同步…（点击可排队再检查一轮）" : "立即检查并同步（只自动无歧义方向，不阻塞其他操作）"}
+            title={syncBusy ? "正在后台同步…（点击查看同步选项）" : "WebDAV 同步：选择项目与同步方式"}
             aria-busy={syncBusy}
             onClick={onBackgroundSync}
           >
@@ -1184,39 +1331,26 @@ export default function Sidebar(props: Props) {
       </div>
       <div className="notion-sidebar-scroll">
         {/* v0.11.71：Recent 改为最近访问的项目内文件（最多 5 个，跨项目；过滤已移除项目） */}
-        {(() => {
-          const visible = recentFiles.filter((f) => projects.some((p) => p.root === f.root));
-          if (visible.length === 0) return null;
-          return (
-            <div className="notion-sidebar-section">
-              <p className="notion-sidebar-label">最近</p>
-              {visible.map((f) => (
-                <button
-                  key={`${f.root}::${f.rel}`}
-                  className="notion-nav-row"
-                  title={`${f.root}/${f.rel}`}
-                  onClick={() => {
-                    if (f.root !== activeRoot) onSelect(f.root);
-                    onOpenFile(f.rel);
-                  }}
-                >
-                  <span className="notion-project-glyph" style={{ color: "var(--ink-tertiary)" }}>{recentGlyph(f.rel)}</span>
-                  <span className="min-w-0 flex-1 truncate text-left">{f.rel.split("/").pop()}</span>
-                  <span className="ml-1 shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
-                    {projects.find((p) => p.root === f.root)?.name}
-                  </span>
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+        {recentSection}
 
         {/* v0.12.8：「最爱」项目分区撤除（用户定案，与 iOS 两端统一）——项目星标仍可在
-            项目右键菜单设置，侧栏统一用「收藏」（文件/目录收藏）呈现。 */}
+            项目右键菜单设置，侧栏统一用「收藏」（文件/目录收藏）呈现。
+            v0.13.42：收藏原本误放在“展开项目”的 renderProjectActions 中，项目折叠时
+            会整个消失；挪到最近之后作为顶层分区，始终可见。 */}
+        {favoritesSection}
 
         <div className="notion-sidebar-section">
           <div className="notion-sidebar-heading">
-            <p className="notion-sidebar-label">项目</p>
+            <button
+              type="button"
+              className="notion-sidebar-label notion-sidebar-collapse"
+              aria-expanded={!collapsedSections.projects}
+              aria-controls="notion-sidebar-projects"
+              onClick={() => toggleSection("projects")}
+            >
+              <SidebarCaret collapsed={collapsedSections.projects} />
+              全部项目
+            </button>
             <div className="flex items-center gap-0.5">
               {/* v0.13.20：项目分区的同步按钮固定作用于全部项目；点按先选三种方式之一。 */}
               <button
@@ -1247,13 +1381,15 @@ export default function Sidebar(props: Props) {
               </button>
             </div>
           </div>
-          {projectQuery && (
-            <input className="native-field notion-project-filter" value={projectQuery} onChange={(event) => setProjectQuery(event.target.value)} placeholder="筛选项目…" aria-label="筛选项目" />
-          )}
-          {visibleProjects.length === 0 && (
-            <p className="px-2 py-3 text-xs text-[var(--ink-secondary)]">还没有项目。打开或新建一个研究课题吧。</p>
-          )}
-          {visibleProjects.map((project) => {
+          {!collapsedSections.projects && (
+            <div id="notion-sidebar-projects">
+              {projectQuery && (
+                <input className="native-field notion-project-filter" value={projectQuery} onChange={(event) => setProjectQuery(event.target.value)} placeholder="筛选项目…" aria-label="筛选项目" />
+              )}
+              {visibleProjects.length === 0 && (
+                <p className="px-2 py-3 text-xs text-[var(--ink-secondary)]">还没有项目。打开或新建一个研究课题吧。</p>
+              )}
+              {visibleProjects.map((project) => {
             const selected = project.root === activeRoot;
             const expanded = selected && expandedProjectRoot === project.root;
             return (
@@ -1301,7 +1437,9 @@ export default function Sidebar(props: Props) {
                 {expanded && selected && renderProjectActions()}
               </div>
             );
-          })}
+              })}
+            </div>
+          )}
         </div>
         {!isTauri && <p className="px-3 py-3 text-[11px] text-[var(--ink-tertiary)]">浏览器演示模式 · 文件操作在桌面应用中生效</p>}
 
@@ -1368,7 +1506,7 @@ export default function Sidebar(props: Props) {
       {projectMenu && (
         <div className="notion-menu fixed z-[70] min-w-[184px] py-1" style={{ left: projectMenu.x, top: projectMenu.y }} role="menu" onPointerDown={(event) => event.stopPropagation()}>
           <button className="notion-menu-item" onClick={() => { onRenameProject(projectMenu.project.root, projectMenu.project.name); setRenamingRoot(projectMenu.project.root); setRenameValue(projectMenu.project.name); setProjectMenu(null); }}>重命名</button>
-          <button className="notion-menu-item" onClick={() => { onToggleFavorite(projectMenu.project.root); setProjectMenu(null); }}>{projectMenu.project.favorite ? "取消最爱" : "设为最爱"}</button>
+          <button className="notion-menu-item" onClick={() => { onToggleFavorite(projectMenu.project.root); setProjectMenu(null); }}>{projectMenu.project.favorite ? "取消收藏" : "设为收藏"}</button>
           <button className="notion-menu-item" onClick={() => { onEditAppearance(projectMenu.project.root, "icon"); setProjectMenu(null); }}>图标与封面…</button>
           <button className="notion-menu-item" onClick={() => { navigator.clipboard.writeText(projectMenu.project.root).then(() => onInfo("已复制项目路径")).catch((e) => onError(String(e))); setProjectMenu(null); }}>复制项目路径</button>
           <div className="my-1 border-t border-[var(--border)]" />

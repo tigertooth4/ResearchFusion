@@ -39,15 +39,7 @@ export default function StatusBar({
   // 版本号构建时注入（vite define ← package.json），随每次发版自动更新
   const version = __APP_VERSION__;
   const pending = syncStatus?.pending ?? 0;
-  const syncTitle = syncBusy
-    ? "正在后台同步…（不阻塞编辑；点击打开同步中心）"
-    : syncStatus?.error
-      ? `上轮同步出错：${syncStatus.error}`
-      : pending > 0
-        ? `WebDAV：有 ${pending} 项需要你处理（冲突 / 删除未决 / 首次同步）——点击打开同步中心`
-        : syncStatus?.lastAt
-          ? `WebDAV：已同步检查 ${new Date(syncStatus.lastAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-          : "WebDAV 同步：选项与手动方向选择";
+
 
   useEffect(() => {
     if (!project || !isTauri) {
@@ -204,33 +196,6 @@ export default function StatusBar({
             aria-label="研究提案状态机看板"
           >
             研究看板
-          </button>
-        )}
-        {isTauri && (
-          <button
-            className={`btn-ghost flex h-6 w-6 items-center justify-center${syncBusy ? " is-spinning" : ""}`}
-            style={{ color: pending > 0 || syncStatus?.error ? "var(--rf-color-warning)" : "var(--ink-secondary)" }}
-            title={syncTitle}
-            onClick={onOpenSync}
-            aria-label={syncBusy ? "正在后台同步，打开 WebDAV 同步中心" : "打开 WebDAV 同步"}
-            aria-busy={syncBusy}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              width="13"
-              height="13"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden
-            >
-              <path d="M13.2 6.3A5.4 5.4 0 0 0 4 4.7" />
-              <path d="M3.6 1.9v2.9h2.9" />
-              <path d="M2.8 9.7a5.4 5.4 0 0 0 9.2 1.6" />
-              <path d="M12.4 14.1v-2.9H9.5" />
-            </svg>
           </button>
         )}
       </span>

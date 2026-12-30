@@ -7,8 +7,9 @@ import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import DirGallery from "./components/DirGallery";
 import StatusBar from "./components/StatusBar";
-import SyncDialog, { type SyncAutoMode } from "./components/SyncDialog";
+import ProjectSyncDialog from "./components/ProjectSyncDialog";
 import ProjectAppearanceDialog from "./components/ProjectAppearanceDialog";
+import { runAllManualSync, type ManualSyncMode } from "./lib/manualSync";
 
 import SettingsDialog from "./components/SettingsDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
@@ -122,9 +123,7 @@ export default function App() {
   /** v0.13.21：问 AI 改为停靠坞上方的气泡浮窗（不再占第三列）；对话状态随 ChatPanel 常驻保留。 */
   const [askAiOpen, setAskAiOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [syncOpen, setSyncOpen] = useState(false);
-  /** v0.13.20：侧栏「同步全部项目」菜单选中的方式；普通打开同步中心时为 null。 */
-  const [syncAutoMode, setSyncAutoMode] = useState<SyncAutoMode | null>(null);
+  const [projectSyncOpen, setProjectSyncOpen] = useState(false);
   const [proposalOpen, setProposalOpen] = useState(false);
   const [proposalCount, setProposalCount] = useState(0);
   /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
@@ -1190,7 +1189,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
-        { id: "webdav", label: "WebDAV 同步…", run: () => { setSyncAutoMode(null); setSyncOpen(true); } },
+        { id: "webdav", label: "WebDAV 与同步设置…", run: () => setSettingsOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
         activeRoot
           ? {
@@ -1284,6 +1283,15 @@ export default function App() {
           onSave={savePrefs}
           onClose={() => setSettingsOpen(false)}
           onPreviewTheme={(theme, palette) => setPreviewTheme(theme ? { theme, palette: palette ?? null } : null)}
+          projects={projects}
+          activeProject={active}
+          onSyncProjectApplied={(root, pulled) => refreshAfterPull(root, pulled)}
+          onSyncProjectImported={(meta) => {
+            setProjects((items) => items.some((item) => item.root === meta.root) ? items : [...items, meta]);
+            bumpTree();
+          }}
+          onSyncSettingsPulled={savePrefs}
+          getSyncHoldPaths={(root) => dirtyFilesRef.current[root] ?? []}
         />
       )}
       {zoteroOpen && active && (
@@ -1324,20 +1332,12 @@ export default function App() {
         );
       })()}
 
-      {syncOpen && (
-        <SyncDialog
-          project={active}
-          prefs={prefs}
-          autoMode={syncAutoMode}
-          onClose={() => { setSyncOpen(false); setSyncAutoMode(null); }}
+      {projectSyncOpen && (
+        <ProjectSyncDialog
           projects={projects}
+          initialRoot={activeRoot ?? ""}
+          onClose={() => setProjectSyncOpen(false)}
           onProjectApplied={(root, pulled) => refreshAfterPull(root, pulled)}
-          onProjectImported={(meta) => {
-            setProjects((items) => items.some((item) => item.root === meta.root) ? items : [...items, meta]);
-            bumpTree();
-          }}
-          onSettingsPulled={savePrefs}
-          getHoldPaths={(root) => dirtyFilesRef.current[root] ?? []}
         />
       )}
 
@@ -1419,13 +1419,26 @@ export default function App() {
               { icon: project.icon ?? null, favorite: !!project.favorite },
             ).then(() => {
               setProjects((items) => items.map((item) => (item.root === root ? { ...item, favorite } : item)));
-            }).catch((error) => setError(`保存最爱状态失败：${errText(error)}`));
+            }).catch((error) => setError(`保存收藏状态失败：${errText(error)}`));
           }}
           onEditAppearance={(root, tab) => setAppearanceRequest({ root, tab })}
           onOpenProject={() => void openProject()}
-          onSyncAll={(mode) => { setSyncAutoMode(mode); setSyncOpen(true); }}
+          onSyncAll={(mode) => {
+            const cfg = loadDavConfig();
+            if (!cfg) { setError("未配置 WebDAV：请先在 设置 → WebDAV 与 同步 填写地址、账号与密码"); return; }
+            void (async () => {
+              setInfo(`开始对全部项目同步（${mode === "merge" ? "双向合并" : mode === "local" ? "以本地为准" : "以远端为准"}）…`);
+              try {
+                const r = await runAllManualSync(cfg, projects, mode as ManualSyncMode, refreshAfterPull);
+                if (r.errors.length) setError(r.errors.join("；"));
+                setInfo(r.notice);
+              } catch (e) {
+                setError(`同步失败：${errText(e)}`);
+              }
+            })();
+          }}
           onBackgroundSync={() => {
-            if (activeRoot) void runAutoSyncRound(activeRoot, "manual");
+            if (activeRoot) setProjectSyncOpen(true);
           }}
           syncBusy={syncBusy}
           onNewProject={() => setNewProjectOpen(true)}
@@ -1529,7 +1542,7 @@ export default function App() {
           </main>
           <StatusBar
             project={active}
-            onOpenSync={() => { setSyncAutoMode(null); setSyncOpen(true); }}
+            onOpenSync={() => setSettingsOpen(true)}
             onOpenProposals={() => setProposalOpen(true)}
             proposalCount={proposalCount}
             syncBusy={syncBusy}

@@ -24,12 +24,16 @@ import type { Preferences, ProjectMeta, ProjectType } from "../lib/types";
 /** v0.13.20：侧栏「同步全部项目」菜单的三种入口。 */
 export type SyncAutoMode = "merge" | DavDirectionMode;
 
-interface Props {
+export interface SyncDialogProps {
   project: ProjectMeta | null;
   projects: ProjectMeta[];
   prefs: Preferences;
   /** 从项目分区的「同步全部项目」菜单打开时，自动执行所选方式。 */
   autoMode?: SyncAutoMode | null;
+  /** 嵌入 设置 → WebDAV 与 同步 标签页：去掉固定定位弹层与自己的头部/底部。 */
+  embedded?: boolean;
+  /** 嵌入时默认选中的项目（"" = 全部项目）。 */
+  initialTargetRoot?: string;
   onClose: () => void;
   onProjectApplied: (root: string, pulled: string[]) => void;
   onProjectImported: (meta: ProjectMeta) => void;
@@ -158,7 +162,7 @@ async function projectTypeOf(root: string): Promise<ProjectType> {
   return "科研课题";
 }
 
-export default function SyncDialog({ project, projects, prefs, autoMode = null, onClose, onProjectApplied, onProjectImported, onSettingsPulled, getHoldPaths }: Props) {
+export default function SyncDialog({ project, projects, prefs, autoMode = null, embedded = false, initialTargetRoot = "", onClose, onProjectApplied, onProjectImported, onSettingsPulled, getHoldPaths }: SyncDialogProps) {
   const cfg = useMemo(loadDavConfig, [prefs]);
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -169,7 +173,7 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
   const [remote, setRemote] = useState<string[] | null>(null);
   const [imported, setImported] = useState<string[]>([]);
   /** v0.11.66：下拉选择同步对象——"" = 全部项目（默认），否则为项目 root */
-  const [targetRoot, setTargetRoot] = useState<string>("");
+  const [targetRoot, setTargetRoot] = useState<string>(embedded ? initialTargetRoot : "");
   /** v0.11.66：三种同步方式（双向合并立即执行；两种方向先预览再确认） */
   const [mode, setMode] = useState<SyncAutoMode>(autoMode ?? "merge");
   /** 云端项目下载位置；null = 跟随项目库设置（或已有项目所在目录） */
@@ -215,6 +219,7 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
   const missing = (remote ?? []).filter((name) => !localNames.has(name) && !imported.includes(name));
 
   useEffect(() => {
+    if (embedded) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || busy) return;
       event.preventDefault();
@@ -223,7 +228,7 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, preview, onClose]);
+  }, [busy, preview, onClose, embedded]);
 
   const runMerge = async () => {
     if (!cfg || busy) return;
@@ -506,22 +511,49 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
     : 0;
 
   return (
-    <div className="sync-overlay" onClick={() => { if (!busy) onClose(); }}>
-      <div className="sync-dialog" role="dialog" aria-modal="true" aria-label="WebDAV 同步" onClick={(event) => event.stopPropagation()}>
-        <header className="sync-dialog-header">
-          <div>
-            <h2>WebDAV 同步</h2>
-            <p>选择项目同步方向，或同步 OCR / LLM 设置。</p>
-          </div>
-          <button className="icon-button" onClick={onClose} disabled={!!busy} aria-label="关闭">×</button>
-        </header>
+    <div className={embedded ? "sync-embedded" : "sync-overlay"} onClick={() => { if (!embedded && !busy) onClose(); }}>
+      <div
+        className={embedded ? "sync-embedded-inner" : "sync-dialog"}
+        role={embedded ? "region" : "dialog"}
+        aria-modal={embedded ? undefined : true}
+        aria-label="WebDAV 同步"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {!embedded && (
+          <header className="sync-dialog-header">
+            <div>
+              <h2>WebDAV 同步</h2>
+              <p>选择项目同步方向，或同步 OCR / LLM 设置。</p>
+            </div>
+            <button className="icon-button" onClick={onClose} disabled={!!busy} aria-label="关闭">×</button>
+          </header>
+        )}
 
         <div className="sync-dialog-body">
           {!cfg && (
             <div className="sync-warning">
-              尚未配置 WebDAV。请先在 设置 → Zotero / WebDAV 填写地址、账号和第三方应用密码。
+              尚未配置 WebDAV。请先在 设置 → WebDAV 与 同步 填写地址、账号和第三方应用密码。
             </div>
           )}
+
+          <section className="sync-section">
+            <div className="sync-section-heading">
+              <h3>OCR / LLM 设置</h3>
+              <span>使用当前已保存设置</span>
+            </div>
+            <p className="sync-muted sync-settings-desc">
+              同步 OCR 引擎与 PaddleOCR / SoMark 凭据、LLM 与 Embedding 模型、Google 搜索及 Zotero Web 配置。
+              WebDAV 地址、账号和密码不会上传；远端设置文件包含 API Key，请只使用可信 WebDAV。
+            </p>
+            <div className="sync-settings-actions">
+              <button className="btn-ghost border px-3 py-1.5 text-[13px]" disabled={!cfg || !!busy || !!preview} onClick={() => void pullSettings()}>
+                {busy === "settings-pull" ? "正在拉取…" : "从远端拉取设置"}
+              </button>
+              <button className="btn-primary px-3 py-1.5 text-[13px]" disabled={!cfg || !!busy || !!preview} onClick={() => void pushSettings()}>
+                {busy === "settings-push" ? "正在推送…" : "推送到远端"}
+              </button>
+            </div>
+          </section>
 
           <section className="sync-section">
             <div className="sync-section-heading">
@@ -773,32 +805,16 @@ export default function SyncDialog({ project, projects, prefs, autoMode = null, 
             </section>
           )}
 
-          <section className="sync-section">
-            <div className="sync-section-heading">
-              <h3>OCR / LLM 设置</h3>
-              <span>使用当前已保存设置</span>
-            </div>
-            <p className="sync-muted sync-settings-desc">
-              同步 OCR 引擎与 PaddleOCR / SoMark 凭据、LLM 与 Embedding 模型、Google 搜索及 Zotero Web 配置。
-              WebDAV 地址、账号和密码不会上传；远端设置文件包含 API Key，请只使用可信 WebDAV。
-            </p>
-            <div className="sync-settings-actions">
-              <button className="btn-ghost border px-3 py-1.5 text-[13px]" disabled={!cfg || !!busy || !!preview} onClick={() => void pullSettings()}>
-                {busy === "settings-pull" ? "正在拉取…" : "从远端拉取设置"}
-              </button>
-              <button className="btn-primary px-3 py-1.5 text-[13px]" disabled={!cfg || !!busy || !!preview} onClick={() => void pushSettings()}>
-                {busy === "settings-push" ? "正在推送…" : "推送到远端"}
-              </button>
-            </div>
-          </section>
 
           {notice && <div className="sync-notice">{notice}</div>}
           {error && <div className="sync-danger">{error}</div>}
         </div>
 
-        <footer className="sync-dialog-footer">
-          <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={onClose} disabled={!!busy}>关闭</button>
-        </footer>
+        {!embedded && (
+          <footer className="sync-dialog-footer">
+            <button className="btn-ghost px-3 py-1.5 text-[13px]" onClick={onClose} disabled={!!busy}>关闭</button>
+          </footer>
+        )}
       </div>
     </div>
   );

@@ -3494,6 +3494,19 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 .notion-sidebar-label { padding: 4px 8px; color: var(--ink-tertiary); font-size: 11px; font-weight: 600; }
 .notion-sidebar-heading { padding-right: 0; }
 .notion-sidebar-heading .notion-sidebar-label { font-weight: 600; color: var(--ink-secondary); }
+.notion-sidebar-collapse {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.notion-sidebar-collapse:hover { color: var(--ink-secondary); }
+.notion-sidebar-caret { width: 10px; height: 10px; flex: 0 0 10px; opacity: .72; }
+.notion-sidebar-empty { padding: 1px 8px 6px; color: var(--ink-tertiary); font-size: 11px; line-height: 1.55; }
 .notion-nav-row,
 .notion-project-row {
   min-height: 30px;
@@ -4085,3 +4098,20 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   opacity: 1;
 }
 :root[data-theme="dark"] .rf-hl-overlay { mix-blend-mode: screen; opacity: 0.3; }
+
+/* v0.13.42：设置内嵌同步中心 + 停靠坞项目专用同步 */
+.sync-embedded { margin: 10px 0 14px; border-top: 1px solid var(--rf-color-hairline); border-bottom: 1px solid var(--rf-color-hairline); }
+.sync-embedded-inner { display: block; }
+.sync-embedded .sync-dialog-body { padding: 0; overflow: visible; }
+.sync-embedded .sync-section { padding: 16px 0; }
+.sync-embedded .sync-section:first-child { border-top: none; }
+.sync-embedded .sync-section:last-child { border-bottom: none; }
+.sync-embedded .sync-section-heading { margin-bottom: 8px; }
+.project-sync-dialog { width: min(620px, calc(100vw - 32px)); border-radius: var(--rf-radius-lg); box-shadow: var(--rf-shadow-3); }
+.project-sync-dialog .sync-dialog-header { padding: 18px 22px 14px; }
+.project-sync-dialog .sync-dialog-header h2 { font-size: 17px; }
+.project-sync-body { padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; }
+.project-sync-dialog .sync-mode-option { border-radius: var(--rf-radius-md); border-color: var(--rf-color-hairline); background: var(--rf-color-canvas); }
+.project-sync-dialog .sync-mode-option em { color: var(--rf-color-warning); font-size: 11px; font-style: normal; }
+.project-sync-dialog .sync-mode-option:has(input:disabled) { cursor: progress; }
+.project-sync-footer { padding: 12px 22px 16px; border-top: 1px solid var(--rf-color-hairline); }

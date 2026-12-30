@@ -387,3 +387,7 @@ MyProject/                          ← git 仓库根
 - **分工**：沙箱负责全部编码/构建验证/回归测试；用户 Mac 负责 `npm install && npm run tauri dev/build` 并回传报错；每阶段交付版本化 tar.gz 源码包。
 - **里程碑**：阶段 1 地基（应用壳/六目录骨架/project.md+图标/git 快照/FTS5 索引/设置中心）→ 阶段 2 文献闭环（Zotero 读取/@…@ 拉取/MinerU basic 转 MD（MiniCPM-OCR 候选实测择优）/标注/融合视图）→ 阶段 3 手写管线（导入→增强→PaddleOCR 识别 + Jev 置信打分（实测定案，双引擎备选）→转写/翻牌/反向链接）→ 阶段 4 AI 问答（RAG/引用溯源/google 搜索/收藏反哺）→ 阶段 5 写作输出（对话组装/LaTeX 模板/Typst 预览）→ 阶段 6 CAS（TinyTalk 移植）→ 阶段 7 Agent（MCP 批处理）→ 阶段 8 移动端（WebDAV/iPhone/iPad，移动端就地 OCR）。
 - **关键路径**：阶段 1–5 完成 = macOS 单机版完整跑通两大痛点；阶段顺序可调整（如 CAS 可提前）。
+
+- **收藏侧栏与 WebDAV 手动同步重构 v0.13.42（2026-12-30）**：`app/src/components/Sidebar.tsx` 的收藏区移到「最近」之后成顶层分区，新增 `loadedTrees` 守卫避免切换项目空树清空收藏；`app/src/lib/manualSync.ts` 抽出 `runAllManualSync`/`queueManualSync`/`withSyncSnapshot`；新增 `ProjectSyncDialog.tsx`（停靠坞项目级三选一 popup）；`SyncDialog.tsx` 支持 `embedded` 并嵌入 Settings 的「WebDAV 与 同步」页（WebDAV 连接→OCR/LLM→同步）；App 去掉全局 SyncDialog 状态并把 StatusBar 同步图标移除。验证：tsc/build/test:math 通过；Playwright mock：收藏 2 项保留、popup 模式 3 个/项目选择可用、底部同步图标 0、设置内嵌区域存在且无 pageerror。
+
+- **侧栏收藏可见性与三分区折叠 v0.13.43（2026-12-30）**：`Sidebar.tsx` 的「收藏」分区始终渲染（无收藏时显示点 ☆ 提示），`favAll` 按所有项目跨项目聚合，收藏目录通过补读的项目树识别，点击跨项目收藏会先切项目再打开；「收藏 / 最近 / 全部项目」三标题改为 `button.notion-sidebar-collapse`，点击中文文本折叠、`aria-expanded` 同步，状态持久化到 `researchfusion.sidebar.sections.v1`；「最近」空态也显示提示，「项目」标题改为「全部项目」，项目菜单文案「最爱」统一改「收藏」。验证：tsc/build/test:math、桌面 Rust 434 passed / 17 ignored 通过，浏览器 mock 覆盖空态可见、跨项目收藏、中文标题点击折叠/展开与刷新持久化，无 pageerror；tauri build 30.85 MiB，v0.13.43 已安装并启动确认。
