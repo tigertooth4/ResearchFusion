@@ -7,7 +7,7 @@ ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.15**。�
 ### iPhone 高亮色卡与选区工具条的触摸竞态修复（v0.9.15）
 
 - 修复 iPhone 上点「高亮」后，色卡与选区工具条偶发同时出现并导致点选颜色无响应的问题：色卡打开时取消尚未触发的 `selectionTimer`，并在色卡存在期间阻止 `selectionchange` / `touchend` / `mouseup` 再次调度工具条。
-- 修复不改变高亮色、locator 与渲染格式；`mobile-hl-race` 复现（修复前 palette 与 toolbar 并存）与 `md-sel-mobile` 回归通过，`xcodebuild` Simulator 与真机 Debug 均 BUILD SUCCEEDED，iPhone 模拟器与 iPhone 真机已安装 v0.9.15。
+- 修复不改变高亮色、locator 与渲染格式；`mobile-hl-race` 复现（修复前 palette 与 toolbar 并存）与 `md-sel-mobile` 回归通过，`xcodebuild` Simulator 与真机 Debug 均 BUILD SUCCEEDED，iPhone 模拟器与 iPhone、iPad 真机均已安装并启动 v0.9.15。
 
 ## 往期版本：v0.9.14（2026-12-30）
 
