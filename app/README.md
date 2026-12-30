@@ -9,7 +9,15 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.47（2026-12-30）
+## 当前版本：v0.13.48（2026-12-30）
+
+### CAS 渲染选区工具条 + 源码编辑补全、语法高亮与 t_local 标记（v0.13.48）
+
+- 连续阅读（`.notion-page-body`）与渲染编辑（`.md-preview.md-live`）现在也会在正文选区内弹出工具条，与分页阅读、源码模式一致；CAS 卡片里的代码文字同样可以选中。高亮使用语义 `locator` 写入 sidecar，经 `.rf-hl-overlay` 立即绘制并在重新打开后恢复；加笔记沿用应用内对话框，问 AI 预填选区与上下文；两处渲染视图重新载入时也会还原既有高亮。
+- 源码模式（CodeMirror）接入 TinyTalk 的 CAS 词法与命令表（`casSyntax.ts` / `casCommands.ts` / `casCodeMirror.ts`）：围栏内按语言进行语法高亮、提供关键字/内置函数/常用命令/模板补全，围栏信息串补全语言标签；定义行注释里的 `t_local` / `t_shared` 会渲染为等宽标记，并出现在补全列表中（说明为仅留在本内核的私有标记）。
+- 验证：`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；Playwright mock 验证连续阅读/渲染编辑的 CAS 选区工具条、高亮持久化与重载恢复、源码补全（`Sim` → `Simplify`）、`t_local` 徽标与补全，以及原有源码选区回归通过，全程无 pageerror；Rust `434 passed / 17 ignored` 通过，`npm run tauri build` 成功（30.86 MiB），v0.13.48 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.47（2026-12-30）
 
 ### CAS 源码模式选区工具栏修复（v0.13.47）
 

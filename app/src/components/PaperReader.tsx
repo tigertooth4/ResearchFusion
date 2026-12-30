@@ -151,14 +151,14 @@ function nearestAnchorForRange(
   return { anchor, pageNo: Number.isFinite(pn) ? pn : undefined };
 }
 
-/** 当前块 ±2 个兄弟块的纯文本（选中正文所在页）。 */
-function selectionContextFromDom(startEl: Element): string {
-  const pageBody = startEl.closest<HTMLElement>(".paper-page-body");
+/** 当前块 ±2 个兄弟块的纯文本（选中正文所在页/渲染视图）。 */
+export function selectionContextFromDom(startEl: Element): string {
+  const pageBody = startEl.closest<HTMLElement>(".paper-page-body, .notion-page-body, .md-preview.md-live");
   if (!pageBody) return "";
   const blockEl = startEl.closest<HTMLElement>(
     "p, li, .pb-block, .katex-display, blockquote, h1, h2, h3, h4, h5, h6, table, pre",
   );
-  const top = blockEl?.closest<HTMLElement>(".paper-page-body > *") ?? blockEl;
+  const top = blockEl?.closest<HTMLElement>(".paper-page-body > *, .notion-page-body > *, .md-preview.md-live > *") ?? blockEl;
   const blocks = Array.from(pageBody.children).filter((el) => (el.textContent ?? "").trim().length > 0);
   const idx = top ? blocks.indexOf(top) : -1;
   const lo = idx >= 0 ? Math.max(0, idx - 2) : 0;

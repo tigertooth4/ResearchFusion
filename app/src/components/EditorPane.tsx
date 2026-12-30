@@ -12,6 +12,8 @@ import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml, splitMarkdownChunks } from "../lib/markdownRender";
 import { LruCache } from "../lib/lru";
 import { addHighlight, applyHighlights, loadHighlights, normOf, type FusionQuote } from "../lib/fusion";
+import { readMdSelection } from "../lib/mdSelection";
+import { clearMdHighlightOverlay, setMdHighlightOverlay } from "../lib/highlightOverlay";
 import { DEFAULT_HIGHLIGHT_COLOR } from "../lib/highlightColors";
 import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
@@ -27,6 +29,7 @@ import { emitOcrDone } from "../lib/proofreadBus";
 import { hydrateCasBlocks, unmountCasRoots } from "../lib/casHydrate";
 import { casScope, disposeCasScope } from "../lib/casBlocks";
 import { isCasLang, kernelForLang } from "../lib/kernels";
+import { casCodeLanguages, casCompletionSource, tlocalBadge } from "../lib/casCodeMirror";
 import { isLiteratureDisplayRel } from "../lib/bundleNames";
 import type { Root } from "react-dom/client";
 import {
@@ -42,7 +45,7 @@ import {
 import type { FusionNote } from "../lib/types";
 import FusionView from "./FusionView";
 import FlipCompare from "./FlipCompare";
-import PaperReader from "./PaperReader";
+import PaperReader, { selectionContextFromDom } from "./PaperReader";
 import ReaderToolbar from "./ReaderToolbar";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import HighlightContextMenu from "./HighlightContextMenu";
@@ -2000,6 +2003,8 @@ const highlight = HighlightStyle.define([
   { tag: [tags.propertyName, tags.labelName], color: "var(--syntax-property)" },
   { tag: [tags.function(tags.variableName), tags.standard(tags.variableName)], color: "var(--syntax-variable-3, var(--syntax-property))" },
   { tag: [tags.typeName, tags.className], color: "var(--syntax-property)" },
+  { tag: tags.variableName, color: "var(--syntax-identifier, var(--syntax-variable-2, var(--ink)))" },
+  { tag: tags.operator, color: "var(--syntax-operator, var(--ink-secondary))" },
   { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
   { tag: tags.url, color: "var(--ink-secondary)" },
   { tag: tags.quote, color: "var(--ink-secondary)", fontStyle: "italic" },
@@ -2254,6 +2259,23 @@ function NotionPage({
     const element = bodyRef.current;
     if (element) void hydrateImages(element, root, rel);
   }, [hydrateKey, root, rel]);
+  // v0.13.48：连续阅读视图过去没有注入高亮。这里同时接管 quote 高亮（<mark>）与
+  // 语义选区 locator 高亮（overlay），否则正文里加了高亮切到连续阅读会完全看不到。
+  useEffect(() => {
+    if (!hydrateKey) return;
+    const element = bodyRef.current;
+    if (!element) return;
+    let dead = false;
+    void loadHighlights(root, rel).then((hls) => {
+      if (dead) return;
+      applyHighlights(element, hls);
+      setMdHighlightOverlay(element, hls);
+    }).catch(() => {});
+    return () => {
+      dead = true;
+      clearMdHighlightOverlay(element);
+    };
+  }, [hydrateKey, root, rel]);
 
   // CAS 代码块注水：连续阅读面 .cas-block 挂运行/停止 + 输出 + 临时 AI 对话，
   // 与预览/分页同 casScope(root, rel) 共享键池/状态。scope 清理由 EditorPane 中央效应负责。
@@ -2480,6 +2502,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
   // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
   const [codeSel, setCodeSel] = useState<SelectionInfo | null>(null);
+  const [renderedSel, setRenderedSel] = useState<SelectionInfo | null>(null);
   const [codeNote, setCodeNote] = useState<{ snap: SelectionInfo; text: string } | null>(null);
   const [codeNoteBusy, setCodeNoteBusy] = useState(false);
   // v0.12.10：文献稿 OCR 质检状态（只读 sidecar `.rfocr.json`）+ 详情面板
@@ -2578,10 +2601,14 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       // 注水不触发 React 重渲染；但 src 变更后需要让浏览器重排——读 offsetWidth 强制 reflow 无必要，
       // 图片自然 onload 显示。此处仅兜底：注水后若文档仍是最新（无编辑进行中），无需动作。
       // v0.12.5：Fusion 高亮注入——按 .rfhl.json sidecar 把 Zotero 标注染成 <mark class="rf-hl">
-      applyHighlights(el, await loadHighlights(project.root, active));
+      const hls = await loadHighlights(project.root, active);
+      if (dead) return;
+      applyHighlights(el, hls);
+      setMdHighlightOverlay(el, hls);
     });
     return () => {
       dead = true;
+      clearMdHighlightOverlay(el);
     };
     // previewDoc.bodyHtml 变化（输入增量刷新/切文件）后需重新注水
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3545,11 +3572,11 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         drawSelection(),
         highlightActiveLine(),
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage }),
+        markdown({ base: markdownLanguage, codeLanguages: casCodeLanguages }),
         // v0.10.64：@ 第一阶段自绘弹窗检测插件；CM autocompletion 只服务锚点第二阶段
         atCodeDetect,
         autocompletion({
-          override: [atSource],
+          override: [atSource, casCompletionSource],
           activateOnTyping: true,
           maxRenderedOptions: 120,
           icons: false,
@@ -3559,6 +3586,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         frontMatterSourcePlugin,
         codeHighlightsField,
         codeHighlightsPlugin,
+        tlocalBadge,
         cmTheme,
         EditorView.updateListener.of((u) => {
           // 页锚点指示随光标/内容更新
@@ -4134,8 +4162,115 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     };
   }, [hostHidden, readCodeSelection]);
 
+  // —— v0.13.48：连续阅读与渲染编辑的 DOM 选区工具条 ——
+  // 分页阅读（PaperReader）与源码模式各有工具条；这两种渲染视图此前没有，导致 CAS 代码
+  // （页面上的非源码视图）选中文字后无任何操作。这里直接按 .md-preview 的语义选区读取，
+  // 高亮时保存 locator 并用同一套 overlay 渲染（公式/代码块内也能精确着色）。
+  const readRenderedSelection = useCallback(() => {
+    if (!notionOn && !previewOn) {
+      setRenderedSel(null);
+      return;
+    }
+    const rootEl = notionOn
+      ? paneRef.current?.querySelector<HTMLElement>(".notion-page-body") ?? null
+      : previewBodyRef.current;
+    if (!rootEl) {
+      setRenderedSel(null);
+      return;
+    }
+    const nativeSel = window.getSelection();
+    if (
+      !nativeSel ||
+      nativeSel.rangeCount === 0 ||
+      nativeSel.isCollapsed ||
+      !nativeSel.anchorNode ||
+      !rootEl.contains(nativeSel.anchorNode)
+    ) {
+      setRenderedSel(null);
+      return;
+    }
+    const range = nativeSel.getRangeAt(0);
+    if (!rootEl.contains(range.commonAncestorContainer)) {
+      setRenderedSel(null);
+      return;
+    }
+    const startNode = range.startContainer;
+    const startEl = startNode.nodeType === Node.ELEMENT_NODE ? (startNode as Element) : startNode.parentElement;
+    if (!startEl || startEl.closest("button, input, textarea, select, [role='button']")) {
+      setRenderedSel(null);
+      return;
+    }
+    const md = readMdSelection(rootEl, range);
+    if (!md || md.text.trim().length < 2) {
+      setRenderedSel(null);
+      return;
+    }
+    const mdText = viewRef.current?.state.doc.toString() ?? notionMd;
+    const norm = md.text.replace(/\s+/g, " ").trim();
+    let fromLine = 0;
+    for (const size of [40, 20, 10]) {
+      const needle = norm.slice(0, size);
+      if (!needle) break;
+      const found = mdText
+        .split(/\r?\n/)
+        .findIndex((line) => line.replace(/\s+/g, " ").trim().includes(needle));
+      if (found >= 0) {
+        fromLine = found;
+        break;
+      }
+    }
+    const got = inferMarkdownAnchor(mdText, fromLine);
+    const rect = range.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      setRenderedSel(null);
+      return;
+    }
+    const cite = citeKeyOfRel(active);
+    const slug = cite ? cite.replace(/^@/, "") : (active.split("/").pop() ?? "doc").replace(/\.md$/i, "");
+    setRenderedSel({
+      quote: md.text.replace(/\u00a0/g, " ").trim(),
+      slug,
+      anchor: got.anchor,
+      context: selectionContextFromDom(startEl),
+      x: rect.left + rect.width / 2,
+      top: rect.top,
+      bottom: rect.bottom,
+      pageNo: got.pageNo,
+      md,
+    });
+  }, [active, notionMd, notionOn, previewOn]);
+
+  useEffect(() => {
+    const renderedOn = (notionOn || previewOn) && !readMode && !compareOn && !fusionActive && !isMediaTab;
+    if (!renderedOn) {
+      setRenderedSel(null);
+      return;
+    }
+    let raf = 0;
+    const schedule = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(readRenderedSelection);
+    };
+    const close = () => setRenderedSel(null);
+    const scroller = notionOn
+      ? paneRef.current?.querySelector<HTMLElement>(".notion-page-scroll") ?? null
+      : previewScrollRef.current;
+    document.addEventListener("selectionchange", schedule);
+    scroller?.addEventListener("scroll", close, { passive: true });
+    window.addEventListener("resize", close);
+    schedule();
+    return () => {
+      document.removeEventListener("selectionchange", schedule);
+      scroller?.removeEventListener("scroll", close);
+      window.removeEventListener("resize", close);
+      window.cancelAnimationFrame(raf);
+      setRenderedSel(null);
+    };
+  }, [compareOn, fusionActive, isMediaTab, notionOn, previewOn, readMode, readRenderedSelection]);
+
   useEffect(() => {
     setCodeSel(null);
+    setRenderedSel(null);
     setCodeNote(null);
     setCodeNoteBusy(false);
   }, [active]);
@@ -4150,6 +4285,59 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     if (previewBodyRef.current) applyHighlights(previewBodyRef.current, hls);
     onInfo?.(added ? "已高亮" : "该选区已经高亮");
     return true;
+  };
+
+  const renderedBodyEl = (): HTMLElement | null => {
+    if (notionOnRef.current) {
+      return paneRef.current?.querySelector<HTMLElement>(".notion-page-body") ?? null;
+    }
+    return previewBodyRef.current;
+  };
+
+  const handleRenderedHighlight = async (color: string): Promise<boolean> => {
+    const snap = renderedSel;
+    if (!snap) return false;
+    const added = await addHighlight(
+      project.root,
+      active,
+      snap.quote,
+      color,
+      "高亮",
+      snap.md?.locator,
+      { code: true },
+    );
+    const hls = await loadHighlights(project.root, active);
+    const bodyEl = renderedBodyEl();
+    if (bodyEl) {
+      applyHighlights(bodyEl, hls);
+      setMdHighlightOverlay(bodyEl, hls);
+    }
+    window.getSelection()?.removeAllRanges();
+    onInfo?.(added ? "已高亮" : "该选区已经高亮");
+    return true;
+  };
+
+  const handleRenderedAddNote = async (): Promise<boolean> => {
+    const snap = renderedSel;
+    if (!snap) return false;
+    setCodeNote({ snap, text: "" });
+    setRenderedSel(null);
+    return false;
+  };
+
+  const handleRenderedAskAi = () => {
+    const snap = renderedSel;
+    if (!snap) return;
+    const prompt =
+      `请解释下面这段论文内容，并说明它在论证中的作用。\n\n` +
+      `选段：\n${snap.quote}\n\n` +
+      `所在上下文（当前块 ±2 块）：\n${snap.context || snap.quote}\n\n` +
+      `请尽量给出依据（定理 / 公式 / 页码）。`;
+    window.dispatchEvent(
+      new CustomEvent("rf-ask-ai", {
+        detail: { prompt, quote: snap.quote, anchor: snap.anchor, context: snap.context },
+      }),
+    );
   };
 
   // v0.13.47：Tauri WKWebView 不支持 window.prompt；源码选区加笔记改为应用内对话框。
@@ -5080,10 +5268,28 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           onClose={() => setCodeSel(null)}
         />
       )}
+      {renderedSel && (
+        <SelectionToolbar
+          sel={renderedSel}
+          onHighlight={handleRenderedHighlight}
+          onAddNote={handleRenderedAddNote}
+          onAskAi={handleRenderedAskAi}
+          onClose={() => setRenderedSel(null)}
+        />
+      )}
       <HighlightContextMenu
         root={project.root}
         rel={active}
-        containers={() => [previewBodyRef.current]}
+        containers={() => [
+          paneRef.current?.querySelector<HTMLElement>(".notion-page-body") ?? null,
+          previewBodyRef.current,
+        ]}
+        overlayRoot={() => {
+          if (notionOnRef.current) {
+            return paneRef.current?.querySelector<HTMLElement>(".notion-page-body") ?? null;
+          }
+          return previewOnRef.current ? previewBodyRef.current : null;
+        }}
         onInfo={onInfo}
       />
     </div>

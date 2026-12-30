@@ -2781,6 +2781,20 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
    可能在 mark 内再套一层 span，所以显式压平前景色，避免彩色字盖住高亮底。 */
 .cm-editor .cm-rf-hl { border-radius: 2px; color: #1c1a17 !important; }
 .cm-editor .cm-rf-hl * { color: #1c1a17 !important; }
+/* TinyTalk 同款 t_local / t_shared / render 标记徽标（写在注释里，仅包裹标记词）。 */
+.cm-tt-tlocal {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 0.82em;
+  line-height: 1.45;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  vertical-align: baseline;
+}
 /* v0.12.4：列表模式栏宽拖拽柄——悬停在表头栏右缘（跨在列间隙上），拖动时左右两栏一增一减 */
 .rf-col-resize { position: absolute; top: -3px; bottom: -3px; right: -6px; width: 11px; cursor: col-resize; z-index: 5; touch-action: none; border-radius: 3px; }
 .rf-col-resize:hover, .rf-col-resize.is-dragging { background: color-mix(in srgb, var(--accent) 30%, transparent); }
