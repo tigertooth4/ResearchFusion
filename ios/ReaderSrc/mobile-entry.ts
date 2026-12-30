@@ -636,6 +636,28 @@ let currentReaderPayload: RenderPayload | null = null;
 let selectionTimer: number | null = null;
 let selectionToolbar: HTMLElement | null = null;
 
+const MOBILE_HIGHLIGHT_COLORS = [
+  { id: "lemon", name: "柠檬黄", value: "#ffe58a" },
+  { id: "peach", name: "杏桃", value: "#ffd8b5" },
+  { id: "coral", name: "珊瑚", value: "#ffc8b8" },
+  { id: "rose", name: "蔷薇", value: "#ffc9e3" },
+  { id: "lilac", name: "丁香", value: "#dacfff" },
+  { id: "sky", name: "天青", value: "#c4e2ff" },
+  { id: "mint", name: "薄荷", value: "#bdebcf" },
+  { id: "stone", name: "砂岩", value: "#e4dfd7" },
+] as const;
+const MOBILE_LEGACY_HIGHLIGHT_COLORS: Record<string, string> = {
+  "#ffd400": "lemon",
+  "#f19837": "peach",
+  "#ff5252": "coral",
+  "#e56eee": "rose",
+  "#7c6ff0": "lilac",
+  "#2ea8e5": "sky",
+  "#5fb236": "mint",
+  "#a6a6a6": "stone",
+};
+let mobileHighlightPalette: HTMLElement | null = null;
+
 function readerErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -680,7 +702,7 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
   });
   host.normalize();
   const items = highlights
-    .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffd400", quote: String(h.quote ?? "").trim() }))
+    .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffe58a", quote: String(h.quote ?? "").trim() }))
     .filter((h) => h.norm.length >= 4);
   if (!items.length) return;
   const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
@@ -747,6 +769,7 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
       const mark = document.createElement("mark");
       mark.className = "rf-hl";
       mark.dataset.hlQuote = r.quote;
+      mark.dataset.hlColor = r.color;
       mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
       mid.parentNode?.replaceChild(mark, mid);
       mark.appendChild(mid);
@@ -765,17 +788,100 @@ async function loadMobileHighlights(host: HTMLElement, ticket: number): Promise<
   }
 }
 
-/** 再点已高亮区域 → 取消该条划线（仅无文本选区时触发，避免与拖选冲突）。 */
-async function removeMobileHighlight(quote: string): Promise<void> {
+function mobileHighlightColorFor(color?: string | null): (typeof MOBILE_HIGHLIGHT_COLORS)[number] {
+  const value = (color ?? "").trim().toLowerCase();
+  const exact = MOBILE_HIGHLIGHT_COLORS.find((c) => c.value === value);
+  if (exact) return exact;
+  const legacyId = MOBILE_LEGACY_HIGHLIGHT_COLORS[value];
+  if (legacyId) return MOBILE_HIGHLIGHT_COLORS.find((c) => c.id === legacyId) ?? MOBILE_HIGHLIGHT_COLORS[0];
+  return MOBILE_HIGHLIGHT_COLORS[0];
+}
+
+function removeMobileHighlightPalette(): void {
+  mobileHighlightPalette?.remove();
+  mobileHighlightPalette = null;
+}
+
+interface MobileHighlightPaletteOpts {
+  rect: DOMRect;
+  quote: string;
+  /** 未提供表示从选区新建高亮；提供表示对已有 mark 点按换色/取消。 */
+  existingColor?: string;
+}
+
+/** 8 色横向色卡：新建高亮选色；已有高亮时当前色 pressed，再点取消，点其它色即时切换。 */
+function showMobileHighlightPalette(opts: MobileHighlightPaletteOpts): void {
+  removeMobileHighlightPalette();
+  removeSelectionToolbar();
+  const bar = document.createElement("div");
+  bar.id = "rf-mobile-hl-colors";
+  bar.className = "rf-mobile-hl-colors";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", "高亮颜色");
+  const existing = opts.existingColor !== undefined;
+  const current = mobileHighlightColorFor(opts.existingColor);
+  for (const c of MOBILE_HIGHLIGHT_COLORS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rf-mobile-hl-color";
+    button.dataset.rfHighlightColor = c.id;
+    button.dataset.color = c.value;
+    button.setAttribute("aria-label", `${c.name}高亮颜色`);
+    button.setAttribute("aria-pressed", existing && current.id === c.id ? "true" : "false");
+    button.title = existing && current.id === c.id ? `${c.name} · 再次点击取消高亮` : c.name;
+    const dot = document.createElement("span");
+    dot.className = "rf-mobile-hl-dot";
+    dot.style.background = c.value;
+    button.appendChild(dot);
+    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void pickMobileHighlightColor(c, opts.quote, existing, existing && current.id === c.id, button);
+    });
+    bar.appendChild(button);
+  }
+  document.body.appendChild(bar);
+  mobileHighlightPalette = bar;
+  const width = bar.offsetWidth || 300;
+  const height = bar.offsetHeight || 42;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, opts.rect.left + opts.rect.width / 2 - width / 2));
+  const topAbove = opts.rect.top - height - 10;
+  const top = topAbove >= 8 ? topAbove : Math.min(window.innerHeight - height - 8, opts.rect.bottom + 10);
+  bar.style.left = `${left}px`;
+  bar.style.top = `${Math.max(8, top)}px`;
+}
+
+async function pickMobileHighlightColor(
+  color: (typeof MOBILE_HIGHLIGHT_COLORS)[number],
+  quote: string,
+  existing: boolean,
+  remove: boolean,
+  button: HTMLButtonElement,
+): Promise<void> {
   const host = document.getElementById("paper-host");
-  if (!host || !quote.trim()) return;
+  if (!host) return;
+  button.disabled = true;
   try {
-    const res = await readerAction<{ removed: boolean; highlights: MobileHighlight[] }>("removeHighlight", { quote });
-    applyMobileHighlights(host, res.highlights);
-    removeSelectionToolbar();
-    showMobileToast(res.removed ? "已取消高亮" : "未找到对应高亮");
+    let res: { highlights: MobileHighlight[]; added?: boolean; updated?: boolean; removed?: boolean };
+    if (remove) {
+      res = await readerAction<typeof res>("removeHighlight", { quote });
+    } else if (existing) {
+      res = await readerAction<typeof res>("setHighlightColor", { quote, color: color.value });
+    } else {
+      res = await readerAction<typeof res>("addHighlight", { quote, color: color.value });
+      if (res.added === false) {
+        // 选中的文字可能已经高亮：直接切换为这次选的颜色，而不是丢回「已划线」提示。
+        res = await readerAction<typeof res>("setHighlightColor", { quote, color: color.value });
+      }
+    }
+    applyMobileHighlights(host, res.highlights ?? []);
+    showMobileToast(remove ? "已取消高亮" : existing ? `已切换为${color.name}` : `已高亮为${color.name}`);
+    removeMobileHighlightPalette();
+    window.getSelection()?.removeAllRanges();
   } catch (error) {
-    showMobileToast(`取消失败：${readerErrorText(error)}`);
+    showMobileToast(`高亮失败：${readerErrorText(error)}`);
+    button.disabled = false;
   }
 }
 
@@ -789,8 +895,17 @@ document.addEventListener("click", (event) => {
   if (!quote) return;
   event.preventDefault();
   event.stopPropagation();
-  void removeMobileHighlight(quote);
+  showMobileHighlightPalette({
+    rect: mark.getBoundingClientRect(),
+    quote,
+    existingColor: mark.dataset.hlColor ?? "",
+  });
 });
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest?.("#rf-mobile-hl-colors")) removeMobileHighlightPalette();
+}, true);
 
 function selectionStartElement(range: Range): HTMLElement | null {
   const node = range.startContainer;
@@ -1000,7 +1115,8 @@ async function copyText(text: string, toast: string): Promise<void> {
 
 /** 与桌面 Tabler 线性图标同款；iPad 选区工具条只保留图标，`title`/`aria-label` 保留完整含义。 */
 const SELECTION_ICON_PATHS: Record<string, string> = {
-  highlight: '<path d="M3 19h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M12.5 5.5l4 4"/><path d="M4.5 13.5l4 4"/><path d="M21 15v4h-8l4 -4l4 0"/>',
+  // lucide: highlighter（与桌面 SelectionToolbar 同一枚图标）。
+  highlight: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
   note: '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/><path d="M16 19h6"/><path d="M19 16v6"/>',
   ai: '<path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/>',
   copy: '<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/>',
@@ -1029,7 +1145,7 @@ function showSelectionToolbar(): void {
   bar.className = "rf-mobile-sel-toolbar";
   bar.setAttribute("role", "toolbar");
   const labels: [string, string, string][] = [
-    ["highlight", "划线", "highlight"],
+    ["highlight", "高亮", "highlight"],
     ["note", "加笔记", "note"],
     ["ai", "问 AI", "ai"],
     ["copy", "复制引用", "copy"],
@@ -1094,19 +1210,7 @@ async function runSelectionAction(action: string, sel: MobileSelection, button: 
   const host = document.getElementById("paper-host");
   if (!host) return;
   if (action === "highlight") {
-    button.disabled = true;
-    try {
-      const res = await readerAction<{ added: boolean; highlights: MobileHighlight[] }>("addHighlight", {
-        quote: sel.quote,
-      });
-      applyMobileHighlights(host, res.highlights);
-      showMobileToast(res.added ? "已划线" : "这段已经划过了");
-      removeSelectionToolbar();
-      window.getSelection()?.removeAllRanges();
-    } catch (error) {
-      showMobileToast(`划线失败：${readerErrorText(error)}`);
-      button.disabled = false;
-    }
+    showMobileHighlightPalette({ rect: sel.rect, quote: sel.quote });
     return;
   }
   if (action === "note") {
@@ -1221,11 +1325,18 @@ document.addEventListener("touchend", () => {
 document.addEventListener("mouseup", () => {
   if (window.getSelection() && !window.getSelection()!.isCollapsed) scheduleSelectionToolbar(80);
 });
-window.addEventListener("scroll", () => removeSelectionToolbar(), { passive: true });
-window.addEventListener("resize", () => removeSelectionToolbar());
+window.addEventListener("scroll", () => {
+  removeSelectionToolbar();
+  removeMobileHighlightPalette();
+}, { passive: true });
+window.addEventListener("resize", () => {
+  removeSelectionToolbar();
+  removeMobileHighlightPalette();
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     removeSelectionToolbar();
+    removeMobileHighlightPalette();
     document.getElementById("rf-mobile-note-prompt")?.remove();
   }
 });
@@ -1283,6 +1394,7 @@ window.renderMobileMarkdown = async (payload) => {
   const ticket = ++renderTicket;
   currentReaderPayload = payload;
   removeSelectionToolbar();
+  removeMobileHighlightPalette();
   document.getElementById("rf-mobile-note-prompt")?.remove();
   if (selectionTimer !== null) {
     window.clearTimeout(selectionTimer);

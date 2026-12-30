@@ -44,6 +44,7 @@ import FlipCompare from "./FlipCompare";
 import PaperReader from "./PaperReader";
 import ReaderToolbar from "./ReaderToolbar";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
+import HighlightContextMenu from "./HighlightContextMenu";
 import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
@@ -4057,11 +4058,15 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     setCodeSel(null);
   }, [active]);
 
-  const handleCodeHighlight = async (): Promise<boolean> => {
+  const handleCodeHighlight = async (color: string): Promise<boolean> => {
     const snap = codeSel;
     if (!snap) return false;
-    const added = await addHighlight(project.root, active, snap.quote);
-    if (added) onInfo?.("已划线（阅读视图可见）");
+    const added = await addHighlight(project.root, active, snap.quote, color);
+    if (added) {
+      const hls = await loadHighlights(project.root, active);
+      if (previewBodyRef.current) applyHighlights(previewBodyRef.current, hls);
+      onInfo?.("已高亮（阅读视图可见）");
+    }
     return true;
   };
 
@@ -4549,11 +4554,12 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           <div ref={readWrapRef} className="flex h-full min-h-0 flex-col md-notebody-scope">
             {mdFindBar}
             <div className="min-h-0 flex-1">
-              <PaperReader
-                md={readMd}
-                root={project.root}
-                rel={active}
-                chrome={paperChrome}
+            <PaperReader
+              md={readMd}
+              root={project.root}
+              rel={active}
+              onInfo={onInfo}
+              chrome={paperChrome}
                 refreshTree={refreshTree}
                 fontSize={editorFontSize}
                 onChange={applyFrontMatterChange}
@@ -4908,6 +4914,12 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           onClose={() => setCodeSel(null)}
         />
       )}
+      <HighlightContextMenu
+        root={project.root}
+        rel={active}
+        containers={() => [previewBodyRef.current]}
+        onInfo={onInfo}
+      />
     </div>
   );
 }

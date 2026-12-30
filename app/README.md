@@ -3,13 +3,22 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.10，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.12，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.36（2026-12-29）
+## 当前版本：v0.13.38（2026-12-30）
+
+### 三端选区高亮：8 色色卡、即时换色与取消（v0.13.38）
+
+- 桌面阅读器与源码模式的选区工具条第一项改为 lucide `Highlighter` 图标；点击展开 8 种浅色色卡（柠檬黄 `#ffe58a`、杏桃 `#ffd8b5`、珊瑚 `#ffc8b8`、蔷薇 `#ffc9e3`、丁香 `#dacfff`、天青 `#c4e2ff`、薄荷 `#bdebcf`、砂岩 `#e4dfd7`），点选颜色后把选区写入 `.rfhl.json` 的 `color` 并立即重绘。缺少颜色的旧高亮默认按柠檬黄渲染。
+- 高亮区域右键弹出横向 8 色色板，当前色以 `aria-pressed` 标出；再次点击当前色 = `removeHighlight`，点其它颜色 = `setHighlightColor` 即时切换，不重排正文。`PaperReader` 与预览/源码视图共用 `HighlightContextMenu`。
+- iPad / iPhone 的 WKWebView 阅读器同一套 8 色横向色卡：选区工具条首项「高亮」用相同 lucide 图标；点已高亮文字会弹出当前色色板，点当前色取消、点其它色切换。Rust core `noteindex` 与 C ABI / Swift `CoreService` 新增换色接口，`MarkdownReaderView` 支持 `setHighlightColor`。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 通过；桌面 `cargo test -- --test-threads=1` 434 passed / 17 ignored，iOS core 322 passed / 4 ignored；Playwright 验证桌面（选区→8 色卡→落黄→右键当前色取消→重新选色→右键换珊瑚色，pageerror=[]）与 iPhone 宽度 WKWebView bundle（选句→天青→点按当前色取消→重新选区→薄荷→换珊瑚色，pageerror=[]）；`npm run tauri build` 成功（30.81 MiB，桌面 v0.13.38 已安装），iPhone/iPad 模拟器与真机 Debug 构建成功并安装。详见 `Design.md`。
+
+## 往期版本：v0.13.36（2026-12-29）
 
 ### 「问 AI」P2/P3：长按语音与聊天数学渲染验收（v0.13.36）
 

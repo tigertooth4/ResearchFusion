@@ -78,6 +78,8 @@ char *rf_paragraph_note_add_json(const char *root, const char *rel, const char *
 /// 选区划线 sidecar（<stem>.rfhl.json）读取/添加/取消；返回 highlights 数组或 {added/removed, highlights}。
 char *rf_highlights_json(const char *root, const char *rel);
 char *rf_add_highlight_json(const char *root, const char *rel, const char *quote);
+char *rf_add_highlight_color_json(const char *root, const char *rel, const char *quote, const char *color);
+char *rf_set_highlight_color_json(const char *root, const char *rel, const char *quote, const char *color);
 char *rf_remove_highlight_json(const char *root, const char *rel, const char *quote);
 /// v0.9.1：iPad 笔记抽屉内审阅 AI 提案（接受/拒绝）；返回决定后的 Proposal JSON。
 char *rf_proposal_decide_json(const char *root, const char *id, int accept);

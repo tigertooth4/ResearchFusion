@@ -757,6 +757,31 @@ pub fn load_highlights(root: &str, rel: &str) -> Result<serde_json::Value, Strin
 /// 选区「划线」：与桌面 fusion.ts addHighlight 写同一 `.rfhl.json` 格式并去重。
 /// 返回 `{added, highlights}`，前端无需再读一次 sidecar。
 pub fn add_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::Value, String> {
+    add_highlight_color(root, rel, quote, "#ffe58a")
+}
+
+fn normalize_highlight_color(color: &str) -> Result<String, String> {
+    let color = color.trim().to_ascii_lowercase();
+    if color.is_empty() {
+        return Ok("#ffe58a".to_string());
+    }
+    if color.len() == 7
+        && color.starts_with('#')
+        && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Ok(color);
+    }
+    Err("高亮颜色格式无效".to_string())
+}
+
+/// 带指定高亮背景色的「划线」（v0.13.38 三端色卡）。
+pub fn add_highlight_color(
+    root: &str,
+    rel: &str,
+    quote: &str,
+    color: &str,
+) -> Result<serde_json::Value, String> {
+    let color = normalize_highlight_color(color)?;
     let q = quote.trim();
     let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let path = proj_abs(root, &hl_sidecar_rel(rel))?;
@@ -787,7 +812,7 @@ pub fn add_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::V
     }
     list.push(serde_json::json!({
         "quote": q,
-        "color": "#ffd400",
+        "color": color,
         "type": "高亮",
         "ok": true,
     }));
@@ -803,6 +828,55 @@ pub fn add_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::V
     fs::write(&path, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
         .map_err(|e| format!("写入高亮失败：{e}"))?;
     Ok(serde_json::json!({ "added": true, "highlights": list }))
+}
+
+/// 高亮区域右键/点按换色：按去空白 quote 找到并改色，不增加或删除条目。
+pub fn set_highlight_color(
+    root: &str,
+    rel: &str,
+    quote: &str,
+    color: &str,
+) -> Result<serde_json::Value, String> {
+    let color = normalize_highlight_color(color)?;
+    let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let target = norm(quote);
+    let path = proj_abs(root, &hl_sidecar_rel(rel))?;
+    if target.is_empty() || !path.exists() {
+        return Ok(serde_json::json!({ "updated": false, "highlights": [] }));
+    }
+    let mut doc: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !doc.is_object() {
+        return Ok(serde_json::json!({ "updated": false, "highlights": [] }));
+    }
+    let mut list: Vec<serde_json::Value> = doc
+        .get("highlights")
+        .and_then(|h| h.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut updated = false;
+    for h in list.iter_mut() {
+        let same = h
+            .get("quote")
+            .and_then(|q| q.as_str())
+            .map(|old| norm(old) == target)
+            .unwrap_or(false);
+        if same {
+            h["color"] = serde_json::json!(color);
+            h["ok"] = serde_json::json!(true);
+            updated = true;
+        }
+    }
+    if !updated {
+        return Ok(serde_json::json!({ "updated": false, "highlights": list }));
+    }
+    doc["fusedAt"] = serde_json::json!(chrono::Utc::now().to_rfc3339());
+    doc["highlights"] = serde_json::Value::Array(list.clone());
+    fs::write(&path, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("写入高亮失败：{e}"))?;
+    Ok(serde_json::json!({ "updated": true, "highlights": list }))
 }
 
 /// 取消划线：按去空白后的 quote 匹配，从 `.rfhl.json` 删除对应高亮并写回。
@@ -936,6 +1010,7 @@ mod tests {
         assert_eq!(first["added"].as_bool(), Some(true));
         assert_eq!(first["highlights"].as_array().unwrap().len(), 1);
         assert_eq!(first["highlights"][0]["quote"].as_str(), Some("能量 守恒"));
+        assert_eq!(first["highlights"][0]["color"].as_str(), Some("#ffe58a"));
         let again = add_highlight(&root, rel, "能量守恒").unwrap();
         assert_eq!(again["added"].as_bool(), Some(false));
         assert_eq!(again["highlights"].as_array().unwrap().len(), 1);
@@ -964,6 +1039,26 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0]["quote"].as_str(), Some("另一段要高亮的文字"));
         assert_eq!(load_highlights(&root, rel).unwrap().as_array().unwrap().len(), 1);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn add_highlight_color_and_set_highlight_color_round_trip() {
+        let root = temp_root("highlight-color");
+        let rel = "literature/demo/demo-fusion.md";
+        let first = add_highlight_color(&root, rel, "  能量 守恒  ", "#C4E2FF").unwrap();
+        assert_eq!(first["added"].as_bool(), Some(true));
+        assert_eq!(first["highlights"][0]["color"].as_str(), Some("#c4e2ff"));
+
+        let changed = set_highlight_color(&root, rel, "能量 守恒", "#ffc8b8").unwrap();
+        assert_eq!(changed["updated"].as_bool(), Some(true));
+        assert_eq!(changed["highlights"][0]["color"].as_str(), Some("#ffc8b8"));
+        let loaded = load_highlights(&root, rel).unwrap();
+        assert_eq!(loaded[0]["color"].as_str(), Some("#ffc8b8"));
+
+        let missing = set_highlight_color(&root, rel, "不存在的引文", "#bdebcf").unwrap();
+        assert_eq!(missing["updated"].as_bool(), Some(false));
+        assert!(add_highlight_color(&root, rel, "另一段要高亮的文字", "not-a-color").is_err());
         fs::remove_dir_all(root).ok();
     }
 }

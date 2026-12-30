@@ -4039,3 +4039,31 @@ mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
 @media (prefers-reduced-motion: reduce) {
   .notion-ai-voice-pulse { animation: none; }
 }
+
+/* —— v0.13.38 三端高亮精修：8 色浅色色卡 + 高亮区域换色/取消 —— */
+.rf-highlight-palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line, #d8d1bf);
+  border-radius: 10px;
+  background: var(--paper, #fbf7ec);
+  box-shadow: 0 6px 24px rgba(60, 48, 20, 0.18), 0 1px 3px rgba(0, 0, 0, 0.12);
+  user-select: none;
+}
+.rf-highlight-swatch {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--ink, #3c3324) 24%, transparent);
+  border-radius: 999px;
+  box-sizing: border-box;
+  appearance: none;
+  cursor: pointer;
+}
+.rf-highlight-swatch:hover:not(:disabled) { outline: 2px solid color-mix(in srgb, var(--ink, #3c3324) 35%, transparent); outline-offset: 1px; }
+.rf-highlight-swatch:focus-visible { outline: 2px solid var(--accent, #5645d4); outline-offset: 2px; }
+.rf-highlight-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--paper, #fbf7ec), 0 0 0 4px var(--ink, #3c3324); }
+.rf-highlight-swatch:disabled { opacity: 0.55; cursor: default; }

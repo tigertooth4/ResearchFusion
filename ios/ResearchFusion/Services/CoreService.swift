@@ -749,13 +749,33 @@ enum CoreService {
         }.value
     }
 
-    static func readerAddHighlightJSON(rootPath: String, rel: String, quote: String) async throws -> String {
+    static func readerAddHighlightJSON(rootPath: String, rel: String, quote: String, color: String) async throws -> String {
         return try await Task.detached(priority: .userInitiated) {
             #if canImport(ResearchFusionCore)
             return try rootPath.withCString { rootPointer in
                 try rel.withCString { relPointer in
                     try quote.withCString { quotePointer in
-                        try takeJSON(rf_add_highlight_json(rootPointer, relPointer, quotePointer))
+                        try color.withCString { colorPointer in
+                            try takeJSON(rf_add_highlight_color_json(rootPointer, relPointer, quotePointer, colorPointer))
+                        }
+                    }
+                }
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    static func readerSetHighlightColorJSON(rootPath: String, rel: String, quote: String, color: String) async throws -> String {
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try rootPath.withCString { rootPointer in
+                try rel.withCString { relPointer in
+                    try quote.withCString { quotePointer in
+                        try color.withCString { colorPointer in
+                            try takeJSON(rf_set_highlight_color_json(rootPointer, relPointer, quotePointer, colorPointer))
+                        }
                     }
                 }
             }

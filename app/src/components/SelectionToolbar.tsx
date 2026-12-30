@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { Highlighter } from "lucide-react";
 import TablerIcon from "./TablerIcon";
+import { HIGHLIGHT_COLORS } from "../lib/highlightColors";
 import { tablerValue } from "../lib/projectAppearance";
 
 /** 阅读器/文本编辑器选区快照：坐标是视口坐标（来自 Range.getBoundingClientRect）。 */
@@ -17,7 +19,7 @@ export interface SelectionInfo {
 
 interface Props {
   sel: SelectionInfo;
-  onHighlight: () => void | Promise<void | boolean>;
+  onHighlight: (color: string) => void | Promise<void | boolean>;
   onAddNote: () => void | Promise<void | boolean>;
   onAskAi: () => void;
   onViewOriginal?: () => void;
@@ -39,11 +41,13 @@ export default function SelectionToolbar({
   const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     setBusy(null);
     setCopied(false);
     setMsg(null);
+    setPaletteOpen(false);
   }, [sel.quote, sel.anchor, sel.pageNo]);
 
   useEffect(() => {
@@ -72,6 +76,11 @@ export default function SelectionToolbar({
   let top = sel.top - H - 8;
   if (top < 6) top = sel.bottom + 8;
   top = Math.max(6, Math.min(vh - H - 8, top));
+  const paletteW = HIGHLIGHT_COLORS.length * 24 + (HIGHLIGHT_COLORS.length - 1) * 6 + 16;
+  const paletteLeft = Math.max(8, Math.min(vw - paletteW - 8, left + 4));
+  const paletteTop = top + H + 8 + 38 <= vh - 8
+    ? top + H + 8
+    : Math.max(8, top - 38 - 8);
 
   const run = async (name: string, fn: () => void | Promise<void | boolean>) => {
     if (busy) return;
@@ -83,7 +92,7 @@ export default function SelectionToolbar({
         setBusy(null);
         return;
       }
-      setMsg(name === "highlight" ? "✓ 已划线" : name === "note" ? "✓ 已写入笔记" : "✓");
+      setMsg(name === "highlight" ? "✓ 已高亮" : name === "note" ? "✓ 已写入笔记" : "✓");
       window.setTimeout(onClose, name === "highlight" || name === "note" ? 550 : 0);
     } catch (e) {
       setBusy(null);
@@ -121,12 +130,18 @@ export default function SelectionToolbar({
       <button
         type="button"
         className="rf-seltb-btn rf-seltb-icon"
-        aria-label="划线高亮"
+        aria-label="高亮"
+        aria-expanded={paletteOpen}
+        aria-haspopup="true"
         disabled={!!busy}
-        title="按当前颜色加入高亮"
-        onClick={() => void run("highlight", onHighlight)}
+        title="选择高亮颜色"
+        onClick={() => {
+          if (busy) return;
+          setMsg(null);
+          setPaletteOpen((open) => !open);
+        }}
       >
-        {busy === "highlight" ? "…" : <TablerIcon icon={tablerValue("highlight")} size={17} />}
+        {busy === "highlight" ? "…" : <Highlighter size={17} strokeWidth={1.75} aria-hidden="true" />}
       </button>
       <button
         type="button"
@@ -209,6 +224,32 @@ export default function SelectionToolbar({
           }}
         >
           {msg}
+        </div>
+      )}
+      {paletteOpen && (
+        <div
+          data-rf-highlight-palette
+          className="rf-highlight-palette"
+          role="group"
+          aria-label="高亮颜色"
+          style={{ position: "fixed", left: paletteLeft, top: paletteTop, zIndex: 1310 }}
+        >
+          {HIGHLIGHT_COLORS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="rf-highlight-swatch"
+              data-rf-highlight-color={c.id}
+              aria-label={`${c.name}高亮颜色`}
+              title={c.name}
+              style={{ backgroundColor: c.value }}
+              disabled={!!busy}
+              onClick={() => {
+                setPaletteOpen(false);
+                void run("highlight", () => onHighlight(c.value));
+              }}
+            />
+          ))}
         </div>
       )}
     </div>

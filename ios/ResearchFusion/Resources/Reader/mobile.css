@@ -382,6 +382,45 @@ body[data-theme="dark"] .pb-example { border-left-color: #a58fd0; background: rg
   margin-left: 1px;
   color: var(--muted);
 }
+
+/* —— v0.13.38：选句高亮 8 色卡（点已有高亮也会弹出；当前色按下，再点取消） —— */
+.rf-mobile-hl-colors {
+  position: fixed;
+  z-index: 125;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .22);
+  backdrop-filter: blur(18px);
+  white-space: nowrap;
+}
+.rf-mobile-hl-color {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.rf-mobile-hl-dot {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .10);
+}
+.rf-mobile-hl-color[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: 0 0 0 1.5px var(--ink);
+}
+.rf-mobile-hl-color:disabled { opacity: .4; }
 .rf-mobile-note-prompt {
   position: fixed;
   z-index: 130;

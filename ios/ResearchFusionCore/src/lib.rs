@@ -1123,6 +1123,38 @@ pub extern "C" fn rf_add_highlight_json(
 }
 
 #[no_mangle]
+pub extern "C" fn rf_add_highlight_color_json(
+    root: *const c_char,
+    rel: *const c_char,
+    quote: *const c_char,
+    color: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let quote = string_arg(quote)?;
+        let color = string_arg(color)?;
+        noteindex::add_highlight_color(&root, &rel, &quote, &color)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_set_highlight_color_json(
+    root: *const c_char,
+    rel: *const c_char,
+    quote: *const c_char,
+    color: *const c_char,
+) -> *mut c_char {
+    ffi_json(|| {
+        let root = string_arg(root)?;
+        let rel = string_arg(rel)?;
+        let quote = string_arg(quote)?;
+        let color = string_arg(color)?;
+        noteindex::set_highlight_color(&root, &rel, &quote, &color)
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn rf_remove_highlight_json(
     root: *const c_char,
     rel: *const c_char,

@@ -480,6 +480,7 @@ struct MarkdownReaderView: UIViewRepresentable {
                 }
             case "addHighlight":
                 let quote = (body["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let color = (body["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "#ffe58a"
                 guard !quote.isEmpty else {
                     replyHandler("选区为空，无法高亮。", nil)
                     return
@@ -487,7 +488,24 @@ struct MarkdownReaderView: UIViewRepresentable {
                 Task { @MainActor in
                     do {
                         let json = try await CoreService.readerAddHighlightJSON(
-                            rootPath: rootPath, rel: relative, quote: quote
+                            rootPath: rootPath, rel: relative, quote: quote, color: color
+                        )
+                        replyHandler(json, nil)
+                    } catch {
+                        replyHandler(["error": error.localizedDescription], nil)
+                    }
+                }
+            case "setHighlightColor":
+                let quote = (body["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let color = (body["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !quote.isEmpty, !color.isEmpty else {
+                    replyHandler("高亮内容或颜色为空，无法换色。", nil)
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        let json = try await CoreService.readerSetHighlightColorJSON(
+                            rootPath: rootPath, rel: relative, quote: quote, color: color
                         )
                         replyHandler(json, nil)
                     } catch {

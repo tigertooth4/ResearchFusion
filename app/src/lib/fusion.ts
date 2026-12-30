@@ -12,6 +12,7 @@
 
 import { projList, projRead, projWrite } from "./bridge";
 import { mainMdItem } from "./bundleModel";
+import { DEFAULT_HIGHLIGHT_COLOR } from "./highlightColors";
 import type { FsItem } from "./types";
 
 export interface FusionQuote {
@@ -220,7 +221,7 @@ export async function addHighlight(
   root: string,
   mdRel: string,
   quote: string,
-  color = "#ffd400",
+  color = DEFAULT_HIGHLIGHT_COLOR,
   type = "高亮",
 ): Promise<boolean> {
   const q = quote.trim();
@@ -247,6 +248,60 @@ export async function addHighlight(
   return true;
 }
 
+/** 右键色板「点当前色取消高亮」：只改 sidecar，不直接改正文。 */
+export async function removeHighlight(root: string, mdRel: string, quote: string): Promise<boolean> {
+  const q = quote.trim();
+  const key = normOf(q);
+  if (!key) return false;
+  let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
+  try {
+    sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
+  } catch {
+    return false;
+  }
+  const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
+  const next = list.filter((h) => !(h && typeof h.quote === "string" && normOf(h.quote) === key));
+  if (next.length === list.length) return false;
+  await projWrite(root, hlSidecarRel(mdRel), JSON.stringify({ ...sidecar, fusedAt: new Date().toISOString(), highlights: next }, null, 2));
+  return true;
+}
+
+/** 右键色板「换一种颜色」：按归一化引文找到高亮并即时改色。 */
+export async function setHighlightColor(
+  root: string,
+  mdRel: string,
+  quote: string,
+  color: string,
+): Promise<boolean> {
+  const key = normOf(quote.trim());
+  if (!key) return false;
+  let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
+  try {
+    sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
+  } catch {
+    return false;
+  }
+  const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
+  let changed = false;
+  for (const h of list) {
+    if (!h || typeof h.quote !== "string" || normOf(h.quote) !== key) continue;
+    h.color = color;
+    h.ok = true;
+    changed = true;
+  }
+  if (!changed) return false;
+  await projWrite(root, hlSidecarRel(mdRel), JSON.stringify({ ...sidecar, fusedAt: new Date().toISOString(), highlights: list }, null, 2));
+  return true;
+}
+
+/** 移除容器中的 rf-hl mark 并还原为文本节点；换色/取消高亮后重绘前必须调用。 */
+export function clearHighlights(container: HTMLElement): void {
+  for (const mark of Array.from(container.querySelectorAll("mark.rf-hl"))) {
+    mark.replaceWith(...Array.from(mark.childNodes));
+  }
+  container.normalize();
+}
+
 /**
  * 渲染后高亮注入：在容器 DOM 上按引文再匹配，包 <mark class="rf-hl">。
  * 跳过 pre/code/.katex（代码与公式不染色）；引文跨行内元素时按文本节点切段包裹。
@@ -254,9 +309,11 @@ export async function addHighlight(
  */
 export function applyHighlights(container: HTMLElement, highlights: FusionQuote[]): void {
   const items = highlights
-    .map((h) => ({ norm: normOf(h.quote), color: h.color }))
+    .map((h) => ({ norm: normOf(h.quote), color: h.color || DEFAULT_HIGHLIGHT_COLOR, quote: h.quote }))
     .filter((h) => h.norm.length >= 4);
-  if (!items.length || !container.isConnected) return;
+  if (!container.isConnected) return;
+  clearHighlights(container);
+  if (!items.length) return;
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   let n: Node | null = null;
@@ -279,12 +336,12 @@ export function applyHighlights(container: HTMLElement, highlights: FusionQuote[
   }
   if (!norm.length) return;
   // 收集命中区间（节点内 [s,e) 半开）；每条引文最多染 8 处
-  const perNode = new Map<number, { s: number; e: number; color: string }[]>();
-  const addRange = (ni: number, s: number, e: number, color: string) => {
+  const perNode = new Map<number, { s: number; e: number; color: string; quote: string }[]>();
+  const addRange = (ni: number, s: number, e: number, color: string, quote: string) => {
     if (e - s < 2) return;
     const list = perNode.get(ni);
-    if (list) list.push({ s, e, color });
-    else perNode.set(ni, [{ s, e, color }]);
+    if (list) list.push({ s, e, color, quote });
+    else perNode.set(ni, [{ s, e, color, quote }]);
   };
   for (const it of items) {
     let from = 0;
@@ -294,15 +351,15 @@ export function applyHighlights(container: HTMLElement, highlights: FusionQuote[
       const start = map[i];
       const end = map[i + it.norm.length - 1];
       if (start.ni === end.ni) {
-        addRange(start.ni, start.off, end.off + 1, it.color);
+        addRange(start.ni, start.off, end.off + 1, it.color, it.quote);
       } else {
         // 跨文本节点：按节点切成多段，逐段染色
         let cur = start;
         while (cur.ni !== end.ni) {
-          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color);
+          addRange(cur.ni, cur.off, nodes[cur.ni].data.length, it.color, it.quote);
           cur = { ni: cur.ni + 1, off: 0 };
         }
-        addRange(end.ni, 0, end.off + 1, it.color);
+        addRange(end.ni, 0, end.off + 1, it.color, it.quote);
       }
       from = i + it.norm.length;
     }
@@ -311,10 +368,10 @@ export function applyHighlights(container: HTMLElement, highlights: FusionQuote[
   for (const [ni, rs] of perNode) {
     rs.sort((a, b) => a.s - b.s || b.e - a.e);
     let prevEnd = 0;
-    const live: { s: number; e: number; color: string }[] = [];
+    const live: { s: number; e: number; color: string; quote: string }[] = [];
     for (const r of rs) {
       const s = Math.max(r.s, prevEnd);
-      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color });
+      if (r.e - s >= 2) live.push({ s, e: r.e, color: r.color, quote: r.quote });
       prevEnd = Math.max(prevEnd, r.e);
     }
     const text = nodes[ni];
@@ -324,6 +381,8 @@ export function applyHighlights(container: HTMLElement, highlights: FusionQuote[
       mid.splitText(r.e - r.s);
       const mark = document.createElement("mark");
       mark.className = "rf-hl";
+      mark.dataset.hlQuote = r.quote;
+      mark.dataset.hlColor = r.color;
       mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
       mid.parentNode?.replaceChild(mark, mid);
       mark.appendChild(mid);
