@@ -542,3 +542,6 @@ body[data-theme="dark"] .cas-lang[data-kernel="manimce"] { color: #c4b5fd; }
 .cas-code .tok-type { color: var(--syn-type); }
 .cas-code .tok-var { color: var(--syn-var); }
 .cas-code .tok-op { color: var(--syn-op); }
+
+/* 选区高亮：8 色色卡是固定浅色底，统一使用深墨色文字保证对比度。 */
+mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }

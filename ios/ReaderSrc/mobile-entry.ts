@@ -770,7 +770,10 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
       mark.className = "rf-hl";
       mark.dataset.hlQuote = r.quote;
       mark.dataset.hlColor = r.color;
-      mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
+      // 与桌面一致：色卡是固定的浅色高亮底，直接使用，不再用 40% 透明混色。
+      // 深色主题下也使用深墨色文字，保证浅底上的对比度。
+      mark.style.background = r.color;
+      mark.style.color = "#1c1a17";
       mid.parentNode?.replaceChild(mark, mid);
       mark.appendChild(mid);
     }

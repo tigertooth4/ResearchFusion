@@ -2765,7 +2765,7 @@ button.notion-page-icon:hover { filter: brightness(.95); outline: 1px solid var(
 .rf-flip.is-flipped .rf-flip-face:not(.rf-flip-back) { pointer-events: none; }
 /* v0.12.5：Fusion 高亮（Zotero 标注染色）——<mark class="rf-hl">，背景色 inline 由
    color-mix(标注色 40%, transparent) 给出，深浅主题下都可读；mark 默认黑字样式洗掉 */
-mark.rf-hl { color: inherit; border-radius: 2px; padding: 0 1px; }
+mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 /* v0.12.4：列表模式栏宽拖拽柄——悬停在表头栏右缘（跨在列间隙上），拖动时左右两栏一增一减 */
 .rf-col-resize { position: absolute; top: -3px; bottom: -3px; right: -6px; width: 11px; cursor: col-resize; z-index: 5; touch-action: none; border-radius: 3px; }
 .rf-col-resize:hover, .rf-col-resize.is-dragging { background: color-mix(in srgb, var(--accent) 30%, transparent); }

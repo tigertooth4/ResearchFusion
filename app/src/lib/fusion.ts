@@ -383,7 +383,10 @@ export function applyHighlights(container: HTMLElement, highlights: FusionQuote[
       mark.className = "rf-hl";
       mark.dataset.hlQuote = r.quote;
       mark.dataset.hlColor = r.color;
-      mark.style.background = `color-mix(in srgb, ${r.color} 40%, transparent)`;
+      // 色卡本身就是浅色高亮底；不要再用 40% 透明混色，否则白底上几乎看不见。
+      // 底色是固定的浅色，所以深色主题下也显式用深墨色文字保证对比度。
+      mark.style.background = r.color;
+      mark.style.color = "#1c1a17";
       mid.parentNode?.replaceChild(mark, mid);
       mark.appendChild(mid);
     }
