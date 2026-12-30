@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BotMessageSquare } from "lucide-react";
+import { BotMessageSquare, Import } from "lucide-react";
 import {
   isTauri,
   bundleExport,
@@ -1347,7 +1347,7 @@ export default function Sidebar(props: Props) {
               }
             })();
           }}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M15 3v5a1 1 0 0 0 1 1h5" /><path d="M18 15v6" /><path d="M21 12.356V9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7.355" /><path d="M21 18h-6" /></svg>
+            <Import size={14} strokeWidth={2} aria-hidden />
           </button>
           {/* v0.12.9：停靠坞撤除「导入文件到项目根目录」按钮（用户定案）——
               导入仍可从文件树右键菜单「导入文件到此处…」进入 */}

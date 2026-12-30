@@ -9,7 +9,14 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.48（2026-12-30）
+## 当前版本：v0.13.49（2026-12-30）
+
+### 停靠坞「导入手写笔记」图标调整（v0.13.49）
+
+- 悬浮工具条最后一个「导入手写笔记」按钮改用 lucide 的 `Import` 图标（`lucide-react`，14px / strokeWidth 2），替换原来的内联文件加号图标，尺寸与停靠坞其他工具按钮一致。
+- 验证：`tsc --noEmit`、`npm run test:math` 与 `npm run build` 通过；Playwright mock 确认按钮 SVG class 为 `lucide lucide-import`、旧内联图标已移除，全程无 pageerror；`npm run tauri build` 成功（30.87 MiB），v0.13.49 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.48（2026-12-30）
 
 ### CAS 渲染选区工具条 + 源码编辑补全、语法高亮与 t_local 标记（v0.13.48）
 
