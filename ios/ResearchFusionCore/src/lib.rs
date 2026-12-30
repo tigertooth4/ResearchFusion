@@ -1128,13 +1128,19 @@ pub extern "C" fn rf_add_highlight_color_json(
     rel: *const c_char,
     quote: *const c_char,
     color: *const c_char,
+    locator_json: *const c_char,
 ) -> *mut c_char {
     ffi_json(|| {
         let root = string_arg(root)?;
         let rel = string_arg(rel)?;
         let quote = string_arg(quote)?;
         let color = string_arg(color)?;
-        noteindex::add_highlight_color(&root, &rel, &quote, &color)
+        let locator = if locator_json.is_null() {
+            None
+        } else {
+            Some(string_arg(locator_json)?)
+        };
+        noteindex::add_highlight_color(&root, &rel, &quote, &color, locator.as_deref())
     })
 }
 

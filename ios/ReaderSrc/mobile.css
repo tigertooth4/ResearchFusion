@@ -545,3 +545,20 @@ body[data-theme="dark"] .cas-lang[data-kernel="manimce"] { color: #c4b5fd; }
 
 /* 选区高亮：8 色色卡是固定浅色底，统一使用深墨色文字保证对比度。 */
 mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
+
+/* v0.13.40 semantic-selection overlay: under sticky reader chrome / selection toolbar.
+   The layer is fixed in viewport coordinates (same paint code as desktop). */
+.rf-hl-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+.rf-hl-overlay-seg {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+  opacity: 1;
+}
+body[data-theme="dark"] .rf-hl-overlay { mix-blend-mode: screen; opacity: 0.3; }

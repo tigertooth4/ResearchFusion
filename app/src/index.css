@@ -4067,3 +4067,21 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 .rf-highlight-swatch:focus-visible { outline: 2px solid var(--accent, #5645d4); outline-offset: 2px; }
 .rf-highlight-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--paper, #fbf7ec), 0 0 0 4px var(--ink, #3c3324); }
 .rf-highlight-swatch:disabled { opacity: 0.55; cursor: default; }
+
+/* v0.13.40 语义选区高亮：Range client rects 的独立 overlay；不拆 KaTeX / 行内标签。 */
+.rf-hl-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  /* The overlay covers the glyphs; multiply keeps dark text exactly as dark as
+     it was on the paper while colouring the paper behind it. */
+  mix-blend-mode: multiply;
+}
+.rf-hl-overlay-seg {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+  opacity: 1;
+}
+:root[data-theme="dark"] .rf-hl-overlay { mix-blend-mode: screen; opacity: 0.3; }

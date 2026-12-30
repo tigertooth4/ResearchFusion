@@ -757,7 +757,7 @@ pub fn load_highlights(root: &str, rel: &str) -> Result<serde_json::Value, Strin
 /// 选区「划线」：与桌面 fusion.ts addHighlight 写同一 `.rfhl.json` 格式并去重。
 /// 返回 `{added, highlights}`，前端无需再读一次 sidecar。
 pub fn add_highlight(root: &str, rel: &str, quote: &str) -> Result<serde_json::Value, String> {
-    add_highlight_color(root, rel, quote, "#ffe58a")
+    add_highlight_color(root, rel, quote, "#ffe58a", None)
 }
 
 fn normalize_highlight_color(color: &str) -> Result<String, String> {
@@ -780,6 +780,7 @@ pub fn add_highlight_color(
     rel: &str,
     quote: &str,
     color: &str,
+    locator_json: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let color = normalize_highlight_color(color)?;
     let q = quote.trim();
@@ -801,7 +802,20 @@ pub fn add_highlight_color(
         .and_then(|h| h.as_array())
         .cloned()
         .unwrap_or_default();
+    let locator_val = locator_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .filter(|v| v.is_object());
     let dup = list.iter().any(|h| {
+        if let Some(new_loc) = locator_val.as_ref() {
+            if let Some(old_loc) = h.get("locator") {
+                let same_loc = old_loc.get("start") == new_loc.get("start")
+                    && old_loc.get("end") == new_loc.get("end")
+                    && old_loc.get("textHash") == new_loc.get("textHash");
+                return same_loc;
+            }
+        }
         h.get("quote")
             .and_then(|q| q.as_str())
             .map(|old| norm(old) == norm(q))
@@ -810,12 +824,16 @@ pub fn add_highlight_color(
     if norm(q).chars().count() < 4 || dup {
         return Ok(serde_json::json!({ "added": false, "highlights": list }));
     }
-    list.push(serde_json::json!({
+    let mut rec = serde_json::json!({
         "quote": q,
         "color": color,
         "type": "高亮",
         "ok": true,
-    }));
+    });
+    if let Some(locator) = locator_val {
+        rec["locator"] = locator;
+    }
+    list.push(rec);
     let version = doc.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
     let source = doc.get("source").and_then(|v| v.as_str()).unwrap_or("selection").to_string();
     doc["version"] = serde_json::json!(version);
@@ -1046,7 +1064,7 @@ mod tests {
     fn add_highlight_color_and_set_highlight_color_round_trip() {
         let root = temp_root("highlight-color");
         let rel = "literature/demo/demo-fusion.md";
-        let first = add_highlight_color(&root, rel, "  能量 守恒  ", "#C4E2FF").unwrap();
+        let first = add_highlight_color(&root, rel, "  能量 守恒  ", "#C4E2FF", None).unwrap();
         assert_eq!(first["added"].as_bool(), Some(true));
         assert_eq!(first["highlights"][0]["color"].as_str(), Some("#c4e2ff"));
 
@@ -1058,7 +1076,21 @@ mod tests {
 
         let missing = set_highlight_color(&root, rel, "不存在的引文", "#bdebcf").unwrap();
         assert_eq!(missing["updated"].as_bool(), Some(false));
-        assert!(add_highlight_color(&root, rel, "另一段要高亮的文字", "not-a-color").is_err());
+        assert!(add_highlight_color(&root, rel, "另一段要高亮的文字", "not-a-color", None).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn add_highlight_with_locator_persists_semantic_formula() {
+        let root = temp_root("highlight-locator");
+        let rel = "literature/demo/demo-fusion.md";
+        let locator = r#"{"version":1,"start":43,"end":44,"textHash":"811c9dc5","formula":{"formula":1,"start":1,"end":5,"tex":"a^{2} + b","display":true}}"#;
+        let added = add_highlight_color(&root, rel, "$$\na^{2} + b\n$$", "#bdebcf", Some(locator)).unwrap();
+        assert_eq!(added["added"].as_bool(), Some(true));
+        assert_eq!(added["highlights"][0]["locator"]["formula"]["tex"].as_str(), Some("a^{2} + b"));
+        let loaded = load_highlights(&root, rel).unwrap();
+        assert_eq!(loaded[0]["locator"]["formula"]["start"].as_u64(), Some(1));
+        assert_eq!(loaded[0]["locator"]["formula"]["end"].as_u64(), Some(5));
         fs::remove_dir_all(root).ok();
     }
 }

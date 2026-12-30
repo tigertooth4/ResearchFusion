@@ -3,6 +3,8 @@ import { hydrateImages, renderMdHtml } from "../../app/src/lib/markdownRender";
 import { frontMatterEditText, splitFrontMatter } from "../../app/src/lib/frontMatter";
 import { citeKeyOfRel } from "../../app/src/lib/citeKey";
 import { originalPdfPageDataUrl } from "./mobileBridge";
+import { readMdSelection, type HighlightLocator, type MdSelection } from "../../app/src/lib/mdSelection";
+import { mdHighlightAtPoint, mdHighlightRectAtPoint, setMdHighlightOverlay } from "../../app/src/lib/highlightOverlay";
 
 interface RenderPayload {
   source: string;
@@ -622,6 +624,7 @@ interface MobileHighlight {
   color?: string;
   type?: string;
   ok?: boolean;
+  locator?: HighlightLocator;
 }
 
 interface MobileSelection {
@@ -630,6 +633,7 @@ interface MobileSelection {
   slug: string;
   context: string;
   rect: DOMRect;
+  md?: MdSelection;
 }
 
 let currentReaderPayload: RenderPayload | null = null;
@@ -701,7 +705,10 @@ function applyMobileHighlights(host: HTMLElement, highlights: MobileHighlight[])
     parent.removeChild(mark);
   });
   host.normalize();
+  // 新式 locator 高亮用 overlay（不拆 KaTeX）；旧 Zotero/引文高亮沿用 mark 引文匹配。
+  setMdHighlightOverlay(host, highlights);
   const items = highlights
+    .filter((h) => !h.locator)
     .map((h) => ({ norm: mobileNorm(String(h.quote ?? "")), color: h.color || "#ffe58a", quote: String(h.quote ?? "").trim() }))
     .filter((h) => h.norm.length >= 4);
   if (!items.length) return;
@@ -805,17 +812,26 @@ function removeMobileHighlightPalette(): void {
   mobileHighlightPalette = null;
 }
 
+function cancelPendingSelectionToolbar(): void {
+  if (selectionTimer !== null) {
+    window.clearTimeout(selectionTimer);
+    selectionTimer = null;
+  }
+}
+
 interface MobileHighlightPaletteOpts {
   rect: DOMRect;
   quote: string;
   /** 未提供表示从选区新建高亮；提供表示对已有 mark 点按换色/取消。 */
   existingColor?: string;
+  locator?: HighlightLocator;
 }
 
 /** 8 色横向色卡：新建高亮选色；已有高亮时当前色 pressed，再点取消，点其它色即时切换。 */
 function showMobileHighlightPalette(opts: MobileHighlightPaletteOpts): void {
   removeMobileHighlightPalette();
   removeSelectionToolbar();
+  cancelPendingSelectionToolbar();
   const bar = document.createElement("div");
   bar.id = "rf-mobile-hl-colors";
   bar.className = "rf-mobile-hl-colors";
@@ -840,7 +856,7 @@ function showMobileHighlightPalette(opts: MobileHighlightPaletteOpts): void {
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      void pickMobileHighlightColor(c, opts.quote, existing, existing && current.id === c.id, button);
+      void pickMobileHighlightColor(c, opts.quote, existing, existing && current.id === c.id, button, opts.locator);
     });
     bar.appendChild(button);
   }
@@ -861,6 +877,7 @@ async function pickMobileHighlightColor(
   existing: boolean,
   remove: boolean,
   button: HTMLButtonElement,
+  locator?: HighlightLocator,
 ): Promise<void> {
   const host = document.getElementById("paper-host");
   if (!host) return;
@@ -872,7 +889,7 @@ async function pickMobileHighlightColor(
     } else if (existing) {
       res = await readerAction<typeof res>("setHighlightColor", { quote, color: color.value });
     } else {
-      res = await readerAction<typeof res>("addHighlight", { quote, color: color.value });
+      res = await readerAction<typeof res>("addHighlight", { quote, color: color.value, locator: locator ? JSON.stringify(locator) : "" });
       if (res.added === false) {
         // 选中的文字可能已经高亮：直接切换为这次选的颜色，而不是丢回「已划线」提示。
         res = await readerAction<typeof res>("setHighlightColor", { quote, color: color.value });
@@ -891,17 +908,21 @@ async function pickMobileHighlightColor(
 document.addEventListener("click", (event) => {
   const target = event.target as HTMLElement | null;
   const mark = target?.closest?.("mark.rf-hl") as HTMLElement | null;
-  if (!mark) return;
   const selection = window.getSelection();
   if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
-  const quote = (mark.dataset.hlQuote ?? mark.textContent ?? "").trim();
+  const hit = mark ? null : mdHighlightAtPoint(event.clientX, event.clientY);
+  if (!mark && !hit) return;
+  const quote = mark ? (mark.dataset.hlQuote ?? mark.textContent ?? "").trim() : hit!.quote;
   if (!quote) return;
   event.preventDefault();
   event.stopPropagation();
   showMobileHighlightPalette({
-    rect: mark.getBoundingClientRect(),
+    rect: mark
+      ? mark.getBoundingClientRect()
+      : mdHighlightRectAtPoint(event.clientX, event.clientY) ?? new DOMRect(event.clientX, event.clientY, 1, 1),
     quote,
-    existingColor: mark.dataset.hlColor ?? "",
+    existingColor: mark ? (mark.dataset.hlColor ?? "") : hit!.color,
+    locator: hit?.locator,
   });
 });
 
@@ -959,7 +980,20 @@ function selectionContextFor(startEl: HTMLElement): string {
   const at = children.indexOf(block);
   const from = Math.max(0, at - 2);
   const to = Math.min(children.length, at + 3);
-  return children.slice(from, to).map((el) => (el.textContent ?? "").trim()).join("\n").slice(0, 1800);
+  const scope = children.slice(from, to);
+  if (scope.length) {
+    try {
+      const host = document.getElementById("paper-host");
+      const r = document.createRange();
+      r.setStartBefore(scope[0]);
+      r.setEndAfter(scope[scope.length - 1]);
+      const md = host ? readMdSelection(host, r) : null;
+      if (md?.text) return md.text.slice(0, 1800);
+    } catch {
+      // 旧 DOM 结构回退到 textContent。
+    }
+  }
+  return scope.map((el) => (el.textContent ?? "").trim()).join("\n").slice(0, 1800);
 }
 
 function mobileSelection(): MobileSelection | null {
@@ -972,7 +1006,8 @@ function mobileSelection(): MobileSelection | null {
   if (!startEl) return null;
   if (!startEl.closest(".paper-page-body")) return null;
   if (startEl.closest("button,input,textarea,select,.paper-flip-back,.paper-page-foot,.mobile-note-rail,.mobile-note-links")) return null;
-  const quote = range.toString().replace(/\s+/gu, " ").trim();
+  const md = readMdSelection(host, range);
+  const quote = md?.text ?? range.toString().replace(/\s+/gu, " ").trim();
   if (quote.length < 2) return null;
   const rect = range.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
@@ -984,6 +1019,7 @@ function mobileSelection(): MobileSelection | null {
     slug,
     context: selectionContextFor(startEl),
     rect,
+    md: md ?? undefined,
   };
 }
 
@@ -1138,6 +1174,7 @@ function selectionIconSvg(kind: string): string {
 }
 
 function showSelectionToolbar(): void {
+  if (mobileHighlightPalette) return;
   removeSelectionToolbar();
   const sel = mobileSelection();
   if (!sel) return;
@@ -1201,9 +1238,11 @@ function showSelectionToolbar(): void {
 }
 
 function scheduleSelectionToolbar(delay = 260): void {
-  if (selectionTimer !== null) window.clearTimeout(selectionTimer);
+  cancelPendingSelectionToolbar();
+  if (mobileHighlightPalette) return;
   selectionTimer = window.setTimeout(() => {
     selectionTimer = null;
+    if (mobileHighlightPalette) return;
     if (document.activeElement?.matches("textarea,input")) return;
     showSelectionToolbar();
   }, delay);
@@ -1213,7 +1252,7 @@ async function runSelectionAction(action: string, sel: MobileSelection, button: 
   const host = document.getElementById("paper-host");
   if (!host) return;
   if (action === "highlight") {
-    showMobileHighlightPalette({ rect: sel.rect, quote: sel.quote });
+    showMobileHighlightPalette({ rect: sel.rect, quote: sel.quote, locator: sel.md?.locator });
     return;
   }
   if (action === "note") {
@@ -1240,13 +1279,15 @@ async function runSelectionAction(action: string, sel: MobileSelection, button: 
     return;
   }
   if (action === "ai") {
-    const prompt = `请结合上下文解释下面这段内容：\n\n> ${sel.quote}\n\n${sel.context}\n\n（${sel.slug}#${sel.anchor}）`;
+    const prompt = `请结合上下文解释下面这段内容：\n\n【来源文件】${currentReaderPayload?.baseRel ?? ""}\n【公式已按完整 LaTeX 语义单元提取】\n> ${sel.quote}\n\n${sel.context}\n\n（${sel.slug}#${sel.anchor}）`;
     try {
       await readerAction<void>("askAI", {
         prompt,
         quote: sel.quote,
         anchor: sel.anchor,
         context: sel.context,
+        source: currentReaderPayload?.baseRel ?? "",
+        md: sel.md,
       });
       removeSelectionToolbar();
       window.getSelection()?.removeAllRanges();

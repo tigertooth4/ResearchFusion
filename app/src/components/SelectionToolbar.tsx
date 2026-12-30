@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Highlighter } from "lucide-react";
 import TablerIcon from "./TablerIcon";
 import { HIGHLIGHT_COLORS } from "../lib/highlightColors";
+import type { MdSelection } from "../lib/mdSelection";
 import { tablerValue } from "../lib/projectAppearance";
 
 /** 阅读器/文本编辑器选区快照：坐标是视口坐标（来自 Range.getBoundingClientRect）。 */
@@ -15,6 +16,8 @@ export interface SelectionInfo {
   top: number;
   bottom: number;
   pageNo?: number;
+  /** 语义选区；高亮/问 AI 用它（公式为完整 LaTeX，不是 DOM 文本）。 */
+  md?: MdSelection;
 }
 
 interface Props {

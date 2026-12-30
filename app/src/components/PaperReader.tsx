@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { hydrateImages } from "../lib/markdownRender";
 import { addHighlight, applyHighlights, loadHighlights } from "../lib/fusion";
+import { readMdSelection } from "../lib/mdSelection";
+import { clearMdHighlightOverlay, setMdHighlightOverlay } from "../lib/highlightOverlay";
 import { citeKeyOfRel } from "../lib/citeKey";
 import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, refTypeLabel, streamPaper, type PaperDoc, type PaperSymbols } from "../lib/paper";
@@ -161,8 +163,19 @@ function selectionContextFromDom(startEl: Element): string {
   const idx = top ? blocks.indexOf(top) : -1;
   const lo = idx >= 0 ? Math.max(0, idx - 2) : 0;
   const hi = idx >= 0 ? Math.min(blocks.length, idx + 3) : Math.min(blocks.length, 5);
-  return blocks
-    .slice(lo, hi)
+  const scope = blocks.slice(lo, hi);
+  if (scope.length) {
+    try {
+      const r = document.createRange();
+      r.setStartBefore(scope[0]);
+      r.setEndAfter(scope[scope.length - 1]);
+      const md = readMdSelection(pageBody, r);
+      if (md?.text) return md.text.slice(0, 6000);
+    } catch {
+      // 极旧 DOM 结构下回退到 textContent。
+    }
+  }
+  return scope
     .map((el) => (el.textContent ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim())
     .filter(Boolean)
     .join("\n\n")
@@ -599,12 +612,7 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
       return;
     }
     const range = s.getRangeAt(0);
-    const quote = range
-      .toString()
-      .replace(/\u00a0/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (quote.length < 2 || !scroller.contains(range.commonAncestorContainer)) {
+    if (!scroller.contains(range.commonAncestorContainer)) {
       setSelToolbar(null);
       return;
     }
@@ -615,6 +623,12 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
       !startEl.closest(".paper-page-body") ||
       startEl.closest("button, input, textarea, select, .paper-page-foot, .paper-flip-back, .note-card-rail, .note-split")
     ) {
+      setSelToolbar(null);
+      return;
+    }
+    const md = readMdSelection(scroller, range);
+    const quote = md?.text ?? range.toString().replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (quote.length < 2) {
       setSelToolbar(null);
       return;
     }
@@ -639,6 +653,7 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
       top: rect.top,
       bottom: rect.bottom,
       pageNo: got.pageNo,
+      md: md ?? undefined,
     });
   }, [rel]);
 
@@ -650,6 +665,10 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   useEffect(() => {
     setSelToolbar(null);
   }, [doc, rel, root]);
+
+  useEffect(() => {
+    return () => clearMdHighlightOverlay(scrollerRef.current);
+  }, []);
 
   useEffect(() => {
     const sc = scrollerRef.current;
@@ -667,10 +686,15 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   const handleSelHighlight = async (color: string): Promise<boolean> => {
     const snap = selToolbar;
     if (!snap) return false;
-    const added = await addHighlight(root, rel, snap.quote, color);
+    const added = await addHighlight(root, rel, snap.quote, color, "高亮", snap.md?.locator);
     if (added) {
       const hls = await loadHighlights(root, rel);
       for (const el of pageRefs.current) if (el) applyHighlights(el, hls);
+      setMdHighlightOverlay(scrollerRef.current, hls);
+      // The toolbar's mousedown preventDefault keeps the native selection alive.
+      // Once the colour is applied it would otherwise remain as a second,
+      // blocky “highlight” above/behind the painted overlay.
+      window.getSelection()?.removeAllRanges();
     }
     return true;
   };
@@ -691,12 +715,14 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
     if (!snap) return;
     const prompt =
       `请解释下面这段论文内容，并说明它在论证中的作用。\n\n` +
+      `【来源文件】${rel}\n` +
+      `【选中约 ${snap.quote.length} 字符；公式已按完整 LaTeX 语义单元提取】\n` +
       `选段：\n${snap.quote}\n\n` +
       `所在上下文（当前块 ±2 块）：\n${snap.context || snap.quote}\n\n` +
       `请尽量给出依据（定理 / 公式 / 页码）。`;
     window.dispatchEvent(
       new CustomEvent("rf-ask-ai", {
-        detail: { prompt, quote: snap.quote, anchor: snap.anchor, context: snap.context },
+        detail: { prompt, quote: snap.quote, anchor: snap.anchor, context: snap.context, source: rel, md: snap.md },
       }),
     );
   };
@@ -846,6 +872,7 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
     // v0.12.5：Fusion 高亮注入（Zotero 标注染色，sidecar = <stem>.rfhl.json）
     void (async () => {
       const hls = await loadHighlights(root, rel);
+      setMdHighlightOverlay(scrollerRef.current, hls);
       if (!hls.length) return;
       for (const el of els) applyHighlights(el, hls);
     })();
@@ -1344,6 +1371,7 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
         root={root}
         rel={rel}
         containers={() => pageRefs.current}
+        overlayRoot={() => scrollerRef.current}
         onInfo={onInfo}
       />
 

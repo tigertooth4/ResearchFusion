@@ -1,8 +1,26 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.9**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.15**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.9（2026-12-26）
+## 当前版本：v0.9.15（2026-12-30）
+
+### iPhone 高亮色卡与选区工具条的触摸竞态修复（v0.9.15）
+
+- 修复 iPhone 上点「高亮」后，色卡与选区工具条偶发同时出现并导致点选颜色无响应的问题：色卡打开时取消尚未触发的 `selectionTimer`，并在色卡存在期间阻止 `selectionchange` / `touchend` / `mouseup` 再次调度工具条。
+- 修复不改变高亮色、locator 与渲染格式；`mobile-hl-race` 复现（修复前 palette 与 toolbar 并存）与 `md-sel-mobile` 回归通过，`xcodebuild` Simulator 与真机 Debug 均 BUILD SUCCEEDED，iPhone 模拟器与 iPhone 真机已安装 v0.9.15。
+
+## 往期版本：v0.9.14（2026-12-30）
+
+### 高亮覆盖层连续性与可读性修复（v0.9.14）
+
+- 与桌面 v0.13.41 同步：iOS `mobile.css` 补齐 `.rf-hl-overlay` 的 fixed/inset/pointer-events 与混色模式（暗色 screen 0.3），修复之前覆盖层只剩 `z-index` 导致高亮块错位到页面左下角的问题。
+- 选区高亮改为同视觉行整行合并，并在应用色卡后清空系统选区；正文保持可读、高亮背景连续。`md-sel-mobile` 回归通过；Simulator 与真机 Debug xcodebuild BUILD SUCCEEDED，iPhone/iPad 模拟器与 iPhone 真机已安装 v0.9.14（物理 iPad 此次连接不可达）。详见桌面 `app/README.md` 的 v0.13.41 条目。
+
+## 往期版本：v0.9.13（2026-12-30）
+
+### Markdown 语义选区与不碎块高亮（v0.9.13）
+
+- WKWebView 阅读器接入桌面同款 `mdSelection` 语义选区：KaTeX 为原子，整公式取 annotation TeX，部分选区吸附为完整 LaTeX；高亮改为 locator 覆盖层并写入 `.rfhl.json`，旧 quote 高亮保留回退。详见 `app/README.md` 的 v0.13.40 / iOS v0.9.13 条目。
 
 ### 文档顶栏在 iPad 也改为图标（v0.9.9，桌面 v0.13.15）
 

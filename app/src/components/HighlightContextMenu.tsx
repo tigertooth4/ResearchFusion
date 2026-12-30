@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { applyHighlights, loadHighlights, removeHighlight, setHighlightColor } from "../lib/fusion";
 import { HIGHLIGHT_COLORS, highlightColorFor } from "../lib/highlightColors";
+import { mdHighlightAtPoint, setMdHighlightOverlay } from "../lib/highlightOverlay";
 
 interface Props {
   root: string;
   rel: string;
   /** 返回可能包含高亮 mark 的容器（阅读页、编辑器预览）。 */
   containers: () => Array<HTMLElement | null>;
+  /** 阅读器滚动容器：overlay 高亮按坐标命中，并在换色/取消后重绘。 */
+  overlayRoot?: () => HTMLElement | null;
   onInfo?: (message: string) => void;
 }
 
@@ -25,7 +28,7 @@ const MENU_H = 40;
  * 高亮区域上的右键色板（macOS / WKWebView 桌面端；iPhone/iPad 使用 mobile-entry 的 tap 色板）。
  * 当前颜色按 nearest 匹配为选中；点当前色 = 取消高亮，点其它色 = 就地换色。
  */
-export default function HighlightContextMenu({ root, rel, containers, onInfo }: Props) {
+export default function HighlightContextMenu({ root, rel, containers, overlayRoot, onInfo }: Props) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -38,15 +41,25 @@ export default function HighlightContextMenu({ root, rel, containers, onInfo }: 
     const onContext = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       const mark = target?.closest("mark.rf-hl") as HTMLElement | null;
-      if (!mark || !containers().some((el) => el?.contains(mark))) return;
-      const quote = (mark.dataset.hlQuote ?? mark.textContent ?? "").trim();
+      let quote = "";
+      let color = "";
+      if (mark && containers().some((el) => el?.contains(mark))) {
+        quote = (mark.dataset.hlQuote ?? mark.textContent ?? "").trim();
+        color = mark.dataset.hlColor ?? "";
+      } else {
+        if (!overlayRoot) return;
+        const hit = mdHighlightAtPoint(event.clientX, event.clientY);
+        if (!hit) return;
+        quote = hit.quote;
+        color = hit.color;
+      }
       if (!quote) return;
       event.preventDefault();
       event.stopPropagation();
       const left = Math.max(8, Math.min(window.innerWidth - MENU_W - 8, event.clientX - MENU_W / 2));
       const below = event.clientY + 12;
       const top = below + MENU_H <= window.innerHeight - 8 ? below : Math.max(8, event.clientY - MENU_H - 12);
-      setMenu({ left, top, quote, color: mark.dataset.hlColor ?? "" });
+      setMenu({ left, top, quote, color });
     };
     document.addEventListener("contextmenu", onContext, true);
     return () => document.removeEventListener("contextmenu", onContext, true);
@@ -85,6 +98,7 @@ export default function HighlightContextMenu({ root, rel, containers, onInfo }: 
       for (const el of containers()) {
         if (el?.isConnected) applyHighlights(el, highlights);
       }
+      if (overlayRoot) setMdHighlightOverlay(overlayRoot(), highlights);
       onInfo?.(active ? "已取消高亮" : "已更换高亮颜色");
       setMenu(null);
     } catch (error) {

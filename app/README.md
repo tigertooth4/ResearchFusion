@@ -3,18 +3,37 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.12，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.15，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.39（2026-12-30）
+## 当前版本：v0.13.41（2026-12-30）
+
+### 高亮覆盖层连续性与可读性修复（v0.13.41 / iOS v0.9.14）
+
+- 修复高亮后正文被压暗：`.rf-hl-overlay` 改用 `mix-blend-mode: multiply`（暗色 `screen` + 0.3 opacity），seg opacity 改为 1；PaperReader 成功写入高亮后清空浏览器原生 selection，避免蓝色选区与覆盖层叠加。
+- 修复公式处高亮空洞：`highlightOverlay.mergedRects` 把同一视觉行的全部 client rect 取最小/最大边界合并（垂直重叠 ≥ 55%），整行背景连续，不再在 KaTeX inline box 间留缝。
+- iOS `mobile.css` 补齐 overlay 的 fixed/inset/pointer-events base（此前只有 z-index，导致覆盖层在 iPhone 上错位）；重建 `reader.bundle.js` / `mobile.css` 资源。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math`、桌面 Rust 434 passed / 17 ignored 通过；桌面 Playwright 确认高亮从 19 段碎块合并为 6 段整行、selection 归零、文字保持深色清晰，`md-sel-highlight` / `md-sel-mobile` 均 PASS。`npm run tauri build` 成功（30.85 MiB），v0.13.41 已安装到 `/Applications/ResearchFusion.app`；iOS Simulator 与真机 Debug xcodebuild 均 BUILD SUCCEEDED，iPhone/iPad 模拟器与 iPhone 真机已装 v0.9.14（物理 iPad 此次连接不可达，未完成升级）。
+
+## 往期版本：v0.13.40（2026-12-30）
+
+### Markdown 语义选区与不碎块高亮（v0.13.40 / iOS v0.9.13）
+
+- 新增 `app/src/lib/mdSelection.ts`：正文选区提取为干净可见文本，每个 `.katex` 是一个原子（不重复读 MathML/KaTeX 两层）；整条公式取完整 annotation TeX，选中公式局部时按 MathML 语义子树用 `mathml-to-latex` 还原最小完整 LaTeX。新增 `highlightOverlay.ts`：高亮由 fixed 覆盖层按 client rect 绘制，不再改动公式的 inline DOM。
+- `.rfhl.json` 的 `FusionQuote` 新增可选 `locator`（start/end/textHash + formula{formula,start,end,tex,display}）；旧无 locator 的 quote 高亮仍走文本匹配。Rust core / C ABI / Swift / iOS `mobile-entry.ts` 全链路透传 locator；选区上下文和问 AI 提示词均使用语义文本并标注来源文件。
+- 依赖新增 `mathml-to-latex`。
+- 验证：`tsc --noEmit`、`npm run build`、`npm run test:math` 全过；桌面 Rust 434 passed / 17 ignored，iOS core 323 passed / 4 ignored；桌面 Playwright 验证局部公式选区→薄荷高亮→点当前色取消→换色→刷新恢复→问 AI 携带完整 LaTeX 且上下文无 MathML 重复；iPhone 宽度 bundle 同链路通过（无 pageerror）。`cargo test noteindex::tests` 6 passed（含 locator 持久化）。iOS 模拟器/真机 Debug BUILD SUCCEEDED，iPhone/iPad 模拟器和 iPhone、物理 iPad 均已装 v0.9.13；`npm run tauri build` 成功，v0.13.40 已安装到 `/Applications/ResearchFusion.app`。
+
+## 往期版本：v0.13.39（2026-12-30）
 
 ### 高亮底色可见性修复（v0.13.39）
 
 - 修复 8 色高亮「点了但看不见」：旧实现把 `#ffe58a` 等浅色再用 `color-mix(… 40%, transparent)` 稀释，白底上几乎无对比度。现在桌面与 iOS 都直接使用色卡的原色作为 `<mark class="rf-hl">` 背景，并固定深墨色前景（`#1c1a17`），浅色/深色主题下都能看清。
 - 回归测试现在额外断言 `getComputedStyle(mark).backgroundColor` 是真实色值（柠檬黄、天青、薄荷、珊瑚），不再只检查 `data-hl-color`。
+
 
 ## 往期版本：v0.13.38（2026-12-30）
 

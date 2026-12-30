@@ -14,6 +14,7 @@ import { projList, projRead, projWrite } from "./bridge";
 import { mainMdItem } from "./bundleModel";
 import { DEFAULT_HIGHLIGHT_COLOR } from "./highlightColors";
 import type { FsItem } from "./types";
+import type { HighlightLocator } from "./mdSelection";
 
 export interface FusionQuote {
   /** 高亮引文（已去截断省略号） */
@@ -24,6 +25,8 @@ export interface FusionQuote {
   type: string;
   /** Fusion 时是否已在文稿中匹配到（sidecar 内记录） */
   ok?: boolean;
+  /** 新式选区定位：正文可见偏移 + 语义公式子串；旧 Zotero 引文没有该字段。 */
+  locator?: HighlightLocator;
 }
 
 export interface FusionReport {
@@ -223,6 +226,7 @@ export async function addHighlight(
   quote: string,
   color = DEFAULT_HIGHLIGHT_COLOR,
   type = "高亮",
+  locator?: HighlightLocator,
 ): Promise<boolean> {
   const q = quote.trim();
   if (normOf(q).length < 4) return false;
@@ -233,10 +237,17 @@ export async function addHighlight(
     // 首次划线：sidecar 还不存在
   }
   const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
-  if (list.some((h) => h && typeof h.quote === "string" && normOf(h.quote) === normOf(q))) {
+  const duplicate = list.some((h) => {
+    if (!h || typeof h.quote !== "string") return false;
+    if (locator && h.locator) {
+      return h.locator.start === locator.start && h.locator.end === locator.end && h.locator.textHash === locator.textHash;
+    }
+    return normOf(h.quote) === normOf(q);
+  });
+  if (duplicate) {
     return false;
   }
-  list.push({ quote: q, color, type, ok: true });
+  list.push({ quote: q, color, type, ok: true, ...(locator ? { locator } : {}) });
   const out = {
     ...sidecar,
     version: sidecar.version ?? 1,
@@ -309,6 +320,7 @@ export function clearHighlights(container: HTMLElement): void {
  */
 export function applyHighlights(container: HTMLElement, highlights: FusionQuote[]): void {
   const items = highlights
+    .filter((h) => !h.locator)
     .map((h) => ({ norm: normOf(h.quote), color: h.color || DEFAULT_HIGHLIGHT_COLOR, quote: h.quote }))
     .filter((h) => h.norm.length >= 4);
   if (!container.isConnected) return;
