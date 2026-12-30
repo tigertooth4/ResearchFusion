@@ -1,8 +1,15 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.15**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.16**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.15（2026-12-30）
+## 当前版本：v0.9.16（2026-12-30）
+
+### 重新编译 iPhone／iPad 客户端并同步 Reader 围栏修复（v0.9.16）
+
+- 重新构建嵌入式 Reader TypeScript bundle，纳入桌面 v0.13.45 的相邻代码围栏解析修复：闭合围栏必须与开围栏同字符、长度不短于开围栏且整行同字符，支持 `~~~` 及更长围栏；连续两个 ` ```wolfram ` 围栏不会再吞并第二个块。
+- 本轮未修改 Swift 业务代码；iPhone、iPad 使用同一 App，v0.9.16 重新编译并安装到 iPhone、iPad 两端。
+
+## 往期版本：v0.9.15（2026-12-30）
 
 ### iPhone 高亮色卡与选区工具条的触摸竞态修复（v0.9.15）
 
