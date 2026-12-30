@@ -788,12 +788,16 @@ function renderSegment(md: string, ctx: Ctx, inBlock = false): string {
         j++;
         if (t.endsWith("$$")) break;
       }
-    } else if (first.startsWith("```")) {
+    } else if (/^(`{3,}|~{3,})/.test(first)) {
+      // 闭合围栏必须与开围栏同字符、长度不短于开围栏，且整行只能由该字符组成。
+      // 旧判定把「``` 」这个合法闭合行跳过后会吞掉下一个代码块的开头（相邻两个
+      // ```wolfram 围栏时第二个块的代码漏成正文、卡内变空）。
+      const fence = first.match(/^(`{3,}|~{3,})/)![1];
       while (j < lines.length) {
         const t = lines[j].trim();
         para.push(lines[j]);
         j++;
-        if (t.startsWith("```") && t.length > 3) break;
+        if (t.length >= fence.length && t === fence[0].repeat(t.length)) break;
       }
     } else {
       while (j < lines.length) {

@@ -146,6 +146,26 @@ try {
   const unclosed = desk.renderMdHtml("```wolfram\n2+2");
   check("boundary: 未闭合 fence 不崩溃且保留代码", typeof unclosed === "string" && unclosed.replace(/<[^>]+>/g, "").includes("2+2"));
 
+  // 相邻代码围栏：闭合行必须被识别为围栏终点，不能吞掉下一个块的开头。
+  // 回归：第二个 ```wolfram 的 Simplify[...] 漏到卡外、卡内为空、后面还多出空代码块。
+  const twoWolfram = "```wolfram\n1+1\n```\n\n```wolfram\nSimplify[x^2 + 2 x y + y^2]\n```";
+  const twoWolframHtml = desk.renderPaper(twoWolfram).pages.map((p) => p.html).join("\n");
+  check("boundary: 相邻 CAS 围栏各自成块", count(twoWolframHtml, /class="cas-block"/g) === 2);
+  check(
+    "boundary: 第二个 CAS 块的代码保留在卡片内",
+    /<pre class="cas-code"><code>(?:(?!<\/code>).)*Simplify(?:(?!<\/code>).)*<\/code><\/pre>/s.test(twoWolframHtml),
+  );
+  check(
+    "boundary: 围栏内容不泄漏为正文或空代码块",
+    !/<p(?:\s[^>]*)?>[\s\S]*Simplify/.test(twoWolframHtml) && !/<pre><code><\/code><\/pre>/.test(twoWolframHtml),
+  );
+  const twoPlain = "```javascript\nconst a = 1;\n```\n\n```javascript\nconst b = 2;\n```";
+  const twoPlainHtml = desk.renderPaper(twoPlain).pages.map((p) => p.html).join("\n");
+  check(
+    "boundary: 相邻普通代码围栏也不互相吞并",
+    count(twoPlainHtml, /language-javascript/g) === 2 && !/<p(?:\s[^>]*)?>/.test(twoPlainHtml) && !/<pre><code><\/code><\/pre>/.test(twoPlainHtml),
+  );
+
   // TinyTalk 卡片结构：每块一个头部（语言标签 + 运行按钮挂载点），代码语法高亮，输出区常驻。
   check("card: 头部数量与 CAS 块一致", count(html, /class="cas-head"/g) === actual.casBlocks);
   check("card: 运行按钮挂载点与 CAS 块一致", count(html, /data-cas-actions/g) === actual.casBlocks);
