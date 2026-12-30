@@ -65,6 +65,17 @@ function SidebarCaret({ collapsed }: { collapsed: boolean }) {
   );
 }
 
+function fsItemByRel(items: FsItem[], rel: string): FsItem | null {
+  for (const item of items) {
+    if (item.rel === rel) return item;
+    if (item.kind === "dir" && item.children && rel.startsWith(`${item.rel}/`)) {
+      const found = fsItemByRel(item.children, rel);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 /** v0.12.8：最近行按「文档所属类型」出图标（与 iOS v0.8.2 同口径）：
  *  文献用书、笔记用笔记本，其余按扩展名。 */
 function recentGlyph(rel: string) {
@@ -375,7 +386,7 @@ function TreeRows({
                       {(it.children ?? []).length}
                     </span>
                   )}
-                  {it.kind === "file" && ctx.favSet.has(it.rel) && (
+                  {ctx.favSet.has(it.rel) && (
                     <span className="shrink-0 text-[10px]" style={{ color: "var(--accent)" }} title="已收藏">
                       ★
                     </span>
@@ -811,6 +822,7 @@ export default function Sidebar(props: Props) {
             return [
               { label: "打开文稿", fn: () => { setMenu(null); if (b.md) onOpenFile(b.md); else onInfo("这个条目里没有文稿（.md）"); } },
               { label: "打开扫描稿", fn: () => { setMenu(null); if (b.scan) onOpenFile(b.scan); else onInfo("这个条目里没有扫描版 PDF"); } },
+              { label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏", fn: () => { setMenu(null); toggleFav(menu.item.rel); } },
               { label: "导出…", fn: (e?: React.MouseEvent) => {
                   const ev = e as React.MouseEvent | undefined;
                   setMenu(null);
@@ -835,6 +847,7 @@ export default function Sidebar(props: Props) {
             // v0.11.94：在子目录里导入文件（自动渲染成 MD）
             { label: "导入文件到此处…", fn: () => importInto(menu.item.rel) },
             { label: "打开画廊", fn: () => { setMenu(null); onOpenGallery(menu.item.rel); } },
+            { label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏", fn: () => { setMenu(null); toggleFav(menu.item.rel); } },
             { label: "重命名", fn: () => beginEdit("rename", menu.item.rel, menu.item.name) },
             { label: "复制副本", fn: () => duplicateItem(menu.item) },
             { label: "复制路径", fn: () => copyItemPath(menu.item) },
@@ -853,7 +866,7 @@ export default function Sidebar(props: Props) {
           ...(menu.item.name.toLowerCase().endsWith(".pdf")
             ? [{ label: "PDF→MD 转换全文", fn: () => void convertPdf(menu.item) }]
             : []),
-          { label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏", fn: () => toggleFav(menu.item.rel) },
+          { label: favorites.includes(menu.item.rel) ? "取消收藏" : "★ 收藏", fn: () => { setMenu(null); toggleFav(menu.item.rel); } },
           ...(isImageFile(menu.item.name)
             ? [
                 { label: "扫描增强（保留色彩）", fn: () => void enhanceImage(menu.item, "color") },
@@ -871,15 +884,26 @@ export default function Sidebar(props: Props) {
     project.name.toLowerCase().includes(projectQuery.trim().toLowerCase()),
   );
   const visibleRecent = recentFiles.filter((f) => projects.some((p) => p.root === f.root));
+  const favoriteProjects = projects.filter((project) => project.favorite);
   const favoriteRows = Object.entries(favAll).flatMap(([root, rels]) => {
     const project = projects.find((p) => p.root === root);
     if (!project) return [];
-    return rels.map((rel) => ({
-      root,
-      rel,
-      projectName: project.name,
-      isDir: dirRelsByRoot[root]?.has(rel) ?? false,
-    }));
+    return rels.map((rel) => {
+      const item = fsItemByRel(trees[root] ?? [], rel);
+      const parentRel = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+      const isDir = item ? item.kind === "dir" : (dirRelsByRoot[root]?.has(rel) ?? false);
+      const isBundle = !!item && isDir && isBundleDir(item, parentRel);
+      const bundle = isBundle ? bundleInfo(item) : null;
+      return {
+        root,
+        rel,
+        projectName: project.name,
+        name: item ? (bundle?.displayName ?? item.name) : (rel.split("/").pop() ?? rel),
+        isDir,
+        isBundle,
+        bundleMd: bundle?.md ?? null,
+      };
+    });
   });
 
   const favoritesSection = (
@@ -896,20 +920,39 @@ export default function Sidebar(props: Props) {
       </button>
       {!collapsedSections.favorites && (
         <div id="notion-sidebar-favorites">
-          {favoriteRows.length === 0 ? (
-            <p className="notion-sidebar-empty">给文档或目录点 ☆ 后可在这里快速打开</p>
-          ) : favoriteRows.map((row) => (
+          {favoriteProjects.length === 0 && favoriteRows.length === 0 ? (
+            <p className="notion-sidebar-empty">给项目、文档或目录设收藏后可在这里快速打开</p>
+          ) : null}
+          {favoriteProjects.map((project) => (
+            <button
+              key={`favorite-project::${project.root}`}
+              type="button"
+              className="notion-nav-row"
+              data-favorite-project={project.root}
+              title={project.root}
+              onClick={() => onSelect(project.root)}
+            >
+              <span className="notion-nav-star" aria-hidden>★</span>
+              <span className="truncate">{project.name}</span>
+              <span className="ml-auto shrink-0 text-[10px]" style={{ color: "var(--ink-tertiary)" }}>项目</span>
+            </button>
+          ))}
+          {favoriteRows.map((row) => (
             <div key={`${row.root}::${row.rel}`} className="notion-nav-row group">
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 onClick={() => {
                   if (row.root !== activeRoot) onSelect(row.root);
-                  if (row.isDir) onOpenGallery(row.rel); else onOpenFile(row.rel);
+                  if (row.isBundle) {
+                    if (row.bundleMd) onOpenFile(row.bundleMd);
+                    else onInfo("这个条目里没有默认 Markdown；右键「显示包内容」可查看内部文件");
+                  } else if (row.isDir) onOpenGallery(row.rel);
+                  else onOpenFile(row.rel);
                 }}
                 title={`${row.root}/${row.rel}`}
               >
                 <span className="text-[var(--ink-tertiary)]">{row.isDir ? "▸" : "☆"}</span>
-                <span className="truncate">{row.rel.split("/").pop()}</span>
+                <span className="truncate">{row.name}</span>
                 <span className="ml-auto max-w-[45%] shrink-0 truncate text-[10px]" style={{ color: "var(--ink-tertiary)" }}>
                   {row.projectName}
                 </span>
@@ -1424,7 +1467,12 @@ export default function Sidebar(props: Props) {
                           if (event.key === "Escape") setRenamingRoot(null);
                         }}
                       />
-                    ) : <span className="truncate">{project.name}</span>}
+                    ) : (
+                      <>
+                        <span className="truncate">{project.name}</span>
+                        {project.favorite && <span className="notion-project-favorite" title="已收藏" aria-label="已收藏">★</span>}
+                      </>
+                    )}
                   </button>
                   {renamingRoot !== project.root && (
                     <button className="notion-project-more" aria-label={`${project.name} 的操作`} onClick={(event) => {
