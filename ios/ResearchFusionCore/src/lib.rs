@@ -273,6 +273,16 @@ pub mod ocr_quality {
     include!(concat!(env!("OUT_DIR"), "/shared_ocr_quality.rs"));
 }
 
+// v0.14.0：研究运行账本（Run Ledger）共享给桌面与 iOS。
+pub mod runs {
+    include!(concat!(env!("OUT_DIR"), "/shared_runs.rs"));
+}
+
+// v0.14.0：项目技能（Skills）共享给桌面与 iOS。
+pub mod skills {
+    include!(concat!(env!("OUT_DIR"), "/shared_skills.rs"));
+}
+
 pub mod noteindex;
 
 pub mod agent {
@@ -326,10 +336,10 @@ pub mod agent {
             } else {
                 let prompt = format!(
                     "{}\n\n当前为 iOS 版：run_python 不可用，不要建议或调用它；批量任务改用 write_file 或直接在回答中给出步骤。",
-                    system_prompt()
+                    system_prompt(root)
                 );
                 mobile_state = Some(
-                    json!({"messages": [{"role": "system", "content": prompt}], "pending": []})
+                    json!({"messages": [{"role": "system", "content": prompt}], "pending": [], "sources": []})
                         .to_string(),
                 );
             }

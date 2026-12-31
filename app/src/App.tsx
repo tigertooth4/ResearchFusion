@@ -59,6 +59,8 @@ import { migrateLiteratureFusion } from "./lib/literatureFusion";
 import { isLiteratureDisplayRel } from "./lib/bundleNames";
 import ProofreadDialog from "./components/ProofreadDialog";
 import ProposalCenter from "./components/ProposalCenter";
+import RunDialog from "./components/RunDialog";
+import LitSearchDialog from "./components/LitSearchDialog";
 import ConvertBanner from "./components/ConvertBanner";
 import { convertFinish, convertStart, toastDismissKey, toastPush } from "./lib/convertBus";
 import { loadRecentFiles, pushRecentFile, remapFusedRel, saveRecentFiles, type RecentFile } from "./lib/recentFiles";
@@ -125,6 +127,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectSyncOpen, setProjectSyncOpen] = useState(false);
   const [proposalOpen, setProposalOpen] = useState(false);
+  /** v0.14.0：运行账本详情弹窗（rf-open-run 事件打开）。 */
+  const [runOpen, setRunOpen] = useState<{ root: string; runId: string } | null>(null);
   const [proposalCount, setProposalCount] = useState(0);
   /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
   const syncBusy = useSyncExternalStore(subscribeSyncActivity, getSyncActivitySnapshot, getSyncActivitySnapshot);
@@ -132,6 +136,7 @@ export default function App() {
   const [appearanceRequest, setAppearanceRequest] = useState<{ root: string; tab: "icon" | "cover" } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
+  const [litSearchOpen, setLitSearchOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** v0.11.72：⌘K 选择器模式（插入块引用等），非 null 时面板只显示这些条目 */
@@ -205,6 +210,18 @@ export default function App() {
     window.addEventListener("rf-open-proposals", onOpenProposals);
     return () => window.removeEventListener("rf-open-proposals", onOpenProposals);
   }, []);
+  /** v0.14.0：运行引用 / CAS 输出 / 提案来源里的 run:<id> → 打开运行记录详情。 */
+  useEffect(() => {
+    const onOpenRun = (ev: Event) => {
+      const d = (ev as CustomEvent<{ runId?: string; root?: string }>).detail;
+      const runId = d?.runId?.trim();
+      if (!runId) return;
+      const root = d?.root || activeRoot;
+      if (root) setRunOpen({ root, runId });
+    };
+    window.addEventListener("rf-open-run", onOpenRun);
+    return () => window.removeEventListener("rf-open-run", onOpenRun);
+  }, [activeRoot]);
   /** v0.13.1 Phase 1：AI 证据链接 [S#]（`rel.md#L12` / `#audit:12`）→ 打开源文件并跳转。 */
   useEffect(() => {
     const onOpenSource = (ev: Event) => {
@@ -1189,6 +1206,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
+        { id: "lit-search", label: "在线检索文献（OpenAlex / PubMed）", run: () => setLitSearchOpen(true) },
         { id: "webdav", label: "WebDAV与同步设置…", run: () => setSettingsOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
         activeRoot
@@ -1369,6 +1387,10 @@ export default function App() {
         />
       )}
 
+      {runOpen && (
+        <RunDialog root={runOpen.root} runId={runOpen.runId} onClose={() => setRunOpen(null)} />
+      )}
+      {litSearchOpen && <LitSearchDialog onClose={() => setLitSearchOpen(false)} />}
       {proposalOpen && activeRoot && (
         <ProposalCenter
           root={activeRoot}

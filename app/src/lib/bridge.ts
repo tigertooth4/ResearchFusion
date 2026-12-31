@@ -1616,6 +1616,8 @@ export interface KernelOutput {
   type: "text" | "error";
   text: string;
   artifacts?: string[];
+  /** 本次执行对应的运行账本 id（.researchfusion/runs/<id>.json）。 */
+  runId?: string | null;
 }
 
 /** 内核可用性探测：resolved 为自动解析后的可执行路径，exists 表示是否找到。 */
@@ -1942,6 +1944,114 @@ export async function proofAudit(
     apiKey: cfg.apiKey,
     model: cfg.model,
   });
+}
+
+/** v0.14.0：研究复盘（Fresh-eyes Review）——四问复盘项目进展 → AI 提案箱。 */
+export async function researchReview(
+  root: string,
+  rel: string | undefined,
+  goal: string | undefined,
+  cfg: LlmConfig,
+): Promise<Proposal> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持研究复盘");
+  return invoke<Proposal>("research_review", {
+    root,
+    rel: rel || null,
+    goal: goal || null,
+    baseUrl: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+  });
+}
+
+// ---------- v0.14.0：研究运行账本（Run Ledger）与项目技能（Skills） ----------
+
+export interface RunRecord {
+  id: string;
+  kind: string;
+  title: string;
+  state: "running" | "done" | "error" | "cancelled" | string;
+  created: number;
+  finished?: number | null;
+  durationMs?: number | null;
+  rel: string;
+  lang: string;
+  codeHash: string;
+  execKey: string;
+  artifactDir: string;
+  artifacts: string[];
+  summary: string;
+  model?: string | null;
+  parentId?: string | null;
+  meta?: Record<string, unknown> | null;
+}
+
+export async function runsList(root: string, limit = 50): Promise<RunRecord[]> {
+  if (!isTauri) return [];
+  return invoke<RunRecord[]>("runs_list", { root, limit });
+}
+
+export async function runsGet(root: string, id: string): Promise<RunRecord | null> {
+  if (!isTauri) return null;
+  return invoke<RunRecord | null>("runs_get", { root, id });
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  source: "builtin" | "project" | string;
+  body: string;
+}
+
+export async function skillList(root: string): Promise<Skill[]> {
+  if (!isTauri) return [];
+  return invoke<Skill[]>("skill_list", { root });
+}
+
+export async function skillGet(root: string, id: string): Promise<Skill | null> {
+  if (!isTauri) return null;
+  return invoke<Skill | null>("skill_get", { root, id });
+}
+
+// ---------- v0.14.0：文献在线检索（OpenAlex / PubMed）与证据图 ----------
+
+export interface LitHit {
+  source: string;
+  id: string;
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  url: string;
+  doi: string;
+  abstractText: string;
+  citedBy?: number | null;
+}
+
+export interface LitSearchResult {
+  hits: LitHit[];
+  errors: string[];
+  sources: string[];
+}
+
+export async function litSearch(query: string, limit = 10): Promise<LitSearchResult> {
+  if (!isTauri) return { hits: [], errors: ["浏览器演示模式不支持在线文献检索"], sources: [] };
+  return invoke<LitSearchResult>("lit_search", { query, limit });
+}
+
+/** 保存 canvas 裁剪出的 PNG data URL 到项目内相对路径（如 bundle/evidence/figure-p3-xxx.png）。 */
+export async function savePngDataUrl(root: string, rel: string, dataUrl: string): Promise<string> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持保存证据图");
+  return invoke<string>("write_png_data_url", { root, rel, dataUrl });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauri) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
+  await invoke("open_external_url", { url });
 }
 
 /** v0.13.0（PaperRead 借鉴 Phase 1）：统一 RAG 上下文组装。 */

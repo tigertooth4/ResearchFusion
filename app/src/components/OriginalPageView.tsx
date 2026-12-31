@@ -6,6 +6,7 @@ import {
   matchLayoutBlocks,
   type LayoutBlock,
 } from "../lib/originalPage";
+import { savePngDataUrl } from "../lib/bridge";
 
 /**
  * v0.13.6：原页查看器。
@@ -47,6 +48,18 @@ export default function OriginalPageView({
   const [baseWidth, setBaseWidth] = useState(0);
   /** 卡片内放大后固定滚动视口高度；否则卡片会被放大后的 canvas 撑高，无法在内部拖动平移。 */
   const [lockedHeight, setLockedHeight] = useState<number | null>(null);
+  // v0.14.0：原页裁剪证据图（选区坐标归一化到 0..1）。
+  const cropLayerRef = useRef<HTMLDivElement>(null);
+  const cropStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [cropMode, setCropMode] = useState(false);
+  const [cropRect, setCropRect] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [cropSaving, setCropSaving] = useState(false);
+  const [cropError, setCropError] = useState<string | null>(null);
+  const [savedEvidence, setSavedEvidence] = useState<{ mdPath: string; page: number } | null>(null);
+
+  const slashIdx = rel.lastIndexOf("/");
+  const baseDir = slashIdx >= 0 ? rel.slice(0, slashIdx) : "";
+  const evidenceDirRel = baseDir ? `${baseDir}/evidence` : "evidence";
 
   const targetBlocks = useMemo(
     () => (layoutState === "ready" && quote ? matchLayoutBlocks(blocks, page, quote) : []),
@@ -60,6 +73,10 @@ export default function OriginalPageView({
     setRenderError(null);
     setLockedHeight(null);
     lockedHeightRef.current = null;
+    setCropMode(false);
+    setCropRect(null);
+    setCropError(null);
+    setSavedEvidence(null);
   }, [root, rel, page]);
 
   // — 测量可用宽度。用 clientWidth（布局像素）而不是 getBoundingClientRect：
@@ -246,6 +263,76 @@ export default function OriginalPageView({
     if (d && d.moved) e.preventDefault();
   };
 
+  const cropPoint = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width))),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height))),
+    };
+  };
+  const onCropDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!cropMode || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = cropPoint(e);
+    cropStartRef.current = p;
+    setCropError(null);
+    setCropRect({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+  };
+  const onCropMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = cropStartRef.current;
+    if (!s) return;
+    e.stopPropagation();
+    const p = cropPoint(e);
+    setCropRect({
+      x0: Math.min(s.x, p.x),
+      y0: Math.min(s.y, p.y),
+      x1: Math.max(s.x, p.x),
+      y1: Math.max(s.y, p.y),
+    });
+  };
+  const onCropUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!cropStartRef.current) return;
+    e.stopPropagation();
+    cropStartRef.current = null;
+  };
+  const saveCrop = async () => {
+    const canvas = canvasRef.current;
+    const r = cropRect;
+    if (!canvas || !r) return;
+    const sx = Math.round(r.x0 * canvas.width);
+    const sy = Math.round(r.y0 * canvas.height);
+    const sw = Math.round((r.x1 - r.x0) * canvas.width);
+    const sh = Math.round((r.y1 - r.y0) * canvas.height);
+    if (sw < 8 || sh < 8) {
+      setCropError("选区太小，请重新框选");
+      return;
+    }
+    setCropSaving(true);
+    setCropError(null);
+    try {
+      const off = document.createElement("canvas");
+      off.width = sw;
+      off.height = sh;
+      const ctx = off.getContext("2d");
+      if (!ctx) throw new Error("无法创建裁剪画布");
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      const dataUrl = off.toDataURL("image/png");
+      const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+      const name = `figure-p${page}-${stamp}.png`;
+      const fullRel = `${evidenceDirRel}/${name}`;
+      await savePngDataUrl(root, fullRel, dataUrl);
+      setSavedEvidence({ mdPath: `evidence/${name}`, page });
+      setCropMode(false);
+      setCropRect(null);
+    } catch (e) {
+      setCropError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCropSaving(false);
+    }
+  };
+
   const notice =
     !active
       ? null
@@ -263,6 +350,27 @@ export default function OriginalPageView({
         {variant === "card" && <span className="opv-title">PDF 原稿 · 第 {page} 页</span>}
         {notice && <span className="opv-notice">{notice}</span>}
         <span className="opv-spacer" />
+        {doc && (
+          <button
+            type="button"
+            className={`opv-btn${cropMode ? " is-active" : ""}`}
+            onClick={() => {
+              setCropMode((v) => !v);
+              setCropRect(null);
+              setCropError(null);
+              setSavedEvidence(null);
+            }}
+            title="在原页上拖拽框选区域，裁剪为证据图保存到 bundle 的 evidence/ 目录"
+          >
+            {cropMode ? "退出裁剪" : "裁剪图"}
+          </button>
+        )}
+        {cropMode && cropRect && Math.abs(cropRect.x1 - cropRect.x0) > 0.02 && Math.abs(cropRect.y1 - cropRect.y0) > 0.02 && (
+          <button type="button" className="opv-btn" disabled={cropSaving} onClick={() => void saveCrop()}>
+            {cropSaving ? "保存中…" : "保存证据图"}
+          </button>
+        )}
+        {cropMode && cropError && <span className="opv-notice">{cropError}</span>}
         <button
           type="button"
           className="opv-btn"
@@ -293,6 +401,30 @@ export default function OriginalPageView({
           </button>
         )}
       </div>
+      {savedEvidence && (
+        <div className="opv-evidence-saved">
+          <span>
+            已保存证据图 <code>{savedEvidence.mdPath}</code>（第 {savedEvidence.page} 页）
+          </span>
+          <button
+            type="button"
+            className="opv-btn"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("rf-insert-evidence", {
+                  detail: { mdRel: rel, imageRel: savedEvidence.mdPath, page: savedEvidence.page },
+                }),
+              );
+              setSavedEvidence(null);
+            }}
+          >
+            插入正文
+          </button>
+          <button type="button" className="opv-btn" onClick={() => setSavedEvidence(null)}>
+            关闭
+          </button>
+        </div>
+      )}
       <div
         className="opv-scroll"
         ref={scrollRef}
@@ -306,6 +438,29 @@ export default function OriginalPageView({
         {doc && (
           <div className="opv-stage" ref={stageRef} style={{ width: Math.max(1, Math.round(baseWidth * zoom)) + "px" }}>
             <canvas ref={canvasRef} className="opv-canvas" aria-label={"PDF 原页第 " + page + " 页"} />
+            {cropMode && !renderError && (
+              <div
+                ref={cropLayerRef}
+                className="opv-crop-layer"
+                onPointerDown={onCropDown}
+                onPointerMove={onCropMove}
+                onPointerUp={onCropUp}
+                onPointerCancel={onCropUp}
+                title="拖拽框选要裁剪的区域"
+              >
+                {cropRect && (
+                  <div
+                    className="opv-crop-box"
+                    style={{
+                      left: cropRect.x0 * 100 + "%",
+                      top: cropRect.y0 * 100 + "%",
+                      width: Math.max(0, cropRect.x1 - cropRect.x0) * 100 + "%",
+                      height: Math.max(0, cropRect.y1 - cropRect.y0) * 100 + "%",
+                    }}
+                  />
+                )}
+              </div>
+            )}
             {renderError && <div className="opv-message opv-on-canvas">{renderError}</div>}
             {rendering && <div className="opv-message opv-on-canvas">正在渲染第 {page} 页…</div>}
             {boxes.length > 0 && (

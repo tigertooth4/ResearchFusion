@@ -15,13 +15,16 @@ mod evidence;
 mod imaging;
 mod jobs;
 mod kernel;
+mod litsearch;
 mod notepdf;
 mod ocr_quality;
 mod proposals;
 mod refanchor;
 mod research_dir;
+mod runs;
 mod search;
 mod segment;
+mod skills;
 mod speech;
 mod structpipe;
 mod templates;
@@ -3954,10 +3957,13 @@ fn proof_audit_work(
     jobs::start(&token)?;
     jobs::update(&token, "auditing", 0, 0, "正在逐维度审查论文（Proof Audit）…");
     jobs::check(&token)?;
+    let mut run = runs::start(root, "proof-audit", &format!("证明体检 · {rel}"), rel);
+    run.model = Some(model.to_string());
     let messages = audit::build_messages(rel, &md, focus);
     let reply = match engine::openai_chat(base_url, api_key, model, messages, 32768) {
         Ok((content, _finish)) => content,
         Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
             jobs::fail(&token, &e);
             return Err(e);
         }
@@ -3981,10 +3987,13 @@ fn proof_audit_work(
         None,
     ) {
         Ok(p) => {
+            run.meta = serde_json::json!({"proposalId": p.id, "targetRel": p.target_rel});
+            runs::finish(root, &mut run, "done", &report);
             jobs::complete(&token);
             Ok(p)
         }
         Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
             jobs::fail(&token, &e);
             Err(e)
         }
@@ -4028,9 +4037,13 @@ fn note_draft_work(
     jobs::start(&token)?;
     jobs::update(&token, "drafting", 0, 0, "正在检索库内证据并起草研究笔记…");
     jobs::check(&token)?;
+    let kind_label = templates::note_template(kind).map(|t| t.label).unwrap_or(kind);
+    let mut run = runs::start(root, "note-draft", &format!("{kind_label} · {title}"), "");
+    run.model = Some(model.to_string());
     let gathered = match agent::gather_context(root, title, None, None) {
         Ok(g) => g,
         Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
             jobs::fail(&token, &e);
             return Err(e);
         }
@@ -4046,6 +4059,7 @@ fn note_draft_work(
     let reply = match engine::openai_chat(base_url, api_key, model, messages, 8192) {
         Ok((content, _finish)) => content,
         Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
             jobs::fail(&token, &e);
             return Err(e);
         }
@@ -4110,10 +4124,14 @@ fn note_draft_work(
         None,
     ) {
         Ok(p) => {
+            run.rel = target_rel.clone();
+            run.meta = serde_json::json!({"proposalId": p.id, "targetRel": p.target_rel});
+            runs::finish(root, &mut run, "done", &finalized);
             jobs::complete(&token);
             Ok(p)
         }
         Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
             jobs::fail(&token, &e);
             Err(e)
         }
@@ -4143,6 +4161,219 @@ async fn note_draft(
     })
     .await
     .map_err(|e| format!("笔记起草任务失败：{e}"))?
+}
+
+// ---------- v0.14.0：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本 ----------
+
+fn review_work(
+    root: &str,
+    rel: Option<&str>,
+    goal: Option<&str>,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<proposals::Proposal, String> {
+    let rel = rel.map(str::trim).filter(|s| !s.is_empty());
+    let md = match rel {
+        Some(r) => {
+            let abs = proj_abs(root, r)?;
+            fs::read_to_string(&abs).ok()
+        }
+        None => None,
+    };
+    let title = goal
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .map(|g| format!("研究复盘 · {}", g.chars().take(30).collect::<String>()))
+        .unwrap_or_else(|| "研究复盘".to_string());
+    let token = jobs::begin(root, "review", rel.unwrap_or("project"), "research-review")?;
+    jobs::start(&token)?;
+    jobs::update(&token, "reviewing", 0, 0, "正在用新鲜视角复盘研究进展…");
+    jobs::check(&token)?;
+    let mut run = runs::start(root, "review", &title, rel.unwrap_or(""));
+    run.model = Some(model.to_string());
+    let messages = audit::build_review_messages(root, goal, rel, md.as_deref());
+    let reply = match engine::openai_chat(base_url, api_key, model, messages, 8192) {
+        Ok((content, _finish)) => content,
+        Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
+            jobs::fail(&token, &e);
+            return Err(e);
+        }
+    };
+    jobs::check(&token)?;
+    let doc_sources: Vec<refanchor::EvidenceRef> = match (rel, md.as_deref()) {
+        (Some(r), Some(m)) => audit::collect_sources(r, m).into_iter().map(|s| s.evidence).collect(),
+        _ => Vec::new(),
+    };
+    let report = audit::finalize_report(&reply, &doc_sources);
+    let (report, _missing_runs) = runs::validate_run_links(root, &report);
+    // 提案来源：文档证据 + 复盘中实际引用的运行记录（便于在提案箱中点击回看）。
+    let mut sources = doc_sources;
+    for r in runs::list(root, 20) {
+        if r.id != run.id && report.contains(&r.id) {
+            let quote = if r.summary.is_empty() { r.title.clone() } else { r.summary.clone() };
+            sources.push(refanchor::make_ref(
+                &format!(".researchfusion/runs/{}.json", r.id),
+                &r.id,
+                "run",
+                &quote,
+                "",
+                "",
+                None,
+                None,
+            ));
+        }
+    }
+    let existing = proposals::list_proposals(root).unwrap_or_default();
+    let base_target = audit::review_report_rel();
+    let mut target_rel = base_target.clone();
+    let mut n = 2usize;
+    while proj_abs(root, &target_rel).map(|p| p.exists()).unwrap_or(false)
+        || existing.iter().any(|p| p.target_rel == target_rel && (p.status == "pending" || p.status == "conflict"))
+    {
+        let stem = base_target.trim_end_matches(".md");
+        target_rel = format!("{stem}-{n}.md");
+        n += 1;
+    }
+    let target_abs = proj_abs(root, &target_rel)?;
+    let before = fs::read_to_string(&target_abs).unwrap_or_default();
+    jobs::check(&token)?;
+    match proposals::create_proposal(
+        root,
+        "review",
+        &target_rel,
+        &before,
+        &report,
+        sources,
+        Some(model.to_string()),
+        None,
+    ) {
+        Ok(p) => {
+            run.rel = rel.unwrap_or("").to_string();
+            run.meta = serde_json::json!({"proposalId": p.id, "targetRel": p.target_rel});
+            runs::finish(root, &mut run, "done", &report);
+            jobs::complete(&token);
+            Ok(p)
+        }
+        Err(e) => {
+            runs::finish(root, &mut run, "error", &e);
+            jobs::fail(&token, &e);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn research_review(
+    root: String,
+    rel: Option<String>,
+    goal: Option<String>,
+    base_url: String,
+    api_key: String,
+    model: String,
+) -> Result<proposals::Proposal, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        review_work(
+            &root,
+            rel.as_deref(),
+            goal.as_deref(),
+            &base_url,
+            &api_key,
+            &model,
+        )
+    })
+    .await
+    .map_err(|e| format!("研究复盘任务失败：{e}"))?
+}
+
+// ---------- v0.14.0：文献在线检索 / 证据图落盘 / 外部链接 ----------
+
+#[tauri::command]
+async fn lit_search(
+    query: String,
+    limit: Option<usize>,
+    sources: Option<Vec<String>>,
+) -> Result<litsearch::LitSearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        litsearch::search_literature(&query, limit.unwrap_or(10), sources.as_deref())
+    })
+    .await
+    .map_err(|e| format!("文献检索任务失败：{e}"))
+}
+
+/// 把前端 canvas 裁剪出的 PNG data URL 保存为项目内证据图（如 `<bundle>/evidence/figure-p3-xxx.png`）。
+#[tauri::command]
+fn write_png_data_url(root: String, rel: String, data_url: String) -> Result<String, String> {
+    let rel = rel.trim().replace('\\', "/");
+    if !rel.to_ascii_lowercase().ends_with(".png") {
+        return Err("证据图只允许 .png 路径".into());
+    }
+    if !data_url.starts_with("data:image/png;base64,") {
+        return Err("仅支持 PNG data URL".into());
+    }
+    let abs = proj_abs(&root, &rel)?;
+    let payload = data_url
+        .split_once(',')
+        .map(|(_, b)| b)
+        .ok_or_else(|| "data URL 格式无效".to_string())?;
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|e| format!("解码 PNG 失败：{e}"))?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("证据图过大（超过 25MB）".into());
+    }
+    // 校验确实是可解码的图片，避免写入损坏数据。
+    image::load_from_memory(&bytes).map_err(|e| format!("不是有效图片：{e}"))?;
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建证据图目录失败：{e}"))?;
+    }
+    fs::write(&abs, &bytes).map_err(|e| format!("写入证据图失败：{e}"))?;
+    Ok(rel)
+}
+
+/// 在系统浏览器中打开 http(s) 链接（文献检索结果等）。
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let u = url.trim();
+    if !(u.starts_with("http://") || u.starts_with("https://")) {
+        return Err("只允许 http(s) 链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(u).spawn().map_err(|e| format!("打开链接失败：{e}"))?;
+    Ok(())
+}
+
+// ---------- v0.14.0：运行账本 / 技能列表命令 ----------
+
+#[tauri::command]
+fn runs_list(root: String, limit: Option<usize>) -> Vec<runs::RunRecord> {
+    runs::list(&root, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+fn runs_get(root: String, id: String) -> Option<runs::RunRecord> {
+    runs::get(&root, &id)
+}
+
+#[tauri::command]
+fn skill_list(root: String) -> Vec<skills::Skill> {
+    skills::list_skills(&root)
+}
+
+#[tauri::command]
+fn skill_get(root: String, id: String) -> Option<skills::Skill> {
+    skills::get_skill(&root, &id)
 }
 
 // ---------- v0.13.0 RAG 上下文统一组装（当前段 ±2 块 + 检索 ≤10 + 读者笔记 ≤3） ----------
@@ -5585,6 +5816,14 @@ fn main() {
             note_template_skeleton,
             proof_audit,
             note_draft,
+            research_review,
+            lit_search,
+            write_png_data_url,
+            open_external_url,
+            runs_list,
+            runs_get,
+            skill_list,
+            skill_get,
             rag_gather,
             paragraph_note_add,
             handwriting_pick_files,

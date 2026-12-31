@@ -60,6 +60,8 @@ export interface CasExecState {
   status: CasStatus;
   text: string;
   artifacts?: string[];
+  /** 本次执行对应的运行账本 id（可点击查看运行详情/产物）。 */
+  runId?: string;
   /** render:mathjs / 默认前端绘图管线解析出的图形；不落盘，由 CasPlotView 渲染。 */
   plot?: CasPlot;
 }
@@ -290,17 +292,18 @@ export async function runBlock(opts: RunCasOptions): Promise<void> {
   // 运行期间块被删除/切标签清理：键已退役，跳过回写（状态已被 cleanupKey 清空）。
   if (retired.delete(key)) return;
 
+  const runId = out.runId ?? undefined;
   if (killed.delete(key)) {
-    setState(key, { status: "cancelled", text: "已终止：内核进程已被强制结束" });
+    setState(key, { status: "cancelled", text: "已终止：内核进程已被强制结束", runId });
     return;
   }
   const artifacts = out.artifacts ?? [];
   if (out.type === "error") {
     // 注册表取消后 worker 边界 check 返回 CANCELLED_MESSAGE，据此区分取消与真错误。
     const cancelled = out.text.includes("任务已取消");
-    setState(key, { status: cancelled ? "cancelled" : "error", text: out.text, artifacts });
+    setState(key, { status: cancelled ? "cancelled" : "error", text: out.text, artifacts, runId });
   } else {
-    setState(key, { status: "done", text: out.text, artifacts });
+    setState(key, { status: "done", text: out.text, artifacts, runId });
   }
 }
 

@@ -232,14 +232,17 @@ pub struct KernelOutput {
     pub kind: String,
     pub text: String,
     pub artifacts: Vec<String>,
+    /// 本次执行在 `.researchfusion/runs/` 里的运行 id（可被对话/笔记引用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 impl KernelOutput {
     fn text(t: String) -> Self {
-        Self { kind: "text".into(), text: t, artifacts: Vec::new() }
+        Self { kind: "text".into(), text: t, artifacts: Vec::new(), run_id: None }
     }
     fn error(t: String) -> Self {
-        Self { kind: "error".into(), text: t, artifacts: Vec::new() }
+        Self { kind: "error".into(), text: t, artifacts: Vec::new(), run_id: None }
     }
 }
 
@@ -1572,6 +1575,12 @@ pub async fn kernel_exec(
         Err(e) => return KernelOutput::error(e),
     };
     jobs::update(&token, "executing", 0, 0, "正在执行代码…");
+    // 研究运行账本：每次 CAS 执行留一条可追溯记录（本机 .researchfusion/runs/）。
+    let mut run = crate::runs::start(&root, "cas", &format!("{} · {}", lang, rel), &rel);
+    run.lang = lang.clone();
+    run.exec_key = exec_key.clone();
+    run.code_hash = crate::runs::short_hash(&format!("{lang}\n{code}"));
+    run.artifact_dir = artifact_dir.trim().to_string();
     let worker_token = token.clone();
     let watch_token = token.clone();
     let watch_key = exec_key.clone();
@@ -1649,10 +1658,28 @@ pub async fn kernel_exec(
         }
     })
     .await;
-    match res {
+    let mut out = match res {
         Ok(out) => out,
         Err(e) => KernelOutput::error(format!("执行任务异常：{e}")),
-    }
+    };
+    out.run_id = Some(run.id.clone());
+    // 运行账本保留一份历史产物副本（CAS 目录下次运行会被清空覆盖）。
+    run.artifacts = out
+        .artifacts
+        .iter()
+        .map(|rel| crate::runs::archive_artifact(&root, &run.id, rel).unwrap_or_else(|| rel.clone()))
+        .collect();
+    let state = if out.kind == "error" {
+        if out.text.contains("任务已取消") {
+            "cancelled"
+        } else {
+            "error"
+        }
+    } else {
+        "done"
+    };
+    crate::runs::finish(&root, &mut run, state, &out.text);
+    out
 }
 
 #[tauri::command]

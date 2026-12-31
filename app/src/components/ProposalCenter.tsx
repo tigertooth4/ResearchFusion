@@ -205,6 +205,46 @@ export default function ProposalCenter({
                   {selected.model && <span>· 模型 {selected.model}</span>}
                   <span>· {selected.sources?.length ?? 0} 条来源</span>
                 </div>
+                {(selected.sources?.length ?? 0) > 0 && (
+                  <div className="mt-2">
+                    <div className="mb-1 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+                      证据来源（{selected.sources.length}）· 点击跳转
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selected.sources.map((src, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          className="max-w-[300px] rounded-md border px-2 py-1 text-left text-[11px] transition-colors hover:bg-[var(--bg-secondary)]"
+                          style={{ borderColor: "var(--hairline)" }}
+                          title={src.quote || src.source_rel}
+                          onClick={() => {
+                            if (src.kind === "run") {
+                              const id = src.block_id || src.source_rel.split("/").pop()?.replace(/\.json$/, "") || "";
+                              if (id) window.dispatchEvent(new CustomEvent("rf-open-run", { detail: { runId: id } }));
+                              return;
+                            }
+                            if (src.source_rel) {
+                              window.dispatchEvent(new CustomEvent("rf-open-source", { detail: { rel: src.source_rel, anchor: src.block_id || "" } }));
+                            }
+                          }}
+                        >
+                          <span className="font-medium">
+                            [{i + 1}] {src.kind === "run" ? "运行" : src.kind || "来源"}
+                          </span>{" "}
+                          <span className="font-mono text-[10px]" style={{ color: "var(--ink-secondary)" }}>
+                            {src.kind === "run" ? src.block_id || src.source_rel : `${src.source_rel}${src.block_id ? `#${src.block_id}` : ""}`}
+                          </span>
+                          {src.quote && (
+                            <span className="mt-0.5 block max-w-[280px] truncate text-[10px]" style={{ color: "var(--ink-secondary)" }}>
+                              {src.quote}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <pre
                   className="diff-pane mt-2 max-h-[52vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border p-2 text-[11px] leading-relaxed"
                   style={{ borderColor: "var(--hairline)" }}

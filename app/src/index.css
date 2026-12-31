@@ -1724,6 +1724,20 @@ a.xref { text-decoration: none; }
 .md-preview .cas-block .cas-result.cas-matrix {
   border-radius: 0;
 }
+.cas-run-meta {
+  padding: 4px 12px 6px;
+  border-top: 1px solid var(--hairline, var(--paper-hairline));
+  background: color-mix(in srgb, var(--ink-secondary, var(--paper-ink-2)) 4%, transparent);
+}
+.cas-run-link {
+  font: 500 10.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--ink-secondary, var(--paper-ink-2));
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.cas-run-link:hover { color: var(--accent); text-decoration: underline; }
 .cas-result[data-status="error"] { color: var(--rf-color-error); }
 .cas-result[data-status="cancelled"] { color: var(--rf-color-warning); }
 .cas-result.cas-matrix { font: inherit; text-align: center; overflow-x: auto; }
@@ -3195,6 +3209,35 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 }
 .opv-canvas { display: block; width: 100%; height: auto; background: #fff; }
 .opv-overlay { position: absolute; inset: 0; pointer-events: none; }
+/* v0.14.0：原页裁剪证据图 */
+.opv-crop-layer {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  background: rgba(0, 0, 0, 0.06);
+  z-index: 2;
+}
+.opv-crop-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+.opv-btn.is-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.opv-evidence-saved {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--paper-ink, var(--ink));
+  background: color-mix(in srgb, var(--rf-color-success, #1aae39) 12%, var(--paper-card, #fff));
+  border-bottom: 1px solid var(--paper-hairline, var(--hairline));
+}
+.opv-evidence-saved code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .opv-box {
   position: absolute;
   border: 2px solid #b45309;

@@ -52,13 +52,26 @@ pub struct AgentContext {
     pub rel: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AgentSource {
+    rel: String,
+    line: usize,
+    snippet: String,
+    kind: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct AgentState {
     messages: Vec<Value>,
     /// 待放行的变更类工具调用：{"idx":..,"call_id":..,"tool":..,"args":..}
     #[serde(default)]
     pending: Vec<Value>,
+    /// 本轮已登记的证据来源（工具读取/检索命中的文件片段），按顺序对应 [S1]、[S2]…
+    #[serde(default)]
+    sources: Vec<AgentSource>,
 }
+
+const MAX_AGENT_SOURCES: usize = 24;
 
 struct ToolCall {
     id: String,
@@ -119,6 +132,10 @@ fn describe_pending(pending: &[Value]) -> Vec<AgentPendingAction> {
                 "run_python" => {
                     let code = args["code"].as_str().unwrap_or("");
                     ("运行 Python 脚本".to_string(), preview_str(code, 1500))
+                }
+                "propose_plan" => {
+                    let plan = args["plan"].as_str().unwrap_or("");
+                    ("执行计划审批".to_string(), preview_str(plan, 4000))
                 }
                 _ => (format!("执行 {tool}"), args.to_string().chars().take(600).collect()),
             };
@@ -195,8 +212,9 @@ fn agent_work(
         Some(s) if !s.trim().is_empty() => serde_json::from_str(s)
             .map_err(|e| format!("对话状态损坏（{e}），请清空对话重试。"))?,
         _ => AgentState {
-            messages: vec![json!({"role": "system", "content": system_prompt()})],
+            messages: vec![json!({"role": "system", "content": system_prompt(root)})],
             pending: vec![],
+            sources: vec![],
         },
     };
 
@@ -223,7 +241,7 @@ fn agent_work(
             match ap {
                 Some(a) if a.approve => {
                     emit_status(app, &format!("已放行：{tool}"));
-                    let result = execute_tool(root, cse_key, cse_cx, &tool, &args);
+                    let result = execute_tool_state(root, cse_key, cse_cx, &tool, &args, &mut st);
                     push_tool_result(&mut st, &call_id, &tool, result);
                 }
                 _ => {
@@ -233,14 +251,12 @@ fn agent_work(
                         .filter(|n| !n.is_empty())
                         .map(|n| format!("（用户说明：{n}）"))
                         .unwrap_or_default();
-                    push_tool_result(
-                        &mut st,
-                        &call_id,
-                        &tool,
-                        Ok(format!(
-                            "用户拒绝了此操作{note}。请调整方案：改用其他路径、先把内容输出到对话由用户自行保存，或向用户解释为什么需要这一步。"
-                        )),
-                    );
+                    let msg = if tool == "propose_plan" {
+                        format!("用户未批准该计划{note}。请根据用户意见修订计划后重新调用 propose_plan，不要执行任何变更工具。")
+                    } else {
+                        format!("用户拒绝了此操作{note}。请调整方案：改用其他路径、先把内容输出到对话由用户自行保存，或向用户解释为什么需要这一步。")
+                    };
+                    push_tool_result(&mut st, &call_id, &tool, Ok(msg));
                 }
             }
         }
@@ -254,6 +270,7 @@ fn agent_work(
             if answer.is_empty() {
                 return Err("模型返回了空回答，请重试或换个问法。".to_string());
             }
+            let answer = finalize_answer(root, &answer, &st.sources);
             return Ok(AgentResponse {
                 kind: "final".to_string(),
                 state: serde_json::to_string(&st).unwrap_or_default(),
@@ -270,10 +287,15 @@ fn agent_work(
         //   strict 严格——写文件/跑 Python 都逐项确认（默认）
         //   lenient 宽松——写文件自动放行（git 快照可回滚），跑 Python 仍需确认
         //   yolo ——全部自动执行，不再询问
-        let needs_approval = |name: &str| match mode {
-            "yolo" => false,
-            "lenient" => name == "run_python",
-            _ => is_mutating_tool(name),
+        let needs_approval = |name: &str| {
+            if name == "propose_plan" {
+                return mode != "yolo";
+            }
+            match mode {
+                "yolo" => false,
+                "lenient" => name == "run_python",
+                _ => is_mutating_tool(name),
+            }
         };
         let mut stash: Vec<Value> = vec![];
         for (i, tc) in tool_calls.iter().enumerate() {
@@ -287,7 +309,7 @@ fn agent_work(
                 continue;
             }
             emit_status(app, &format!("执行工具 {} …", tc.name));
-            let result = execute_tool(root, cse_key, cse_cx, &tc.name, &tc.args);
+            let result = execute_tool_state(root, cse_key, cse_cx, &tc.name, &tc.args, &mut st);
             push_tool_result(&mut st, &tc.id, &tc.name, result);
         }
         if !stash.is_empty() {
@@ -332,27 +354,41 @@ fn build_context_message(root: &str, text: &str, contexts: Option<&[AgentContext
     Ok(format!("{}\n\n【用户问题】\n{}", blocks.join("\n\n"), text))
 }
 
-fn system_prompt() -> String {
-    "你是 ResearchFusion（本地数学科研工作台）内置的 AI 助理，工作目录是用户的项目根目录，\
-     里面是他的科研资料：Markdown 文献、手写笔记、BibTeX、Python 计算脚本等。\n\n\
-     可用工具：\n\
-     - list_files：列出项目文件（pattern 可过滤文件名，不区分大小写）\n\
-     - search_text：库内全文检索（Markdown/Bib/TeX，返回命中文件与上下文片段）\n\
-     - read_file：读文件全文或指定行段（offset/limit，1 起始行号）\n\
-     - write_file：写文件（覆盖或追加，路径相对项目根目录）\n\
-     - run_python：在项目根目录运行 Python 3 脚本（≤120 秒，适合批量统计/批量改名/格式整理）\n\
-     - web_search：联网搜索（Google，返回标题/链接/摘要）\n\
-     - fetch_url：抓取网页正文（去掉 HTML 标签）\n\n\
-     工作准则：\n\
-     1. 回答库内问题时先用 list_files/search_text 找依据，再 read_file 细读；引用库内内容注明相对路径。\n\
-     2. 批量任务优先写 Python 脚本交给 run_python；文件小改才用 write_file。\n\
-     3. write_file 和 run_python 会触发用户放行：动手前先用一两句话说明计划。\n\
-     4. 联网问题用 web_search，需要细节再 fetch_url；回答附来源链接。\n\
-     5. 归纳/总结用结构化中文，公式用 $...$ / $$...$$。\n\
-     6. 直接给结论，不要复述用户的问题。"
-        .to_string()
-        + "\n\n"
-        + &crate::templates::system_prompt_suffix()
+fn system_prompt(root: &str) -> String {
+    let runs = crate::runs::recent_brief(root, 8);
+    let skills = crate::skills::catalog_brief(root);
+    format!(
+        "你是 ResearchFusion（本地数学科研工作台）内置的 AI 助理，工作目录是用户的项目根目录，\
+         里面是他的科研资料：Markdown 文献、手写笔记、BibTeX、Python 计算脚本等。\n\n\
+         可用工具：\n\
+         - list_files：列出项目文件（pattern 可过滤文件名，不区分大小写）\n\
+         - search_text：库内全文检索（Markdown/Bib/TeX，返回命中文件与上下文片段）\n\
+         - gather_context：统一 RAG 上下文（当前段 ±2 块 + 库内检索 + 读者笔记，返回带编号的来源）\n\
+         - read_file：读文件全文或指定行段（offset/limit，1 起始行号）\n\
+         - write_file：写文件（覆盖或追加，路径相对项目根目录）【需要放行】\n\
+         - run_python：在项目根目录运行 Python 3 脚本（≤120 秒）【需要放行】\n\
+         - propose_plan：提交多步执行计划，等待用户批准后再动手【需要审批】\n\
+         - load_skill：读取某个技能的完整工作指引（先用技能目录里的 id 选择）\n\
+         - web_search：联网搜索（Google，返回标题/链接/摘要）\n\
+         - fetch_url：抓取网页正文（去掉 HTML 标签）\n\n\
+         工作准则：\n\
+         1. 回答库内问题时先用 list_files/search_text/gather_context 找依据，再 read_file 细读；\
+            引用工具返回的来源编号写作 [S1]、[S2]…，只能使用工具结果里出现过的编号；\
+            引用库内内容时同时给出相对路径（如 literature/x/x.md#L12）。\n\
+         2. 遇到需要多步修改文件、批量整理或运行脚本的任务，必须先调用 propose_plan 提交完整计划\
+            （目标、将改哪些文件/命令、风险与验证方式），得到用户批准后再调用变更工具；\
+            简单只读问答不需要提交计划。\n\
+         3. 批量任务优先写 Python 脚本交给 run_python；文件小改才用 write_file。\
+         4. 联网问题用 web_search，需要细节再 fetch_url；回答附来源链接。\
+         5. 引用历史运行记录写作 [运行 run-xxx](run:run-xxx)，只能引用下方清单中真实存在的 id；\
+            数字与结论必须能对应到实际运行或原文，未核实就写「未核实」，不要编造。\n\
+         6. 归纳/总结用结构化中文，公式用 $...$ / $$...$$。\n\
+         7. 直接给结论，不要复述用户的问题。\n\
+         8. 遇到与技能目录匹配的任务时，先调用 load_skill 读取完整指引再执行。\n\n\
+         【可用技能（需要时用 load_skill 读取全文）】\n{skills}\n\
+         【最近运行记录（可引用）】\n{runs}\n\n{}",
+        crate::templates::system_prompt_suffix()
+    )
 }
 
 // ---------- LLM 流式调用（SSE） ----------
@@ -424,6 +460,46 @@ fn tools_schema() -> Value {
                     "type": "object",
                     "properties": { "code": { "type": "string", "description": "完整 Python 脚本" } },
                     "required": ["code"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "gather_context",
+                "description": "统一 RAG 上下文：当前段前后块 + 库内检索 + 读者笔记，返回内容与带 [S#] 编号的来源，适合项目问答/综述/定位证据。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "要检索的问题或关键词" },
+                        "rel": { "type": "string", "description": "当前文档相对路径（可省略）" },
+                        "line": { "type": "integer", "description": "当前行号（可省略）" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "propose_plan",
+                "description": "提交多步执行计划给用户审批。涉及多步修改文件、批量整理或运行脚本前必须先调用；批准后再执行变更工具。【需要审批】",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "plan": { "type": "string", "description": "Markdown 计划：目标、将修改的文件/将运行的命令、风险与验证方式" } },
+                    "required": ["plan"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "load_skill",
+                "description": "按 id 读取一个技能的完整工作指引（内置或项目 .research/skills 自定义技能）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string", "description": "技能 id（见系统提示的技能目录）" } },
+                    "required": ["id"]
                 }
             }
         },
@@ -579,24 +655,135 @@ fn delta_text(v: &Value) -> String {
 
 // ---------- 工具实现 ----------
 
-fn execute_tool(root: &str, cse_key: &str, cse_cx: &str, name: &str, args_json: &str) -> Result<String, String> {
+/// 登记一条证据来源（去重后返回 1-based [S#] 编号；超过上限返回 None）。
+fn add_source(st: &mut AgentState, rel: &str, line: usize, snippet: &str, kind: &str) -> Option<usize> {
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return None;
+    }
+    let snip = snippet.trim().replace('\n', " ");
+    if let Some(pos) = st.sources.iter().position(|s| s.rel == rel && s.line == line && s.kind == kind) {
+        return Some(pos + 1);
+    }
+    if st.sources.len() >= MAX_AGENT_SOURCES {
+        return None;
+    }
+    st.sources.push(AgentSource {
+        rel: rel.to_string(),
+        line: line.max(1),
+        snippet: snip.chars().take(400).collect(),
+        kind: kind.to_string(),
+    });
+    Some(st.sources.len())
+}
+
+fn source_mapping_line(st: &mut AgentState, rel: &str, line: usize, kind: &str, snippet: &str) -> Option<String> {
+    let idx = add_source(st, rel, line, snippet, kind)?;
+    Some(format!("[S{idx}] {rel}#L{line}"))
+}
+
+/// 执行工具并把读取/检索到的库内证据登记为 [S#] 来源；工具结果末尾附编号提示。
+fn execute_tool_state(
+    root: &str,
+    cse_key: &str,
+    cse_cx: &str,
+    name: &str,
+    args_json: &str,
+    st: &mut AgentState,
+) -> Result<String, String> {
     let args: Value = serde_json::from_str(args_json).unwrap_or(json!({}));
     let arg_str = |k: &str| args[k].as_str().map(str::trim).unwrap_or("").to_string();
     match name {
-        "list_files" => tool_list_files(root, &arg_str("pattern")),
-        "search_text" => tool_search_text(root, &arg_str("query")),
-        "read_file" => tool_read_file(
-            root,
-            &arg_str("path"),
-            args["offset"].as_u64().map(|n| n as usize),
-            args["limit"].as_u64().map(|n| n as usize),
-        ),
+        "gather_context" => {
+            let query = arg_str("query");
+            let rel = args["rel"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let line = args["line"].as_u64().map(|n| n as usize);
+            let g = gather_context(root, &query, rel, line)?;
+            let mut mapped = String::new();
+            for s in &g.sources {
+                if let Some(idx) = add_source(st, &s.rel, s.line, &s.snippet, &s.kind) {
+                    mapped.push_str(&format!("[S{idx}] {}#L{} — {}\n", s.rel, s.line, preview_str(&s.snippet, 220)));
+                }
+            }
+            Ok(format!("{}\n\n（本次来源编号，回答引用请使用对应 [S#]）\n{}", g.text, mapped))
+        }
+        "search_text" => {
+            let out = tool_search_text(root, &arg_str("query"))?;
+            let mut cur_rel = String::new();
+            let mut mapped: Vec<String> = Vec::new();
+            for line in out.lines() {
+                if let Some(rel) = line.strip_prefix("◆ ") {
+                    cur_rel = rel.trim().to_string();
+                } else if let Some(rest) = line.trim_start().strip_prefix('L') {
+                    if let Some((no, ctx)) = rest.split_once(':') {
+                        if let Ok(line_no) = no.trim().parse::<usize>() {
+                            if let Some(m) = source_mapping_line(st, &cur_rel, line_no, "search", ctx.trim_matches(|c| c == '…' || c == ' ')) {
+                                mapped.push(m);
+                            }
+                        }
+                    }
+                }
+            }
+            if mapped.is_empty() {
+                Ok(out)
+            } else {
+                Ok(format!("{}\n\n（命中来源编号，引用请用对应 [S#]）\n{}", out, mapped.join("\n")))
+            }
+        }
+        "read_file" => {
+            let path = arg_str("path");
+            let offset = args["offset"].as_u64().map(|n| n as usize);
+            let out = tool_read_file(
+                root,
+                &path,
+                offset,
+                args["limit"].as_u64().map(|n| n as usize),
+            )?;
+            let line = offset.unwrap_or(1).max(1);
+            let snippet: String = out.lines().take(12).collect::<Vec<_>>().join(" ");
+            match add_source(st, &path, line, &snippet, "read") {
+                Some(idx) => Ok(format!("{out}\n（来源编号 [S{idx}]；引用链接：{path}#L{line}）")),
+                None => Ok(out),
+            }
+        }
         "write_file" => tool_write_file(root, &arg_str("path"), args["content"].as_str().unwrap_or(""), &arg_str("mode")),
         "run_python" => tool_run_python(root, args["code"].as_str().unwrap_or("")),
+        "propose_plan" => {
+            let plan = args["plan"].as_str().unwrap_or("").trim();
+            if plan.is_empty() {
+                return Err("plan 为空：请给出完整计划。".to_string());
+            }
+            Ok("用户已批准该计划。请按计划执行；写文件/运行脚本仍按当前放行档位处理，不要偏离已批准的计划。".to_string())
+        }
+        "load_skill" => {
+            let id = arg_str("id");
+            let skill = crate::skills::get_skill(root, &id)
+                .ok_or_else(|| format!("未找到技能：{id}"))?;
+            Ok(format!(
+                "【技能 {} · {}】\n{}\n\n{}",
+                skill.id, skill.name, skill.description, skill.body
+            ))
+        }
         "web_search" => tool_web_search(cse_key, cse_cx, &arg_str("query")),
         "fetch_url" => tool_fetch_url(&arg_str("url")),
         _ => Err(format!("未知工具：{name}")),
     }
+}
+
+/// 回答收尾：把 [S#] 规范成可点击链接并附证据来源清单（越界标记 [S?]），
+/// 同时校验运行引用 `run:<id>` 是否真实存在。
+fn finalize_answer(root: &str, answer: &str, sources: &[AgentSource]) -> String {
+    let mut out = answer.to_string();
+    let has_cite = (1..=sources.len()).any(|n| out.contains(&format!("[S{n}]")));
+    if has_cite {
+        let pairs: Vec<(String, String)> = sources
+            .iter()
+            .map(|s| (format!("{}#L{}", s.rel, s.line), s.snippet.clone()))
+            .collect();
+        out = crate::templates::finalize_with_sources(&out, &pairs);
+    }
+    let (fixed, _missing) = crate::runs::validate_run_links(root, &out);
+    fixed
 }
 
 /// list_files/search_text 跳过的目录：版本控制/依赖/构建产物/派生数据/图片资源
@@ -1364,11 +1551,16 @@ mod tests {
     fn tools_schema_is_valid_openai_shape() {
         let s = tools_schema();
         let arr = s.as_array().unwrap();
-        assert_eq!(arr.len(), 7);
+        // list_files/search_text/read_file/write_file/run_python/gather_context/propose_plan/load_skill/web_search/fetch_url
+        assert_eq!(arr.len(), 10);
         for t in arr {
             assert_eq!(t["type"], "function");
             assert!(t["function"]["name"].as_str().unwrap().len() > 1);
             assert!(t["function"]["parameters"]["type"] == "object");
+        }
+        let names: Vec<&str> = arr.iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        for want in ["gather_context", "propose_plan", "load_skill"] {
+            assert!(names.contains(&want), "missing tool {want}");
         }
     }
 
@@ -1432,6 +1624,29 @@ mod tests {
         let r = tool_run_python(&root, "import sys; print('oops', file=sys.stderr); sys.exit(3)").unwrap();
         assert!(r.contains("退出码 3") && r.contains("oops"), "{r}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_tool_state_registers_sources_and_finalize_links() {
+        let dir = std::env::temp_dir().join(format!("rf-agent-sources-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.md"), "# T\n\nFirst line evidence.\nSecond line.\n").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let mut st = AgentState::default();
+        let out = execute_tool_state(&root, "", "", "read_file", r#"{"path":"a.md","offset":1,"limit":4}"#, &mut st).unwrap();
+        assert!(out.contains("[S1]"), "{out}");
+        assert_eq!(st.sources.len(), 1);
+        assert_eq!(st.sources[0].rel, "a.md");
+        let done = execute_tool_state(&root, "", "", "propose_plan", r#"{"plan":"1. edit"}"#, &mut st).unwrap();
+        assert!(done.contains("已批准"));
+        let fin = finalize_answer(&root, "结论 [S1]，缺失 [S9]，运行 [r](run:run-000-0-0)。", &st.sources);
+        assert!(fin.contains("[S1](a.md#L1)"), "{fin}");
+        assert!(fin.contains("## 证据来源"), "{fin}");
+        assert!(fin.contains("[S9]"), "{fin}");
+        assert!(fin.contains("缺少对应来源"), "{fin}");
+        assert!(fin.contains("运行记录缺失：run-000-0-0"), "{fin}");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -2859,6 +2859,39 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // v0.14.0：原页「裁剪图」保存后插入正文——插入到对应页标记（<!-- page N of M -->）之后，
+  // 没有分页标记时追加到文末；图片路径相对当前 md（evidence/xxx.png）。
+  useEffect(() => {
+    const onInsertEvidence = (e: Event) => {
+      const d = (e as CustomEvent<{ mdRel?: string; imageRel?: string; page?: number }>).detail;
+      if (!d?.imageRel) return;
+      if (d.mdRel && d.mdRel !== active) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const text = view.state.doc.toString();
+      const alt = d.page ? `图（第 ${d.page} 页）` : "图";
+      const insertText = `\n\n![${alt}](${d.imageRel})\n`;
+      let pos = text.length;
+      if (d.page) {
+        const re = new RegExp(`^<!--\\s*page\\s+${d.page}\\s+of\\s+\\d+\\s*-->\\s*$`, "gm");
+        const m = re.exec(text);
+        if (m) {
+          const rest = text.slice(m.index + m[0].length);
+          const next = /^<!--\s*page\s+\d+\s+of\s+\d+\s*-->\s*$/m.exec(rest);
+          if (next) pos = m.index + m[0].length + next.index;
+        }
+      }
+      view.dispatch({ changes: { from: pos, insert: insertText }, selection: { anchor: pos + insertText.length } });
+      const updated = view.state.doc.toString();
+      if (notionOnRef.current) setNotionMd(updated);
+      if (readModeRef.current || compareOnRef.current) setReadMd(updated);
+      if (previewOnRef.current) setPreviewDoc(renderPreviewDoc(updated));
+    };
+    window.addEventListener("rf-insert-evidence", onInsertEvidence);
+    return () => window.removeEventListener("rf-insert-evidence", onInsertEvidence);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
   // —— Notion 式可编辑渲染面 ——
   /** 渲染面正文 → Markdown 回写 CodeMirror（单一事实源；脏标记/自动保存沿用原管线） */
   const syncPreviewToDoc = useCallback(() => {

@@ -17,6 +17,8 @@ import {
   noteTemplates,
   projList,
   proofAudit,
+  researchReview,
+  skillList,
   speechCancel,
   speechPoll,
   speechStart,
@@ -24,6 +26,7 @@ import {
   type AgentContext,
   type AgentPendingAction,
   type NoteTemplate,
+  type Skill,
   type SpeechEvent,
 } from "../lib/bridge";
 import type { FsItem } from "../lib/types";
@@ -112,7 +115,14 @@ function MarkdownView({ md, root, ai = false }: { md: string; root: string; ai?:
     const a = (e.target as HTMLElement | null)?.closest?.("a");
     if (!a) return;
     const href = a.getAttribute("href") ?? "";
-    if (!href || /^(?:[a-z]+:|\/\/|#)/i.test(href)) return;
+    if (!href) return;
+    if (href.startsWith("run:")) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.dispatchEvent(new CustomEvent("rf-open-run", { detail: { runId: href.slice(4) } }));
+      return;
+    }
+    if (/^(?:[a-z]+:|\/\/|#)/i.test(href)) return;
     const hashAt = href.indexOf("#");
     let rel = hashAt >= 0 ? href.slice(0, hashAt) : href;
     let anchor = hashAt >= 0 ? href.slice(hashAt + 1) : "";
@@ -206,6 +216,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
   const [showReasoning, setShowReasoning] = useState(false); // 默认折叠思考过程
   const [status, setStatus] = useState<string | null>(null);
   const [noteTpls, setNoteTpls] = useState<NoteTemplate[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
   const [noteKind, setNoteKind] = useState<NoteTemplate["kind"]>("concept");
   const [pending, setPending] = useState<AgentPendingAction[] | null>(null);
   const [checked, setChecked] = useState<number[]>([]);
@@ -262,6 +273,23 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
       cancelled = true;
     };
   }, []);
+
+  // v0.14.0：项目技能列表（内置 + .research/skills 自定义），供 / 菜单与 load_skill 使用。
+  useEffect(() => {
+    if (!isTauri || !projectOpen || !root) {
+      setSkills([]);
+      return;
+    }
+    let cancelled = false;
+    void skillList(root)
+      .then((list) => {
+        if (!cancelled) setSkills(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [root, projectOpen]);
 
   // v0.13.35 P1：@ 取当前项目里的文本文件；只构建一次清单，打开项目时刷新。
   useEffect(() => {
@@ -637,6 +665,47 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     }
   };
 
+  /** v0.14.0：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本。 */
+  const runResearchReview = async (goalOverride?: string) => {
+    if (busy || !projectOpen) return;
+    const cfg = loadLlmConfig();
+    if (!cfg) {
+      setStatus("请先在设置中配置 LLM（Base URL / API Key / 模型）");
+      return;
+    }
+    const doc = getActiveDoc?.();
+    const rel = doc?.rel.split("#")[0];
+    const goal = goalOverride ?? window.prompt("研究复盘：本轮目标或要回答的问题（可留空，按项目当前进展复盘）", "");
+    if (goal === null) return;
+    setBusy(true);
+    setStatus("正在用新鲜视角复盘研究进展…");
+    try {
+      const p = await researchReview(
+        root,
+        rel && /\.md$/i.test(rel) ? rel : undefined,
+        goal.trim() || undefined,
+        cfg,
+      );
+      setStatus(`研究复盘完成，已生成提案，请到状态栏「AI 提案」审阅：${p.target_rel}`);
+      window.dispatchEvent(new Event("rf:proposals-changed"));
+    } catch (e) {
+      setStatus(`研究复盘失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const useSkill = (sk: Skill) => {
+    setPickedAction({
+      label: `技能 · ${sk.name}`,
+      prefix: `请先调用 load_skill("${sk.id}") 读取技能「${sk.name}」的完整指引，再按指引完成任务。`,
+      route: "chats",
+    });
+    setStatus(null);
+    setSaveConfirm(null);
+    inputRef.current?.focus();
+  };
+
   // v0.13.35 P1：/ 命令菜单与 @ 文件菜单都完全在本地，不弹系统窗口。
   const slashQuery = /^\/([^\s]*)$/.exec(input)?.[1] ?? null;
   const slashOptions = slashQuery === null || slashDismissed
@@ -644,10 +713,19 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     : [
         ...QUICK_ACTIONS.map((a) => ({ label: a.label, hint: a.title, kind: "action" as const, build: a.build })),
         { label: "证明体检", hint: "对当前文档做六维证明体检，生成 AI 提案", kind: "proof" as const, build: null },
+        { label: "研究复盘", hint: "以新鲜视角四问复盘项目进展，生成 AI 提案", kind: "review" as const, build: null },
+        ...skills.map((sk) => ({
+          label: `技能 · ${sk.name}`,
+          hint: `${sk.source === "project" ? "项目" : "内置"}技能 · ${sk.description}`,
+          kind: "skill" as const,
+          skill: sk,
+          build: null,
+        })),
         { label: "帮助", hint: "查看快捷动作与 @ 文件上下文用法", kind: "help" as const, build: null },
       ].filter((o) => o.label.includes(slashQuery));
   const helpText = [
-    "可用命令：/项目问答 /解释选中 /润色选中 /总结当前文档 /头脑风暴 /证明体检 /帮助。",
+    "可用命令：/项目问答 /解释选中 /润色选中 /总结当前文档 /头脑风暴 /证明体检 /研究复盘 /技能名 /帮助。",
+    "技能：内置技能直接输入 / 选择；自定义技能放在项目 .research/skills/<id>/SKILL.md（name/description frontmatter + 正文指引）。",
     "在输入框输入 @ 可选择当前项目文件作为本轮上下文（最多 8 个）；Enter 发送，Shift+Enter 换行。",
   ].join("\n");
 
@@ -674,6 +752,14 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     }
     if (option.kind === "proof") {
       void runProofAudit();
+      return;
+    }
+    if (option.kind === "review") {
+      void runResearchReview();
+      return;
+    }
+    if (option.kind === "skill") {
+      useSkill(option.skill);
       return;
     }
     runQuickAction(option.build);

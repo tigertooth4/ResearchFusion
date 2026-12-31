@@ -210,6 +210,18 @@ export function CasOutput({ blockKey, root, rel, lang, code }: Props) {
         )
       ) : null}
       {artifacts.length > 0 ? <CasMedia root={root} artifacts={artifacts} mdRel={rel} lang={lang} code={code} /> : null}
+      {state.runId ? (
+        <div className="cas-run-meta">
+          <button
+            type="button"
+            className="cas-run-link"
+            title="查看本次运行记录（输入、输出摘要、产物）"
+            onClick={() => window.dispatchEvent(new CustomEvent("rf-open-run", { detail: { runId: state.runId } }))}
+          >
+            运行 {state.runId}
+          </button>
+        </div>
+      ) : null}
       <CasBlockChat blockKey={blockKey} root={root} rel={rel} lang={lang} code={code} />
     </div>
   );
