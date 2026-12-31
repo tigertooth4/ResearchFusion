@@ -7,7 +7,7 @@
 //     稳定键只作前端状态映射；execKey 每次运行新生成，传 kernelExec 作注册表登记 + 杀进程定位。
 //     这样失败后的同 key 60s 冷却不会挡住「改代码立刻重跑」，去重由前端 running 守卫负责。
 //  4) 切标签/块删除时清理状态并取消仍在跑的子进程，避免孤儿内核进程。
-import { kernelExec, kernelKill, listJobs, cancelJob, projRead, type KernelOutput } from "./bridge";
+import { kernelExec, kernelKill, listJobs, cancelJob, projRead, runsList, type KernelOutput, type RunRecord } from "./bridge";
 import { disposeChat } from "./casChat";
 import { casBlockKey } from "./casIds";
 import { clearCasExecContext, casSharedTarget, prepareCasExecution } from "./casRuntime";
@@ -47,10 +47,36 @@ export async function restoreCasState(root: string, key: string, artifactDir: st
     } catch {
       /* status 缺失按成功处理 */
     }
-    setState(key, { status: kind === "error" ? "error" : "done", text, artifacts });
+    let runId: string | undefined;
+    try {
+      runId = (await projRead(root, `${artifactDir}/run_id.txt`)).trim() || undefined;
+    } catch {
+      /* 旧版产物无 run_id.txt，回退按账本里的 artifactDir 反查 */
+    }
+    if (!runId) {
+      try {
+        const runs = await getRunsForRestore(root);
+        runId = runs.find((r) => r.kind === "cas" && r.artifactDir === artifactDir)?.id;
+      } catch {
+        /* 账本不可用时仍恢复输出，仅不显示运行入口 */
+      }
+    }
+    if (getCasState(key).status !== "idle") return; // 期间已运行
+    setState(key, { status: kind === "error" ? "error" : "done", text, artifacts, runId });
   } catch {
     /* 尚无落盘结果 */
   }
+}
+
+/** 同一轮恢复里多个旧产物块只读一次运行账本（500 条 JSON 读取不应按块重复）。 */
+const runListForRestore = new Map<string, { at: number; rows: Promise<RunRecord[]> }>();
+function getRunsForRestore(root: string): Promise<RunRecord[]> {
+  const now = Date.now();
+  const hit = runListForRestore.get(root);
+  if (hit && now - hit.at < 3000) return hit.rows;
+  const rows = runsList(root, 500).catch(() => [] as RunRecord[]);
+  runListForRestore.set(root, { at: now, rows });
+  return rows;
 }
 
 export type CasStatus = "idle" | "running" | "done" | "error" | "cancelled";

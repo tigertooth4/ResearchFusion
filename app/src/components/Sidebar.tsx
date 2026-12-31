@@ -383,8 +383,12 @@ function TreeRows({
                   >
                     {bInfo ? bInfo.displayName : it.name}
                   </span>
-                  {isBundle && (
-                    <span className="shrink-0 text-[10px]" style={{ color: "var(--ink-tertiary)" }} title="条目（内部文件已打包隐藏）">
+                  {it.kind === "dir" && (isBundle || (it.children?.length ?? 0) > 0) && (
+                    <span
+                      className="shrink-0 text-[10px]"
+                      style={{ color: "var(--ink-tertiary)" }}
+                      title={isBundle ? "条目（内部文件已打包隐藏）" : "目录内条目数"}
+                    >
                       {(it.children ?? []).length}
                     </span>
                   )}

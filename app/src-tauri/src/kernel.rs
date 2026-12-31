@@ -1663,6 +1663,12 @@ pub async fn kernel_exec(
         Err(e) => KernelOutput::error(format!("执行任务异常：{e}")),
     };
     out.run_id = Some(run.id.clone());
+    // 产物目录随 CAS 状态一起恢复，run_id 也要落到同一目录，刷新/重开后才能继续跳到账本。
+    if !artifact_dir.trim().is_empty() {
+        if let Ok(dir) = crate::proj_abs(&root, artifact_dir.trim()) {
+            let _ = std::fs::write(dir.join("run_id.txt"), &run.id);
+        }
+    }
     // 运行账本保留一份历史产物副本（CAS 目录下次运行会被清空覆盖）。
     run.artifacts = out
         .artifacts
