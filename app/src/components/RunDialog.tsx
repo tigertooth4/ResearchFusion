@@ -20,7 +20,7 @@ function fmtTime(ms: number | null | undefined): string {
   }
 }
 
-/** v0.14.0：运行账本详情弹窗（.researchfusion/runs/<id>.json）。 */
+/** v0.13.52：运行账本详情弹窗（.researchfusion/runs/<id>.json）。 */
 export default function RunDialog({
   root,
   runId,

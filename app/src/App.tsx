@@ -127,7 +127,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectSyncOpen, setProjectSyncOpen] = useState(false);
   const [proposalOpen, setProposalOpen] = useState(false);
-  /** v0.14.0：运行账本详情弹窗（rf-open-run 事件打开）。 */
+  /** v0.13.52：运行账本详情弹窗（rf-open-run 事件打开）。 */
   const [runOpen, setRunOpen] = useState<{ root: string; runId: string } | null>(null);
   const [proposalCount, setProposalCount] = useState(0);
   /** v0.12.39：无感 WebDAV 同步——所有同步/检查/git 快照活动由 syncCoordinator 统一计数 */
@@ -210,7 +210,7 @@ export default function App() {
     window.addEventListener("rf-open-proposals", onOpenProposals);
     return () => window.removeEventListener("rf-open-proposals", onOpenProposals);
   }, []);
-  /** v0.14.0：运行引用 / CAS 输出 / 提案来源里的 run:<id> → 打开运行记录详情。 */
+  /** v0.13.52：运行引用 / CAS 输出 / 提案来源里的 run:<id> → 打开运行记录详情。 */
   useEffect(() => {
     const onOpenRun = (ev: Event) => {
       const d = (ev as CustomEvent<{ runId?: string; root?: string }>).detail;
@@ -1206,7 +1206,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
-        { id: "lit-search", label: "在线检索文献（OpenAlex / PubMed）", run: () => setLitSearchOpen(true) },
+        { id: "lit-search", label: "在线检索文献（arXiv 为主，OpenAlex / PubMed 补充）", run: () => setLitSearchOpen(true) },
         { id: "webdav", label: "WebDAV与同步设置…", run: () => setSettingsOpen(true) },
         { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
         activeRoot

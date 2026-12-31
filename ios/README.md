@@ -1,8 +1,15 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.16**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.17**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.16（2026-12-30）
+## 当前版本：v0.9.17（2026-12-31）
+
+### 共享核心接入运行账本与项目技能（v0.9.17，桌面 v0.13.51）
+
+- `ResearchFusionCore` 的构建清单加入共享 `runs` / `skills` 模块，`sys_prompt(root)` 与 Agent 初始状态补入 `sources`，让 iOS 的 AI 对话也能复用桌面端的项目技能目录与回答证据来源结构。
+- 版本号同步到 **v0.9.17**；本版本没有修改 Swift 界面业务代码。文献在线检索（`litsearch`）仅桌面端接入。
+
+## 往期版本：v0.9.16（2026-12-30）
 
 ### 重新编译 iPhone／iPad 客户端并同步 Reader 围栏修复（v0.9.16）
 

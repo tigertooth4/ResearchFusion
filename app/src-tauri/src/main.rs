@@ -4163,7 +4163,7 @@ async fn note_draft(
     .map_err(|e| format!("笔记起草任务失败：{e}"))?
 }
 
-// ---------- v0.14.0：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本 ----------
+// ---------- v0.13.52：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本 ----------
 
 fn review_work(
     root: &str,
@@ -4287,7 +4287,7 @@ async fn research_review(
     .map_err(|e| format!("研究复盘任务失败：{e}"))?
 }
 
-// ---------- v0.14.0：文献在线检索 / 证据图落盘 / 外部链接 ----------
+// ---------- v0.13.52：文献在线检索 / 证据图落盘 / 外部链接 ----------
 
 #[tauri::command]
 async fn lit_search(
@@ -4354,7 +4354,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-// ---------- v0.14.0：运行账本 / 技能列表命令 ----------
+// ---------- v0.13.52：运行账本 / 技能列表命令 ----------
 
 #[tauri::command]
 fn runs_list(root: String, limit: Option<usize>) -> Vec<runs::RunRecord> {

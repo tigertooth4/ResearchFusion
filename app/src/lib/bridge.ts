@@ -1946,7 +1946,7 @@ export async function proofAudit(
   });
 }
 
-/** v0.14.0：研究复盘（Fresh-eyes Review）——四问复盘项目进展 → AI 提案箱。 */
+/** v0.13.52：研究复盘（Fresh-eyes Review）——四问复盘项目进展 → AI 提案箱。 */
 export async function researchReview(
   root: string,
   rel: string | undefined,
@@ -1964,7 +1964,7 @@ export async function researchReview(
   });
 }
 
-// ---------- v0.14.0：研究运行账本（Run Ledger）与项目技能（Skills） ----------
+// ---------- v0.13.52：研究运行账本（Run Ledger）与项目技能（Skills） ----------
 
 export interface RunRecord {
   id: string;
@@ -2014,7 +2014,7 @@ export async function skillGet(root: string, id: string): Promise<Skill | null> 
   return invoke<Skill | null>("skill_get", { root, id });
 }
 
-// ---------- v0.14.0：文献在线检索（OpenAlex / PubMed）与证据图 ----------
+// ---------- v0.13.52：文献在线检索（arXiv 为主，OpenAlex / PubMed 补充）与证据图 ----------
 
 export interface LitHit {
   source: string;

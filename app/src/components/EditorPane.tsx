@@ -2859,7 +2859,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  // v0.14.0：原页「裁剪图」保存后插入正文——插入到对应页标记（<!-- page N of M -->）之后，
+  // v0.13.52：原页「裁剪图」保存后插入正文——插入到对应页标记（<!-- page N of M -->）之后，
   // 没有分页标记时追加到文末；图片路径相对当前 md（evidence/xxx.png）。
   useEffect(() => {
     const onInsertEvidence = (e: Event) => {

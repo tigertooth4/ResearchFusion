@@ -3209,7 +3209,7 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 }
 .opv-canvas { display: block; width: 100%; height: auto; background: #fff; }
 .opv-overlay { position: absolute; inset: 0; pointer-events: none; }
-/* v0.14.0：原页裁剪证据图 */
+/* v0.13.52：原页裁剪证据图 */
 .opv-crop-layer {
   position: absolute;
   inset: 0;

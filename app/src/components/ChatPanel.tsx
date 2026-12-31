@@ -274,7 +274,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     };
   }, []);
 
-  // v0.14.0：项目技能列表（内置 + .research/skills 自定义），供 / 菜单与 load_skill 使用。
+  // v0.13.52：项目技能列表（内置 + .research/skills 自定义），供 / 菜单与 load_skill 使用。
   useEffect(() => {
     if (!isTauri || !projectOpen || !root) {
       setSkills([]);
@@ -665,7 +665,7 @@ export default function ChatPanel({ root, projectOpen, open, onClose, focusSigna
     }
   };
 
-  /** v0.14.0：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本。 */
+  /** v0.13.52：研究复盘（Fresh-eyes Review）→ AI 提案箱 + 运行账本。 */
   const runResearchReview = async (goalOverride?: string) => {
     if (busy || !projectOpen) return;
     const cfg = loadLlmConfig();

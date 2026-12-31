@@ -1,4 +1,4 @@
-//! 文献在线检索连接器（v0.14.0）：OpenAlex + PubMed + arXiv，统一结果结构与去重排序。
+//! 文献在线检索连接器（v0.13.52）：arXiv 为主，另查 OpenAlex + PubMed，统一结果结构与去重排序。
 //!
 //! - 只读公开 REST API（reqwest blocking，桌面与 iOS 共享核心都有依赖）；
 //! - 不编造条目：所有字段来自 API 原始响应，失败按来源收集错误而不丢其它来源结果；
@@ -12,7 +12,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LitHit {
-    /// openalex | pubmed
+    /// arxiv | openalex | pubmed
     pub source: String,
     /// 来源内 id（OpenAlex work id / PubMed PMID / DOI）
     pub id: String,
@@ -38,7 +38,7 @@ pub struct LitSearchResult {
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("ResearchFusion/0.14 (literature search)")
+        .user_agent("ResearchFusion/0.13.52 (literature search)")
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))
 }
@@ -86,7 +86,9 @@ fn norm_title(title: &str) -> String {
 }
 
 fn rebuild_abstract(inv: &serde_json::Value) -> String {
-    let Some(map) = inv.as_object() else { return String::new() };
+    let Some(map) = inv.as_object() else {
+        return String::new();
+    };
     let mut pairs: Vec<(usize, &str)> = Vec::new();
     for (word, pos) in map {
         let Some(arr) = pos.as_array() else { continue };
@@ -170,7 +172,11 @@ pub fn parse_openalex(body: &str, limit: usize) -> Result<Vec<LitHit>, String> {
         let cited_by = w.get("cited_by_count").and_then(|v| v.as_u64());
         hits.push(LitHit {
             source: "openalex".to_string(),
-            id: if !short_id.is_empty() { format!("openalex:{short_id}") } else { short_id },
+            id: if !short_id.is_empty() {
+                format!("openalex:{short_id}")
+            } else {
+                short_id
+            },
             title,
             authors: authors_text,
             year,
@@ -220,7 +226,9 @@ pub fn parse_pubmed_ids(body: &str) -> Result<Vec<String>, String> {
 pub fn parse_pubmed_summary(body: &str, ids: &[String]) -> Result<Vec<LitHit>, String> {
     let data: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("PubMed esummary 响应非 JSON：{e}"))?;
-    let Some(result) = data.get("result") else { return Ok(Vec::new()) };
+    let Some(result) = data.get("result") else {
+        return Ok(Vec::new());
+    };
     let order: Vec<String> = result
         .get("uids")
         .and_then(|v| v.as_array())
@@ -232,8 +240,15 @@ pub fn parse_pubmed_summary(body: &str, ids: &[String]) -> Result<Vec<LitHit>, S
         .unwrap_or_else(|| ids.to_vec());
     let mut hits = Vec::new();
     for uid in order {
-        let Some(item) = result.get(&uid) else { continue };
-        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let Some(item) = result.get(&uid) else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if title.is_empty() {
             continue;
         }
@@ -249,7 +264,11 @@ pub fn parse_pubmed_summary(body: &str, ids: &[String]) -> Result<Vec<LitHit>, S
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .filter_map(|a| {
+                        a.get("name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -307,7 +326,9 @@ fn fetch_pubmed(query: &str, limit: usize) -> Result<Vec<LitHit>, String> {
     if !resp.status().is_success() {
         return Err(format!("PubMed esearch HTTP {}", resp.status()));
     }
-    let body = resp.text().map_err(|e| format!("PubMed esearch 读取失败：{e}"))?;
+    let body = resp
+        .text()
+        .map_err(|e| format!("PubMed esearch 读取失败：{e}"))?;
     let ids = parse_pubmed_ids(&body)?;
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -324,7 +345,9 @@ fn fetch_pubmed(query: &str, limit: usize) -> Result<Vec<LitHit>, String> {
     if !resp.status().is_success() {
         return Err(format!("PubMed esummary HTTP {}", resp.status()));
     }
-    let body = resp.text().map_err(|e| format!("PubMed esummary 读取失败：{e}"))?;
+    let body = resp
+        .text()
+        .map_err(|e| format!("PubMed esummary 读取失败：{e}"))?;
     parse_pubmed_summary(&body, &ids)
 }
 
@@ -346,7 +369,9 @@ fn xml_unescape(s: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+                u32::from_str_radix(&ent[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
             }
             _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
             _ => None,
@@ -388,7 +413,9 @@ pub fn parse_arxiv(body: &str, limit: usize) -> Result<Vec<LitHit>, String> {
             break;
         }
         let block = &cap[1];
-        let Some(raw_title) = tag_text(block, "title") else { continue };
+        let Some(raw_title) = tag_text(block, "title") else {
+            continue;
+        };
         let title = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             continue;
@@ -405,7 +432,8 @@ pub fn parse_arxiv(body: &str, limit: usize) -> Result<Vec<LitHit>, String> {
             .map(|(b, _)| b.to_string())
             .unwrap_or_else(|| arxiv_id.clone());
         let authors: Vec<String> = {
-            let author_re = regex::Regex::new(r"(?s)<author>(.*?)</author>").map_err(|e| e.to_string())?;
+            let author_re =
+                regex::Regex::new(r"(?s)<author>(.*?)</author>").map_err(|e| e.to_string())?;
             author_re
                 .captures_iter(block)
                 .filter_map(|c| tag_text(&c[1], "name"))
@@ -424,7 +452,9 @@ pub fn parse_arxiv(body: &str, limit: usize) -> Result<Vec<LitHit>, String> {
         let primary_cat = attr_value(block, "arxiv:primary_category", "term")
             .or_else(|| attr_value(block, "category", "term"))
             .unwrap_or_default();
-        let doi = tag_text(block, "arxiv:doi").map(|d| norm_doi(&d)).unwrap_or_default();
+        let doi = tag_text(block, "arxiv:doi")
+            .map(|d| norm_doi(&d))
+            .unwrap_or_default();
         let url = if !base_id.is_empty() {
             format!("https://arxiv.org/abs/{base_id}")
         } else {
@@ -432,11 +462,19 @@ pub fn parse_arxiv(body: &str, limit: usize) -> Result<Vec<LitHit>, String> {
         };
         hits.push(LitHit {
             source: "arxiv".to_string(),
-            id: if base_id.is_empty() { String::new() } else { format!("arXiv:{base_id}") },
+            id: if base_id.is_empty() {
+                String::new()
+            } else {
+                format!("arXiv:{base_id}")
+            },
             title,
             authors: authors_text,
             year,
-            venue: if primary_cat.is_empty() { "arXiv".to_string() } else { format!("arXiv · {primary_cat}") },
+            venue: if primary_cat.is_empty() {
+                "arXiv".to_string()
+            } else {
+                format!("arXiv · {primary_cat}")
+            },
             url,
             doi,
             abstract_text,
@@ -474,19 +512,62 @@ fn fetch_arxiv(query: &str, limit: usize) -> Result<Vec<LitHit>, String> {
     parse_arxiv(&body, n)
 }
 
+fn fetch_source(source: &str, query: &str, limit: usize) -> Result<Vec<LitHit>, String> {
+    match source {
+        "arxiv" => fetch_arxiv(query, limit),
+        "openalex" => fetch_openalex(query, limit),
+        "pubmed" => fetch_pubmed(query, limit),
+        _ => Err(format!("未知文献来源：{source}")),
+    }
+}
+
+fn normalize_sources(sources: Option<&[String]>) -> Vec<String> {
+    let mut wanted: Vec<String> = sources
+        .map(|s| {
+            s.iter()
+                .map(|x| x.trim().to_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if wanted.is_empty() {
+        wanted = vec![
+            "arxiv".to_string(),
+            "openalex".to_string(),
+            "pubmed".to_string(),
+        ];
+    }
+    // 无论调用方给什么顺序，统一为 arXiv 优先的展示顺序。
+    ["arxiv", "openalex", "pubmed"]
+        .into_iter()
+        .filter(|s| wanted.iter().any(|x| x == *s))
+        .map(str::to_string)
+        .collect()
+}
+
 fn dedupe_keep_best(hits: Vec<LitHit>) -> Vec<LitHit> {
     let mut out: Vec<LitHit> = Vec::new();
     let mut index_doi: HashMap<String, usize> = HashMap::new();
     let mut index_title: HashMap<String, usize> = HashMap::new();
     for h in hits {
-        let d = if h.doi.is_empty() { String::new() } else { norm_doi(&h.doi) };
+        let d = if h.doi.is_empty() {
+            String::new()
+        } else {
+            norm_doi(&h.doi)
+        };
         let t = norm_title(&h.title);
         let existing = if !d.is_empty() {
             index_doi.get(&d).copied()
         } else {
             None
         }
-        .or_else(|| if !t.is_empty() { index_title.get(&t).copied() } else { None });
+        .or_else(|| {
+            if !t.is_empty() {
+                index_title.get(&t).copied()
+            } else {
+                None
+            }
+        });
         match existing {
             Some(i) => {
                 // 合并：补齐缺失字段，摘要更长者优先，被引次数取最大。
@@ -506,6 +587,15 @@ fn dedupe_keep_best(hits: Vec<LitHit>) -> Vec<LitHit> {
                 if let Some(c) = h.cited_by {
                     cur.cited_by = Some(cur.cited_by.map_or(c, |x| x.max(c)));
                 }
+                // 合并后补齐索引：低引文条目可能补上 DOI（或来自另一来源的同题名），
+                // 后续同 DOI/同标题的条目必须重新命中这条记录，避免重复。
+                let merged_doi = norm_doi(&out[i].doi);
+                if !merged_doi.is_empty() {
+                    index_doi.insert(merged_doi, i);
+                }
+                if !t.is_empty() {
+                    index_title.insert(t, i);
+                }
             }
             None => {
                 let i = out.len();
@@ -522,40 +612,45 @@ fn dedupe_keep_best(hits: Vec<LitHit>) -> Vec<LitHit> {
     out
 }
 
-/// 检索文献：默认并发查询 OpenAlex + PubMed，合并去重后按被引次数（有则）与来源顺序排序。
+/// 检索文献：默认并发查询 arXiv（主）+ OpenAlex + PubMed，合并去重后按被引次数（有则）与来源顺序排序。
 pub fn search_literature(query: &str, limit: usize, sources: Option<&[String]>) -> LitSearchResult {
     let q = query.trim();
     let limit = limit.clamp(1, 25);
     let mut errors: Vec<String> = Vec::new();
     if q.is_empty() {
-        return LitSearchResult { hits: Vec::new(), errors: vec!["检索词为空".into()], sources: Vec::new() };
+        return LitSearchResult {
+            hits: Vec::new(),
+            errors: vec!["检索词为空".into()],
+            sources: Vec::new(),
+        };
     }
-    let mut want: Vec<String> = sources
-        .map(|s| s.iter().map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect())
-        .unwrap_or_default();
-    if want.is_empty() {
-        want = vec!["openalex".to_string(), "pubmed".to_string(), "arxiv".to_string()];
-    }
-    let want_valid: Vec<String> = want
-        .into_iter()
-        .filter(|s| matches!(s.as_str(), "openalex" | "pubmed" | "arxiv"))
-        .collect();
-    let mut want = want_valid;
+    // arXiv 优先的展示顺序；真正发请求时各来源并行，耗时取决于最慢的一个。
+    let want = normalize_sources(sources);
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<(String, _)> = want
+            .iter()
+            .cloned()
+            .map(|source| {
+                let worker_source = source.clone();
+                (
+                    source,
+                    scope.spawn(move || fetch_source(&worker_source, q, limit)),
+                )
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|(source, handle)| {
+                let result = handle
+                    .join()
+                    .unwrap_or_else(|_| Err(format!("{source} 检索线程异常终止")));
+                (source, result)
+            })
+            .collect::<Vec<_>>()
+    });
     let mut hits: Vec<LitHit> = Vec::new();
-    if want.iter().any(|s| s == "openalex") {
-        match fetch_openalex(q, limit) {
-            Ok(mut h) => hits.append(&mut h),
-            Err(e) => errors.push(e),
-        }
-    }
-    if want.iter().any(|s| s == "pubmed") {
-        match fetch_pubmed(q, limit) {
-            Ok(mut h) => hits.append(&mut h),
-            Err(e) => errors.push(e),
-        }
-    }
-    if want.iter().any(|s| s == "arxiv") {
-        match fetch_arxiv(q, limit) {
+    for (_, result) in results {
+        match result {
             Ok(mut h) => hits.append(&mut h),
             Err(e) => errors.push(e),
         }
@@ -569,7 +664,11 @@ pub fn search_literature(query: &str, limit: usize, sources: Option<&[String]>) 
         (None, None) => std::cmp::Ordering::Equal,
     });
     merged.truncate(limit * 2);
-    LitSearchResult { hits: merged, errors, sources: want }
+    LitSearchResult {
+        hits: merged,
+        errors,
+        sources: want,
+    }
 }
 
 #[cfg(test)]
@@ -623,7 +722,13 @@ mod tests {
         };
         let merged = dedupe_keep_best(vec![
             mk("pubmed", "A Study of Things", "", "", None),
-            mk("openalex", "A study of things.", "10.1/ABC", "abstract text", Some(5)),
+            mk(
+                "openalex",
+                "A study of things.",
+                "10.1/ABC",
+                "abstract text",
+                Some(5),
+            ),
             mk("openalex", "Other paper", "", "", Some(1)),
         ]);
         assert_eq!(merged.len(), 2);
@@ -631,6 +736,49 @@ mod tests {
         assert_eq!(first.abstract_text, "abstract text");
         assert_eq!(first.doi, "10.1/ABC");
         assert_eq!(first.cited_by, Some(5));
+    }
+
+    #[test]
+    fn dedupe_reindexes_backfilled_doi_and_title_aliases() {
+        let mk = |source: &str, title: &str, doi: &str, abs: &str| LitHit {
+            source: source.into(),
+            id: "x".into(),
+            title: title.into(),
+            authors: String::new(),
+            year: "2024".into(),
+            venue: String::new(),
+            url: String::new(),
+            doi: doi.into(),
+            abstract_text: abs.into(),
+            cited_by: None,
+        };
+        // First a title-match backfills a DOI; later records with that DOI (or the
+        // title learned via merge) must resolve to the same record, not a duplicate.
+        let merged = dedupe_keep_best(vec![
+            mk("pubmed", "A Study of Things", "", ""),
+            mk(
+                "openalex",
+                "A study of things.",
+                "10.1/ABC",
+                "abstract text",
+            ),
+            mk("arxiv", "A completely different title", "10.1/ABC", ""),
+            mk("pubmed", "a completely different title", "", ""),
+        ]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].doi, "10.1/ABC");
+        assert_eq!(merged[0].abstract_text, "abstract text");
+    }
+
+    #[test]
+    fn default_sources_are_arxiv_first_and_unknown_are_dropped() {
+        assert_eq!(normalize_sources(None), vec!["arxiv", "openalex", "pubmed"]);
+        let explicit = vec![
+            "pubmed".to_string(),
+            "arxiv".to_string(),
+            "unknown".to_string(),
+        ];
+        assert_eq!(normalize_sources(Some(&explicit)), vec!["arxiv", "pubmed"]);
     }
 
     #[test]
@@ -663,7 +811,10 @@ mod tests {
         assert_eq!(h.url, "https://arxiv.org/abs/2401.12345");
         assert_eq!(h.doi, "10.1000/xyz");
         assert!(h.abstract_text.contains("formal geometry"));
-        assert_eq!(parse_arxiv("<html>not feed</html>", 5).unwrap_err(), "arXiv 响应不是 Atom feed");
+        assert_eq!(
+            parse_arxiv("<html>not feed</html>", 5).unwrap_err(),
+            "arXiv 响应不是 Atom feed"
+        );
     }
 
     #[test]

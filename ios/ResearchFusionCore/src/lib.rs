@@ -273,12 +273,12 @@ pub mod ocr_quality {
     include!(concat!(env!("OUT_DIR"), "/shared_ocr_quality.rs"));
 }
 
-// v0.14.0：研究运行账本（Run Ledger）共享给桌面与 iOS。
+// v0.13.52：研究运行账本（Run Ledger）共享给桌面与 iOS。
 pub mod runs {
     include!(concat!(env!("OUT_DIR"), "/shared_runs.rs"));
 }
 
-// v0.14.0：项目技能（Skills）共享给桌面与 iOS。
+// v0.13.52：项目技能（Skills）共享给桌面与 iOS。
 pub mod skills {
     include!(concat!(env!("OUT_DIR"), "/shared_skills.rs"));
 }

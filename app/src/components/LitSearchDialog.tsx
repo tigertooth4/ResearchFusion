@@ -15,7 +15,7 @@ function citeText(h: LitHit): string {
   return s;
 }
 
-/** v0.14.0：文献在线检索弹窗（OpenAlex + PubMed，合并去重）。 */
+/** v0.13.52：文献在线检索弹窗（arXiv 为主，另查 OpenAlex / PubMed，合并去重）。 */
 export default function LitSearchDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,7 +78,7 @@ export default function LitSearchDialog({ onClose }: { onClose: () => void }) {
         <div className="flex items-center gap-2 border-b px-4 py-2.5" style={{ borderColor: "var(--hairline)" }}>
           <span className="text-[13px] font-semibold">在线检索文献</span>
           <span className="text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-            数据来自 OpenAlex / PubMed / arXiv 公开接口
+            arXiv 为主，另查 OpenAlex / PubMed 公开接口
           </span>
           <span className="flex-1" />
           <button className="btn-ghost px-2 py-0.5 text-[11px]" onClick={onClose} aria-label="关闭在线检索">

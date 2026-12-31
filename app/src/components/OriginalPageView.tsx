@@ -48,7 +48,7 @@ export default function OriginalPageView({
   const [baseWidth, setBaseWidth] = useState(0);
   /** 卡片内放大后固定滚动视口高度；否则卡片会被放大后的 canvas 撑高，无法在内部拖动平移。 */
   const [lockedHeight, setLockedHeight] = useState<number | null>(null);
-  // v0.14.0：原页裁剪证据图（选区坐标归一化到 0..1）。
+  // v0.13.52：原页裁剪证据图（选区坐标归一化到 0..1）。
   const cropLayerRef = useRef<HTMLDivElement>(null);
   const cropStartRef = useRef<{ x: number; y: number } | null>(null);
   const [cropMode, setCropMode] = useState(false);

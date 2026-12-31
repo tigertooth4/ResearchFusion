@@ -3,13 +3,34 @@
 数学科研 / 教学 / 自学工作台（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）。
 
 - 桌面端：`app/`（Tauri 2 + React 19 + Vite 7 + TypeScript + Tailwind 4 + Rust）
-- iOS 客户端：`ios/`（SwiftUI v0.9.15，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
+- iOS 客户端：`ios/`（SwiftUI v0.9.17，iPhone/iPad 同一 App；两端共用可停靠悬浮条、速记与原位 AI 面板，iPad 宽屏另启用可收起侧栏＋详情列；复用桌面 Rust 核心与论文阅读管线，见 [ios/README.md](../ios/README.md)）
 
 设计文档见项目库中的 [Design.md](../Design.md)（单一事实来源）。
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.50（2026-12-31）
+## 当前版本：v0.13.52（2026-12-31）
+
+### 文献检索去重补齐、并发查询与 arXiv 优先（v0.13.52）
+
+- 修复 `litsearch::dedupe_keep_best` 的索引遗漏：按标题合并而回填 DOI、或合并后发现同一论文的另一标题时，会立即把新 DOI/标题写入去重索引，后续同 DOI/同标题的条目不会重复出现；新增 `dedupe_reindexes_backfilled_doi_and_title_aliases` 回归测试。
+- 三个来源改为 scoped threads 并发请求，整体耗时从串行超时之和缩短为最慢来源的耗时；默认来源与结果顺序统一为 **arXiv 为主**，OpenAlex / PubMed 补充（`normalize_sources` 回归锁定该顺序，未知来源被过滤）。
+- 命令面板与检索弹窗文案改为「arXiv 为主，另查 OpenAlex / PubMed 公开接口」，与默认检索来源保持一致；用户代理与源码注释中的版本统一修正为 v0.13.52（之前误写的 v0.14.0 一并修正）。
+- 补齐桌面 README / Design 中 v0.13.51 与 v0.13.52 的记录，iOS README 同步到实际版本 v0.9.17。
+- 验证：`cargo test` 450 passed / 17 ignored；`npm run test:math`、`tsc --noEmit`、`npm run build` 通过；`npm run tauri build` 成功（31.33 MiB），v0.13.52 已安装到 `/Applications/ResearchFusion.app`。
+
+## 往期版本：v0.13.51（2026-12-31）
+
+### 运行账本、技能、证据引用与研究复盘（v0.13.51）
+
+- 新增运行账本 `runs.rs`：`.researchfusion/runs/<id>.json` 记录 CAS、证明体检、笔记草稿、研究复盘等运行及其产物；`RunDialog` 可查看运行详情，CAS 产物归档到运行目录，失效的运行引用会被标记为缺失。
+- 新增项目技能 `skills.rs`：5 个内置技能（文献综述、研究复盘、证明检查、CAS 验证、笔记整理），可在 `.research/skills/<id>/SKILL.md` 覆盖或新增；Agent 系统提示只列技能目录，`load_skill` 读取正文，ChatPanel 的 `/` 菜单可调用。
+- Agent 回答支持 `[S#]` 证据引用（`read_file` / `search_text` / `gather_context` 自动登记来源，`finalize_answer` 转成可点击链接并附证据清单）；新增 `propose_plan` 审批工具与「研究复盘」入口，复盘报告进入提案中心并记录运行来源。
+- 新增在线文献检索 `litsearch.rs`（arXiv / OpenAlex / PubMed），提供检索、复制引用、打开链接与问 AI 解读；新增原页选区裁剪证据图，保存到 bundle 的 `evidence/` 并插入正文对应页。
+- iOS `ResearchFusionCore` 共享 `runs` / `skills` 模块，版本升到 **v0.9.17**。
+- 验证：`cargo test` 448 passed / 17 ignored，`npm run test:math`、`tsc --noEmit`、`npm run build` 通过。
+
+## 往期版本：v0.13.50（2026-12-31）
 
 ### 跨内核共享函数层、t_local 与 render:mathjs（v0.13.50）
 
