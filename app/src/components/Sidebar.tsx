@@ -383,7 +383,7 @@ function TreeRows({
                   >
                     {bInfo ? bInfo.displayName : it.name}
                   </span>
-                  {it.kind === "dir" && (isBundle || (it.children?.length ?? 0) > 0) && (
+                  {it.kind === "dir" && (
                     <span
                       className="shrink-0 text-[10px]"
                       style={{ color: "var(--ink-tertiary)" }}

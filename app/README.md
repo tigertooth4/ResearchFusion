@@ -9,11 +9,18 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.53（2026-12-31）
+## 当前版本：v0.13.54（2026-12-31）
+
+### 空目录也显示条目数（v0.13.54）
+
+- `Sidebar.tsx` 的目录计数不再要求目录非空：`ai-chats`、`computation`、`ideas`、`writing` 这类暂无 bundle 的普通目录也会显示 `0`，与其他目录保持一致；文件行不受影响。
+- 验证：`npx tsc --noEmit`、`npm run test:math`、`npm run build` 通过；Playwright mock 断言 `ideas 0`、`writing 0` 同时保留 `computation 1`、`literature 0`，无 pageerror。`npm run tauri build` 和 iPhone/iPad 真机构建均成功，三端安装包已替换。
+
+## 往期版本：v0.13.53（2026-12-31）
 
 ### 侧栏目录计数与 CAS 运行记录恢复（v0.13.53）
 
-- 侧栏目录现在显示直接子项数（bundle 仍按内部条目显示）；原本 `computation` 这类只含 bundle 子目录的目录因为不是 `isBundleDir` 而没有计数。空目录仍显示 0，文件行不受影响。
+- 侧栏目录现在显示直接子项数（bundle 仍按内部条目显示）；原本 `computation` 这类只含 bundle 子目录的目录因为不是 `isBundleDir` 而没有计数。bundle 空目录仍显示 0，文件行不受影响。
 - CAS 块恢复输出时补回运行记录入口：新运行在产物目录写入 `run_id.txt`，刷新或重开后 `restoreCasState` 优先读取它；旧产物没有该文件时，用运行账本的 `artifactDir` 回查一次（同轮恢复带 3 秒缓存）。这样「运行 run-…」可以继续打开运行记录。
 - 验证：`npx tsc --noEmit`、`npm run test:math`、`npm run build`、`cargo check` 通过，`cargo test` 450 passed / 17 ignored；Playwright mock 覆盖目录计数、旧产物账本回查、`run_id.txt` 优先与点击 run link。`npm run tauri build` 成功（31.34 MiB），v0.13.53 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
 
