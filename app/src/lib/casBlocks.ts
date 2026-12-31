@@ -10,6 +10,8 @@
 import { kernelExec, kernelKill, listJobs, cancelJob, projRead, type KernelOutput } from "./bridge";
 import { disposeChat } from "./casChat";
 import { casBlockKey } from "./casIds";
+import { clearCasExecContext, casSharedTarget, prepareCasExecution } from "./casRuntime";
+import type { CasPlot } from "./casRender";
 
 /** 该文档 CAS 产物目录（相对项目根）：<bundleDir>/cas/<块内容哈希>。根目录平铺 md 用 cas/<id>。
  *  目录名取内容哈希而非运行期稳定键，跨重启可复现，供 hydrate 恢复 output.txt。 */
@@ -58,6 +60,8 @@ export interface CasExecState {
   status: CasStatus;
   text: string;
   artifacts?: string[];
+  /** render:mathjs / 默认前端绘图管线解析出的图形；不落盘，由 CasPlotView 渲染。 */
+  plot?: CasPlot;
 }
 
 const IDLE: CasExecState = { status: "idle", text: "" };
@@ -225,6 +229,7 @@ export function disposeCasScope(scope: string): void {
   const pool = prevPools.get(scope);
   if (pool) for (const e of pool) cleanupKey(e.key);
   prevPools.delete(scope);
+  clearCasExecContext(scope);
 }
 
 // ——— run / stop 编排 ———
@@ -264,7 +269,19 @@ export async function runBlock(opts: RunCasOptions): Promise<void> {
   let out: KernelOutput;
   try {
     const artifactDir = casArtifactDir(rel, lang, code);
-    out = await kernelExec(root, rel, lang, code, path, execKey, artifactDir);
+    const target = casSharedTarget(lang);
+    const prepared = target ? prepareCasExecution(casScope(root, rel), target, code) : null;
+    if (prepared?.plot) {
+      running.delete(key);
+      setState(key, { status: "done", text: "", plot: prepared.plot });
+      return;
+    }
+    if (prepared?.error) {
+      running.delete(key);
+      setState(key, { status: "error", text: prepared.error });
+      return;
+    }
+    out = await kernelExec(root, rel, lang, prepared?.code ?? code, path, execKey, artifactDir);
   } catch (e) {
     out = { type: "error", text: String(e) };
   }

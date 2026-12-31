@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.49（2026-12-30）
+## 当前版本：v0.13.50（2026-12-31）
+
+### 跨内核共享函数层、t_local 与 render:mathjs（v0.13.50）
+
+- 新增 `app/src/lib/casShared.ts`（TinyTalk `shared.ts` 的共享对象/函数表与 `sharedInjection` 注入器）、`casLocalMarker.ts`（`t_local` / `t_shared` 粘性标记）、`casMath.ts`（mathjs 表达式转换与求值）、`casRuntime.ts`（按文档 scope 维护的 `ExecContext`：登记定义 → 跨 9 个内核注入）和 `casRender.ts`（`render:mathjs` 前端通道）。`casBlocks.ts` 在执行前调用共享运行时，并新增 `plot` 结果。
+- `t_local` 标记的函数只注入同内核并保持粘性；`t_shared` 恢复跨内核共享。`render:mathjs` 将 Wolfram `Plot` / `Plot3D` 和 SageMath `plot` 截获为前端 2D/3D 图，不再发内核；非法范围给出错误提示。
+- 新增 `CasPlotView.tsx`（TinyTalk `Plot2D` / `WolframPlot3D` 适配）；同步 `Design.md` 中原有的 TinyTalk 共享层设计缺口（此前明确标注 ResearchFusion 没有跨内核共享表）。
+- 验证：`tsc --noEmit`、`npm run test:math`（新增跨内核注入、`t_local` 隔离/粘性、`t_shared` 恢复、`render:mathjs` 2D/3D 与坏范围回归断言）、`npm run build`、Rust `434 passed / 17 ignored` 通过；Playwright mock 验证跨内核共享、`t_local` 隔离、2D/3D 图形，全程无 pageerror；`npm run tauri build` 成功（31.04 MiB），v0.13.50 已安装到 `/Applications/ResearchFusion.app` 并启动。
+
+## 往期版本：v0.13.49（2026-12-30）
 
 ### 停靠坞「导入手写笔记」图标调整（v0.13.49）
 

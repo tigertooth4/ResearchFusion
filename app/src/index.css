@@ -1728,6 +1728,21 @@ a.xref { text-decoration: none; }
 .cas-result[data-status="cancelled"] { color: var(--rf-color-warning); }
 .cas-result.cas-matrix { font: inherit; text-align: center; overflow-x: auto; }
 .cas-result.cas-matrix .katex-display { margin: 0; }
+.cas-plot {
+  padding: 10px 12px;
+  border-top: 1px solid var(--hairline, var(--paper-hairline));
+  background: color-mix(in srgb, var(--ink-secondary, var(--paper-ink-2)) 4%, transparent);
+}
+.cas-plot2d {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  color: var(--ink, var(--paper-ink));
+  background: var(--bg, var(--paper));
+  border: 1px solid var(--hairline, var(--paper-hairline));
+  border-radius: 0;
+}
+.cas-plot3d { width: 100%; border: 1px solid var(--hairline, var(--paper-hairline)); background: #fff; }
 .cas-media {
   display: flex; flex-wrap: wrap; gap: 10px;
   padding: 10px 12px;

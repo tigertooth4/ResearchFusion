@@ -30,6 +30,7 @@ export { renderMdHtml, renderMdThumb, isCasLang } from ${JSON.stringify(path.joi
 export { renderPaper } from ${JSON.stringify(path.join(appRoot, "src/lib/paper.ts"))};
 export { normalizeViaMdast } from ${JSON.stringify(path.join(appRoot, "src/lib/mdastNormalize.ts"))};
 export { assignCasKeys, casScope, disposeCasScope } from ${JSON.stringify(path.join(appRoot, "src/lib/casBlocks.ts"))};
+export { prepareCasExecution, clearCasExecContext } from ${JSON.stringify(path.join(appRoot, "src/lib/casRuntime.ts"))};
 `);
 
 // iOS bundle：复刻 ios/ReaderSrc/build.mjs 的别名——markdownRender 的 ./bridge 换成 mobileBridge.ts
@@ -174,6 +175,43 @@ try {
   check("card: 非空代码语法高亮（数字 tok-number）", desk.renderMdHtml("```wolfram\n2 + 2\n```").includes('class="tok-number"'));
   check("card: 高亮不破坏代码原文（textContent 还原）", /<code>.*2.*\+.*2.*<\/code>/s.test(desk.renderMdHtml("```wolfram\n2 + 2\n```")));
   check("card: 空块不高亮（无 tok- span）", !emptyHtml.includes("tok-"));
+
+  // 跨内核共享函数：已定义函数按目标内核原生语法注入，t_local 隔离并粘性保持，t_shared 恢复共享。
+  const sharedScope = desk.casScope("/tmp/demo", "shared-regression.md");
+  const pShared = desk.prepareCasExecution(sharedScope, "sagemath", "f(3)");
+  desk.prepareCasExecution(sharedScope, "wolfram", "f[x_] := x^2 + 1");
+  const pSage = desk.prepareCasExecution(sharedScope, "sagemath", "f(3)");
+  const pOctave = desk.prepareCasExecution(sharedScope, "octave", "f(3)");
+  check("shared: SageMath 注入 Wolfram 定义的共享函数", pSage.injected.includes("f") && /f\(x\)\s*=\s*x\^2\s*\+\s*1/.test(pSage.code));
+  check("shared: Octave 注入同一函数的原生语法", pOctave.injected.includes("f") && /f\s*=\s*@\(x\)/.test(pOctave.code));
+  check("shared: 定义块自身不注入自己", pShared.injected.length === 0);
+  desk.clearCasExecContext(sharedScope);
+
+  const localScope = desk.casScope("/tmp/demo", "local-regression.md");
+  desk.prepareCasExecution(localScope, "wolfram", "(* t_local *) g[x_] := x + 2");
+  const pLocalSage = desk.prepareCasExecution(localScope, "sagemath", "g(1)");
+  const pLocalWolf = desk.prepareCasExecution(localScope, "wolfram", "g[5]");
+  check("t_local: 不注入其他内核", !pLocalSage.injected.includes("g"));
+  check("t_local: 回注同内核", pLocalWolf.injected.includes("g"));
+  desk.prepareCasExecution(localScope, "wolfram", "g[x_] := x + 3");
+  const pSticky = desk.prepareCasExecution(localScope, "sagemath", "g(1)");
+  check("t_local: 后续同内核重定义仍保持 local", !pSticky.injected.includes("g"));
+  desk.prepareCasExecution(localScope, "wolfram", "(* t_shared *) g[x_] := x + 4");
+  const pSharedAgain = desk.prepareCasExecution(localScope, "sagemath", "g(1)");
+  check("t_shared: 解除 local 后恢复跨内核共享", pSharedAgain.injected.includes("g"));
+  desk.clearCasExecContext(localScope);
+
+  // render:mathjs 前端图形通道：2D/3D 图形在发内核前截获；坏范围返回错误而不发内核。
+  const renderScope = desk.casScope("/tmp/demo", "render-regression.md");
+  const pPlot2 = desk.prepareCasExecution(renderScope, "wolfram", "(* render:mathjs *)\nPlot[Sin[x], {x,0,Pi}]");
+  const pPlot3 = desk.prepareCasExecution(renderScope, "wolfram", "(* render:mathjs *)\nPlot3D[x^2 + y^2, {x,-1,1}, {y,-1,1}]");
+  const pPlotSage = desk.prepareCasExecution(renderScope, "sagemath", "plot(x^2,(x,-1,1))");
+  const pPlotBad = desk.prepareCasExecution(renderScope, "wolfram", "(* render:mathjs *)\nPlot[x^2,{x,0,0}]");
+  check("render:mathjs: Wolfram Plot 解析为前端 2D 图", pPlot2.plot?.kind === "plot2d");
+  check("render:mathjs: Wolfram Plot3D 解析为前端 3D 图", pPlot3.plot?.kind === "plot3d");
+  check("render: SageMath plot 解析为前端 2D 图", pPlotSage.plot?.kind === "plot2d");
+  check("render: 非法绘图范围返回错误而非静默发内核", Boolean(pPlotBad.error));
+  desk.clearCasExecContext(renderScope);
 
   process.exitCode = failures.length || checks.some((ok) => !ok) ? 1 : 0;
 } finally {

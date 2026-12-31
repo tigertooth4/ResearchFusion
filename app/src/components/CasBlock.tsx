@@ -10,6 +10,7 @@ import { imageDataUrl, mediaDataUrl, projRead } from "../lib/bridge";
 import { kernelForLang } from "../lib/kernels";
 import { loadSettings } from "../lib/settings";
 import { CasBlockChat } from "./CasBlockChat";
+import CasPlotView from "./CasPlotView";
 import StlViewer from "./StlViewer";
 
 interface Props {
@@ -193,6 +194,7 @@ export function CasOutput({ blockKey, root, rel, lang, code }: Props) {
   const matrixTex = state.text && state.status !== "error" ? matrixToTex(state.text) : null;
   return (
     <div className="cas-ui" contentEditable={false}>
+      {state.plot ? <CasPlotView plot={state.plot} /> : null}
       {state.text ? (
         matrixTex ? (
           <div

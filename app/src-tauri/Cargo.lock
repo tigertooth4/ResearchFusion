@@ -3339,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "researchfusion"
-version = "0.13.49"
+version = "0.13.50"
 dependencies = [
  "base64 0.22.1",
  "chrono",
