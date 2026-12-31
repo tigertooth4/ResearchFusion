@@ -1,6 +1,6 @@
-// CAS 代码围栏在源码模式下的编辑体验：语法高亮、命令补全与 TinyTalk 同款的 t_local 标记。
-// TinyTalk 的共享内核表在 ResearchFusion 中不存在（每个 CAS 块独立执行），所以这里只移植
-// 编辑期能力：CM6 StreamLanguage、围栏内补全以及注释里的 t_local/t_shared 徽标。
+// CAS 代码围栏在源码模式下的编辑体验：语法高亮、命令补全与 TinyTalk 同款的标记。
+// 共享函数表由 casRuntime 在运行前登记并注入；这里负责编辑期能力：CM6 StreamLanguage、
+// 围栏内补全、注释里的 t_local/t_shared 徽标与 render:mathjs 前端图形通道提示。
 import {
   snippetCompletion,
   type Completion,
@@ -193,6 +193,12 @@ function staticCompletions(kernelId: string): Completion[] {
       "keyword",
       "共享标记（写在注释里）：恢复共享，逃逸 t_local 粘性",
       3,
+    );
+    push(
+      "render:mathjs",
+      "keyword",
+      "前端 mathjs 绘图通道：把 Plot / plot 等图形语句交给内置 2D/3D 图渲染",
+      2,
     );
   }
   return out;
