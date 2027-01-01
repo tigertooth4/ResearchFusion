@@ -272,7 +272,7 @@ export default function ProjectHome({
           {onEditAppearance && (
             <button
               type="button"
-              className="notion-cover-edit"
+              className="rf-home-cover-edit"
               onClick={() => onEditAppearance("cover")}
             >
               更换背景

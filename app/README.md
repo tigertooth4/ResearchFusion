@@ -9,7 +9,15 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.58（2027-01-01）
+## 当前版本：v0.13.59（2027-01-01）
+
+### 修复更换背景按钮不可见，缩略图再增密（v0.13.59）
+
+- 项目主页封面改用专用的 `.rf-home-cover-edit` 按钮样式（不再复用 hover-only 的 `.notion-cover-edit`）：右下角常显、深色半透明底、白字、`z-index:2`，点击沿用既有封面设置。
+- 项目主页叠纸缩略图再次增密：正文 2.9px、h1 4.7px、h2 4px、h3–h6 3.25px、代码/表格 2.6px、公式 2.5px，行高 1.32；`.rf-home-stack` 高度 188→220px。可见内容约为 v0.13.57 的 2.2–2.4 倍。
+- 验证：Playwright mock 断言「更换背景」按钮常显且位于封面右下 12px/14px；缩略图 `textLength=1668`、`scrollHeight` 285→（字体/间距压缩后）可见比例对应约 2.3×；ProjectHome 流程通过无 pageerror。`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；`npm run tauri build` 成功并安装 v0.13.59。
+
+## 往期版本：v0.13.58（2027-01-01）
 
 ### 项目主页封面右下角常显「更换背景」（v0.13.58）
 

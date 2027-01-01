@@ -4509,9 +4509,25 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   background: #dfe7dd;
 }
 .rf-home-cover.has-cover { background-size: cover; background-position: center; }
-.rf-home-cover .notion-cover-edit {
-  opacity: 1;
-  translate: 0;
+.rf-home-cover-edit {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 2;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 5px;
+  background: rgba(20, 20, 20, 0.58);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+.rf-home-cover-edit:hover { background: rgba(20, 20, 20, 0.76); }
+.rf-home-cover-edit:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 2px;
 }
 .rf-home-page {
   width: 100%;
@@ -4663,7 +4679,7 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
 }
 .rf-home-stack {
   position: relative;
-  height: 188px;
+  height: 220px;
   margin-bottom: 13px;
   overflow: hidden;
   border-radius: var(--rf-radius-md);
@@ -4700,20 +4716,20 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   z-index: 3;
   transform: translateX(-50%) translateY(0);
 }
-.rf-home-sheet > .rf-md-thumb { height: 100%; padding: 4px 3px; font-size: 4.9px; line-height: 1.45; }
-.rf-home-sheet .rf-md-thumb h1 { font-size: 8.2px; margin-bottom: 2px; line-height: 1.35; }
-.rf-home-sheet .rf-md-thumb h2 { font-size: 6.8px; line-height: 1.35; }
+.rf-home-sheet > .rf-md-thumb { height: 100%; padding: 4px 3px; font-size: 2.9px; line-height: 1.32; }
+.rf-home-sheet .rf-md-thumb h1 { font-size: 4.7px; margin-bottom: 2px; line-height: 1.35; }
+.rf-home-sheet .rf-md-thumb h2 { font-size: 4px; line-height: 1.35; }
 .rf-home-sheet .rf-md-thumb h3,
 .rf-home-sheet .rf-md-thumb h4,
 .rf-home-sheet .rf-md-thumb h5,
-.rf-home-sheet .rf-md-thumb h6 { font-size: 5.5px; line-height: 1.35; }
+.rf-home-sheet .rf-md-thumb h6 { font-size: 3.25px; line-height: 1.35; }
 .rf-home-sheet .rf-md-thumb p,
-.rf-home-sheet .rf-md-thumb li { color: var(--ink-secondary); line-height: 1.45; }
+.rf-home-sheet .rf-md-thumb li { color: var(--ink-secondary); line-height: 1.32; }
 .rf-home-sheet .rf-md-thumb pre,
-.rf-home-sheet .rf-md-thumb code { font-size: 4.4px; }
-.rf-home-sheet .rf-md-thumb table { font-size: 4.4px; }
+.rf-home-sheet .rf-md-thumb code { font-size: 2.6px; }
+.rf-home-sheet .rf-md-thumb table { font-size: 2.6px; }
 .rf-home-sheet .rf-md-thumb .rf-thumb-eq,
-.rf-home-sheet .rf-md-thumb .katex-display { font-size: 4.2px; }
+.rf-home-sheet .rf-md-thumb .katex-display { font-size: 2.5px; }
 .rf-home-sheet .rf-md-thumb p:first-child { margin-top: 0; }
 .rf-home-sheet .rf-md-thumb img { display: none; }
 .rf-home-sheet-fallback {
