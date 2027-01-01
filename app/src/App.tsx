@@ -141,6 +141,8 @@ export default function App() {
   const [zoteroOpen, setZoteroOpen] = useState(false);
   const [litSearchOpen, setLitSearchOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  /** v0.14.0：null=全部快照；字符串=只列该文档（含重命名）的 git 历史。 */
+  const [historyRel, setHistoryRel] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** v0.11.72：⌘K 选择器模式（插入块引用等），非 null 时面板只显示这些条目 */
   const [palettePicker, setPalettePicker] = useState<{ title: string; items: { id: string; label: string; hint?: string; run: () => void }[] } | null>(null);
@@ -1228,7 +1230,7 @@ export default function App() {
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
         { id: "lit-search", label: "在线检索文献（arXiv 为主，OpenAlex / PubMed 补充）", run: () => setLitSearchOpen(true) },
         { id: "webdav", label: "WebDAV与同步设置…", run: () => setSettingsOpen(true) },
-        { id: "history", label: "git 快照历史", run: () => setHistoryOpen(true) },
+        { id: "history", label: "git 快照历史", run: () => { setHistoryRel(null); setHistoryOpen(true); } },
         activeRoot
           ? {
               // v0.11.73：全库补定理块标签——旧转换稿（::: {.theorem} 无标签）一键可引
@@ -1389,7 +1391,8 @@ export default function App() {
           }}
           onInfo={setInfo}
           onError={setError}
-          onClose={() => setHistoryOpen(false)}
+          initialRel={historyRel ?? undefined}
+          onClose={() => { setHistoryOpen(false); setHistoryRel(null); }}
         />
       )}
 
@@ -1488,10 +1491,14 @@ export default function App() {
           onNewProject={() => setNewProjectOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
           onHome={() => {
-            setOpenFileReq(null);
+            // RF is the app home button: go back to the Welcome page, not just
+            // the current project's home. Persisted project metadata and the
+            // sidebar tree stay available in the background.
+            setActiveRoot(null);
             setActiveFile(null);
+            setOpenFileReq(null);
             setGalleryDir(null);
-            setHomeOpen(!!activeRoot);
+            setHomeOpen(false);
           }}
           refreshTree={refreshTree}
           onOpenFile={(rel) => {
@@ -1502,7 +1509,7 @@ export default function App() {
           }}
           onMutate={bumpTree}
           onImportLiterature={() => setZoteroOpen(true)}
-          onOpenHistory={() => setHistoryOpen(true)}
+          onOpenHistory={() => { setHistoryRel(null); setHistoryOpen(true); }}
           onError={setError}
           pdfEngine={pdfEngine}
           zoteroDir={prefs.zoteroDir}
@@ -1629,6 +1636,7 @@ export default function App() {
                 }}
                 onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
                 onOpenPalette={() => setPaletteOpen(true)}
+                onOpenHistory={(rel) => { setHistoryRel(rel); setHistoryOpen(true); }}
               />
             ) : (
               <Welcome onOpen={() => void openProject()} onNew={() => setNewProjectOpen(true)} />

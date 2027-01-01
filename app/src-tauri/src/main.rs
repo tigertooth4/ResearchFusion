@@ -5845,6 +5845,7 @@ fn main() {
             search::index_rebuild,
             search::index_search,
             search::git_log,
+            search::git_log_file,
             ocr_audit,
             ocr_health,
             ocr_apply_chrome_fix,

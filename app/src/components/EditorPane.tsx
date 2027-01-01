@@ -11,13 +11,22 @@ import { autocompletion, completionKeymap, startCompletion, type Completion, typ
 import { tags } from "@lezer/highlight";
 import { hydrateImages, renderMdHtml, splitMarkdownChunks } from "../lib/markdownRender";
 import { LruCache } from "../lib/lru";
-import { addHighlight, applyHighlights, loadHighlights, normOf, type FusionQuote } from "../lib/fusion";
-import { readMdSelection } from "../lib/mdSelection";
+import {
+  addAnnotationComment,
+  addHighlight,
+  applyHighlights,
+  loadAnnotations,
+  loadHighlights,
+  normOf,
+  sameAnnotation,
+  type FusionQuote,
+} from "../lib/fusion";
+import { rangeFromLocator, readMdSelection } from "../lib/mdSelection";
 import { clearMdHighlightOverlay, setMdHighlightOverlay } from "../lib/highlightOverlay";
 import { DEFAULT_HIGHLIGHT_COLOR } from "../lib/highlightColors";
 import { autoEquationRefs, canonicalCiteKey, extractReferences, repairKeyCitations, stripFusionWrapper, stripStrayMetaBlocks } from "../lib/paper";
 import { applyEnterRule, applyInlinePair, applySpaceRule, bodyToEditableHtml, collapseAllReveals, editableHtmlToBody, installPlainPaste, syncRevealHeadingLevel, unwrapStyledSpans, updateLiveReveal } from "../lib/markdownEdit";
-import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, paragraphNoteAdd, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
+import { coverDataUrl, envRefine, imageDataUrl, imageOcrSmart as imageOcr, isTauri, loadLlmConfig, loadZotWebConfig, ocrApplyChromeFix, ocrAudit, ocrHealth, pdfConvert, pdfDataUrl, projDuplicate, projList, projRead, projRemove, projRename, projWrite, rebuildPageMarks, refAnchors, refCandidates, refFusion, type OcrHealthLite, type RefAnchor, type RefCandidate, type ZotWebConfig, zoteroImport, zoteroList, zoteroLookup, zoteroWebImport, zoteroWebList, zoteroWebLookup } from "../lib/bridge";
 import { convertFinish, convertStart, emitPdfConverted } from "../lib/convertBus";
 import { completeFrontMatter } from "../lib/fmComplete";
 import { citeKeyOfRel } from "../lib/citeKey";
@@ -49,6 +58,7 @@ import PaperReader, { selectionContextFromDom } from "./PaperReader";
 import ReaderToolbar from "./ReaderToolbar";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import HighlightContextMenu from "./HighlightContextMenu";
+import AnnotationPanel from "./AnnotationPanel";
 import TablerIcon from "./TablerIcon";
 import { tablerName } from "../lib/projectAppearance";
 import { editorThemeStyle, getEditorTheme, getFontStack, paperFontCss } from "../lib/editorThemes";
@@ -880,6 +890,8 @@ interface Props {
   onOpenGallery?: (rel: string) => void;
   /** v0.13.20：标签条右上角放大镜——打开全局查找/命令面板（⌘K）。 */
   onOpenPalette: () => void;
+  /** v0.14.0：文档菜单「历史版本…」——按当前文件过滤 git 快照。 */
+  onOpenHistory?: (rel: string) => void;
   /** 活动标签变化时上报（顶部工具条面包屑） */
   onActiveTabChange?: (rel: string) => void;
   /** v0.12.39：上报尚未保存的标签（自动/手动 WebDAV pull 会跳过这些文件，等保存后再拉） */
@@ -2429,7 +2441,7 @@ function NotionPage({
 }
 
 /** 阶段 3 前置：CodeMirror 6 Markdown 编辑器（多标签、600ms 防抖落盘、⌘S 保存打点） */
-export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onDirtyFilesChange, onEditProjectAppearance, onOpenGallery, onOpenPalette }: Props) {
+export default function EditorPane({ project, zoteroDir, editorTheme, editorPalette, editorFont, editorFontSize, codeWidth, appDark, showCodeMode, openFileReq, closeTabReq, refreshTree, onChanged, onSnapshot, onError, onInfo, onOpenFile, onActiveTabChange, onDirtyFilesChange, onEditProjectAppearance, onOpenGallery, onOpenPalette, onOpenHistory }: Props) {
   // 注入 @ 补全的运行时上下文（模块级函数在补全触发时读取最新值）
   atCtx.root = project.root;
   atCtx.zoteroDir = zoteroDir;
@@ -2500,6 +2512,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
   notionOnRef.current = notionOn;
   const [notionMd, setNotionMd] = useState("");
   const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null);
+  const [annOpen, setAnnOpen] = useState(false);
   // —— v0.13.0 Phase 1（2.1）：源码（文本）模式选区工具条 ——
   const [codeSel, setCodeSel] = useState<SelectionInfo | null>(null);
   const [renderedSel, setRenderedSel] = useState<SelectionInfo | null>(null);
@@ -4312,7 +4325,10 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     const snap = codeSel;
     if (!snap) return false;
     // 源码选区必须带 code 标记：短引文（如 1+1）不再被 <4 字门槛吞掉，也允许在 pre/code 中显示。
-    const added = await addHighlight(project.root, active, snap.quote, color, "高亮", undefined, { code: true });
+    const added = await addHighlight(project.root, active, snap.quote, color, "高亮", undefined, {
+      code: true,
+      anchor: snap.anchor,
+    });
     const hls = await loadHighlights(project.root, active);
     viewRef.current?.dispatch({ effects: setCodeHighlights.of(hls) });
     if (previewBodyRef.current) applyHighlights(previewBodyRef.current, hls);
@@ -4327,6 +4343,16 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     return previewBodyRef.current;
   };
 
+  /** v0.14.0：批注引文/TOC locator 在当前渲染正文里是否仍能恢复。 */
+  const annotationLiveCheck = (ann: FusionQuote): boolean | null => {
+    const el = renderedBodyEl();
+    if (!el) return null;
+    if (ann.locator) return !!rangeFromLocator(el, ann.locator);
+    const wanted = normOf(ann.quote);
+    if (!wanted) return false;
+    return normOf(el.textContent ?? "").includes(wanted);
+  };
+
   const handleRenderedHighlight = async (color: string): Promise<boolean> => {
     const snap = renderedSel;
     if (!snap) return false;
@@ -4337,7 +4363,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
       color,
       "高亮",
       snap.md?.locator,
-      { code: true },
+      { code: true, anchor: snap.anchor },
     );
     const hls = await loadHighlights(project.root, active);
     const bodyEl = renderedBodyEl();
@@ -4391,12 +4417,34 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
     if (!codeNote || codeNoteBusy || !codeNote.text.trim()) return;
     setCodeNoteBusy(true);
     try {
-      await paragraphNoteAdd(project.root, active, codeNote.snap.anchor, codeNote.snap.quote, codeNote.text.trim());
+      const { snap } = codeNote;
+      const annotationRef: Pick<FusionQuote, "quote" | "locator" | "code"> = {
+        quote: snap.quote,
+        locator: snap.md?.locator,
+        code: true,
+      };
+      await addHighlight(project.root, active, snap.quote, DEFAULT_HIGHLIGHT_COLOR, "高亮", snap.md?.locator, {
+        code: true,
+        anchor: snap.anchor,
+      });
+      const annotations = await loadAnnotations(project.root, active);
+      const hit = annotations.find((item) => sameAnnotation(item, annotationRef));
+      if (!hit) throw new Error("未能建立这条批注的引用");
+      const updated = await addAnnotationComment(project.root, active, hit, codeNote.text.trim());
+      if (!updated) throw new Error("批注存储里找不到这条引用");
+
+      const hls = await loadHighlights(project.root, active);
+      viewRef.current?.dispatch({ effects: setCodeHighlights.of(hls) });
+      const bodyEl = renderedBodyEl();
+      if (bodyEl) {
+        applyHighlights(bodyEl, hls);
+        setMdHighlightOverlay(bodyEl, hls);
+      }
       onChanged();
       setCodeNote(null);
-      onInfo?.("已写入阅读笔记");
+      onInfo?.("已添加批注");
     } catch (err) {
-      onError(`写入笔记失败：${err instanceof Error ? err.message : String(err)}`);
+      onError(`写入批注失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setCodeNoteBusy(false);
     }
@@ -4886,6 +4934,7 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
                 fontSize={editorFontSize}
                 onChange={applyFrontMatterChange}
                 onOpenNote={(noteRel) => onOpenFile?.(noteRel)}
+                onOpenAnnotations={() => setAnnOpen(true)}
                 lookupCite={lookupCite}
                 pullCiteItem={pullCiteItem}
               />
@@ -5203,6 +5252,8 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           {isNoteRel(active) && <button className="notion-menu-item" onClick={() => { activateView("compare"); setPageMenu(null); }}>翻牌对照 {compareOn ? "✓" : ""}</button>}
           <div className="my-1 border-t border-[var(--border)]" />
           <button className="notion-menu-item" onClick={() => { toggleOutline(); setPageMenu(null); }}>页面大纲</button>
+          <button className="notion-menu-item" onClick={() => { setPageMenu(null); setAnnOpen(true); }}>批注与讨论…</button>
+          {onOpenHistory && <button className="notion-menu-item" onClick={() => { setPageMenu(null); onOpenHistory(active); }}>历史版本…</button>}
           {!isMediaTab && <button className="notion-menu-item" onClick={() => { setPageMenu(null); void runEnvRefine(); }}>AI 环境识别</button>}
           {activeTab && isReadOnlyRel(activeTab.rel) && <button className="notion-menu-item" onClick={() => { setFusionOn((value) => !value); setPageMenu(null); }}>{fusionActive ? "关闭融合视图" : "融合视图"}</button>}
           <div className="my-1 border-t border-[var(--border)]" />
@@ -5325,6 +5376,17 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
         }}
         onInfo={onInfo}
       />
+      {annOpen && (
+        <AnnotationPanel
+          root={project.root}
+          rel={active}
+          liveCheck={annotationLiveCheck}
+          onClose={() => setAnnOpen(false)}
+          onChanged={onChanged}
+          onInfo={onInfo}
+          onError={onError}
+        />
+      )}
     </div>
   );
 }

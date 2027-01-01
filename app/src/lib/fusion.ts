@@ -29,6 +29,29 @@ export interface FusionQuote {
   locator?: HighlightLocator;
   /** 来源是源码模式选区：允许高亮出现在 pre/code 内，短引文也按原文匹配。 */
   code?: boolean;
+  /** 批注线程 id。正文只保留引用/锚点，讨论内容全部在同一个可同步 sidecar 中。 */
+  id?: string;
+  /** v0.14.0：块锚点（例如 `page:3` / `thm:main`），用于跨改写保留定位语义。 */
+  anchor?: string;
+  /** 批注讨论区。旧版高亮没有该字段，第一次回复/标记时懒创建。 */
+  thread?: AnnotationThread;
+}
+
+export type AnnotationStatus = "open" | "resolved";
+
+export interface AnnotationComment {
+  id: string;
+  text: string;
+  createdAt: string;
+  author?: "me" | "ai";
+}
+
+export interface AnnotationThread {
+  status: AnnotationStatus;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+  comments: AnnotationComment[];
 }
 
 export interface FusionReport {
@@ -156,6 +179,37 @@ export function hlSidecarRel(mdRel: string): string {
   return mdRel.replace(/\.md$/i, ".rfhl.json");
 }
 
+let annotationSeq = 0;
+
+/** sidecar 里的线程 id（不进入正文；即使文本被改写，引用仍可凭原引用/锚点找回）。 */
+export function newAnnotationId(prefix = "ann"): string {
+  annotationSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${annotationSeq.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 兼容旧版高亮（只有 quote/color）：首次参与讨论时懒创建线程。 */
+export function ensureAnnotationThread(a: FusionQuote): FusionQuote {
+  const now = new Date().toISOString();
+  if (!a.id) a.id = newAnnotationId();
+  if (!a.thread) {
+    a.thread = { status: "open", createdAt: now, updatedAt: now, comments: [] };
+  } else if (!Array.isArray(a.thread.comments)) {
+    a.thread.comments = [];
+  }
+  return a;
+}
+
+/** 是否指向同一条批注（优先 locator；旧版 quote 型按去空白引文比较）。 */
+export function sameAnnotation(
+  a: FusionQuote,
+  b: Pick<FusionQuote, "quote" | "locator" | "code">,
+): boolean {
+  if (a.locator && b.locator) {
+    return a.locator.start === b.locator.start && a.locator.end === b.locator.end && a.locator.textHash === b.locator.textHash;
+  }
+  return normOf(a.quote) === normOf(b.quote) && !!a.code === !!b.code;
+}
+
 /** 全项目 Fusion：扫含 annotations.md / ai-notes.md 的目录，匹配进主文稿并写 sidecar */
 export async function runProjectFusion(root: string): Promise<FusionReport> {
   const tree = await projList(root, false);
@@ -185,7 +239,24 @@ export async function runProjectFusion(root: string): Promise<FusionReport> {
     }
     const quotes = [...parseAnnotations(annText), ...parseAiNotes(aiText)];
     if (!quotes.length) continue;
-    const highlights = quotes.map((q) => ({ ...q, ok: countMatches(targetText, q.quote) > 0 }));
+    // v0.14.0：重新 Fusion 不能丢掉用户已经写下的批注线程/锚点。
+    let previous: FusionQuote[] = [];
+    try {
+      const old = JSON.parse(await projRead(root, hlSidecarRel(target.rel))) as { highlights?: FusionQuote[] };
+      if (Array.isArray(old.highlights)) previous = old.highlights;
+    } catch {
+      // 首次 Fusion
+    }
+    const highlights = quotes.map((q) => {
+      const item: FusionQuote = { ...q, ok: countMatches(targetText, q.quote) > 0 };
+      const old = previous.find((p) => sameAnnotation(p, q));
+      if (old) {
+        if (old.id) item.id = old.id;
+        if (old.anchor) item.anchor = old.anchor;
+        if (old.thread) item.thread = old.thread;
+      }
+      return item;
+    });
     const sources = [
       hasAnn ? `${it.rel}/annotations.md` : "",
       hasAi ? `${it.rel}/ai-notes.md` : "",
@@ -218,6 +289,18 @@ export async function loadHighlights(root: string, mdRel: string): Promise<Fusio
   }
 }
 
+/** 读全部批注（包含 `ok:false` / 先前未匹配的旧引文）；讨论线程用它才能显示「原文已变化」。 */
+export async function loadAnnotations(root: string, mdRel: string): Promise<FusionQuote[]> {
+  try {
+    const raw = await projRead(root, hlSidecarRel(mdRel));
+    const p = JSON.parse(raw) as { highlights?: FusionQuote[] };
+    if (!Array.isArray(p.highlights)) return [];
+    return p.highlights.filter((h) => h && typeof h.quote === "string");
+  } catch {
+    return [];
+  }
+}
+
 /**
  * v0.13.0 Phase 1：把阅读器选中的一段文字加进高亮 sidecar。
  * 与 Zotero 融合共用 `.rfhl.json`；去重按去空白后的引文判断，返回是否新增。
@@ -229,7 +312,7 @@ export async function addHighlight(
   color = DEFAULT_HIGHLIGHT_COLOR,
   type = "高亮",
   locator?: HighlightLocator,
-  options?: { code?: boolean },
+  options?: { code?: boolean; anchor?: string },
 ): Promise<boolean> {
   const q = quote.trim();
   const code = !!options?.code;
@@ -251,7 +334,17 @@ export async function addHighlight(
   if (duplicate) {
     return false;
   }
-  list.push({ quote: q, color, type, ok: true, ...(locator ? { locator } : {}), ...(code ? { code: true } : {}) });
+  list.push(
+    ensureAnnotationThread({
+      quote: q,
+      color,
+      type,
+      ok: true,
+      ...(locator ? { locator } : {}),
+      ...(code ? { code: true } : {}),
+      ...(options?.anchor ? { anchor: options.anchor } : {}),
+    }),
+  );
   const out = {
     ...sidecar,
     version: sidecar.version ?? 1,
@@ -261,6 +354,58 @@ export async function addHighlight(
   };
   await projWrite(root, hlSidecarRel(mdRel), JSON.stringify(out, null, 2));
   return true;
+}
+
+/** 给已有批注追加一条评论（支持新式 locator / 旧式 quote 锚点）。 */
+export async function addAnnotationComment(
+  root: string,
+  mdRel: string,
+  target: FusionQuote,
+  text: string,
+): Promise<FusionQuote | null> {
+  const body = text.trim();
+  if (!body) return null;
+  let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
+  try {
+    sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
+  } catch {
+    return null;
+  }
+  const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
+  const hit = list.find((h) => h && typeof h.quote === "string" && sameAnnotation(h, target));
+  if (!hit) return null;
+  ensureAnnotationThread(hit);
+  const now = new Date().toISOString();
+  hit.thread!.comments.push({ id: newAnnotationId("cmt"), text: body, createdAt: now, author: "me" });
+  hit.thread!.updatedAt = now;
+  await projWrite(root, hlSidecarRel(mdRel), JSON.stringify({ ...sidecar, fusedAt: now, highlights: list }, null, 2));
+  return hit;
+}
+
+/** 解决 / 重新打开批注线程。 */
+export async function setAnnotationResolved(
+  root: string,
+  mdRel: string,
+  target: FusionQuote,
+  resolved: boolean,
+): Promise<FusionQuote | null> {
+  let sidecar: { version?: number; source?: string; fusedAt?: string; highlights?: FusionQuote[] } = {};
+  try {
+    sidecar = JSON.parse(await projRead(root, hlSidecarRel(mdRel))) as typeof sidecar;
+  } catch {
+    return null;
+  }
+  const list = Array.isArray(sidecar.highlights) ? sidecar.highlights : [];
+  const hit = list.find((h) => h && typeof h.quote === "string" && sameAnnotation(h, target));
+  if (!hit) return null;
+  ensureAnnotationThread(hit);
+  const now = new Date().toISOString();
+  hit.thread!.status = resolved ? "resolved" : "open";
+  hit.thread!.updatedAt = now;
+  if (resolved) hit.thread!.resolvedAt = now;
+  else delete hit.thread!.resolvedAt;
+  await projWrite(root, hlSidecarRel(mdRel), JSON.stringify({ ...sidecar, fusedAt: now, highlights: list }, null, 2));
+  return hit;
 }
 
 /** 右键色板「点当前色取消高亮」：只改 sidecar，不直接改正文。 */

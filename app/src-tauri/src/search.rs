@@ -327,7 +327,7 @@ pub(crate) fn ensure_git_repo(root: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommit {
     pub hash: String,
@@ -345,6 +345,35 @@ pub fn git_log(root: String, limit: u32) -> Result<Vec<GitCommit>, String> {
             "log",
             "--pretty=format:%h%x09%ci%x09%s",
             &format!("-{}", limit.clamp(1, 500)),
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, '\t');
+            Some(GitCommit {
+                hash: it.next()?.to_string(),
+                time: it.next()?.to_string(),
+                message: it.next()?.to_string(),
+            })
+        })
+        .collect())
+}
+
+/// 某篇文档（包括改名前的路径）的快照列表。`--follow` 让文档重命名后历史不断档。
+#[tauri::command]
+pub fn git_log_file(root: String, rel: String, limit: u32) -> Result<Vec<GitCommit>, String> {
+    ensure_git_repo(&root)?;
+    crate::proj_abs(&root, &rel)?;
+    let out = crate::git_stdout(
+        &root,
+        &[
+            "log",
+            "--follow",
+            "--pretty=format:%h%x09%ci%x09%s",
+            &format!("-{}", limit.clamp(1, 500)),
+            "--",
+            &rel,
         ],
     )?;
     Ok(out
@@ -441,5 +470,32 @@ mod tests {
         let en = semantic_vector("Schouten bracket");
         let en_doc = semantic_vector("bracket Schouten");
         assert!(cosine(&en, &en_doc) > 0.3);
+    }
+
+    #[test]
+    fn git_log_file_follows_rename() {
+        let _guard = crate::jobs::test_lock().lock().unwrap();
+        let base = std::env::temp_dir().join(format!("rh-git-file-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("notes")).unwrap();
+        let root = base.display().to_string();
+        ensure_git_repo(&root).unwrap();
+        let _ = crate::git_stdout(&root, &["config", "user.email", "test@local"]);
+        let _ = crate::git_stdout(&root, &["config", "user.name", "Tester"]);
+
+        fs::write(base.join("notes/a.md"), "one").unwrap();
+        crate::git_stdout(&root, &["add", "notes/a.md"]).unwrap();
+        crate::git_stdout(&root, &["commit", "-m", "first"]).unwrap();
+        crate::git_stdout(&root, &["mv", "notes/a.md", "notes/b.md"]).unwrap();
+        crate::git_stdout(&root, &["commit", "-m", "rename"]).unwrap();
+        fs::write(base.join("notes/b.md"), "two").unwrap();
+        crate::git_stdout(&root, &["add", "notes/b.md"]).unwrap();
+        crate::git_stdout(&root, &["commit", "-m", "update"]).unwrap();
+
+        let log = git_log_file(root, "notes/b.md".into(), 10).unwrap();
+        assert!(log.iter().any(|c| c.message == "update"), "{log:?}");
+        assert!(log.iter().any(|c| c.message == "rename"), "{log:?}");
+        assert!(log.iter().any(|c| c.message == "first"), "{log:?}");
+        let _ = fs::remove_dir_all(&base);
     }
 }

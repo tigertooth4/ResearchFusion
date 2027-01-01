@@ -9,7 +9,7 @@ import { clearMdHighlightOverlay, setMdHighlightOverlay } from "../lib/highlight
 import { citeKeyOfRel } from "../lib/citeKey";
 import FrontMatterEditor from "./FrontMatterEditor";
 import { postProcessPaper, refTypeLabel, streamPaper, type PaperDoc, type PaperSymbols } from "../lib/paper";
-import { noteCards, noteCompareAssets, paragraphNoteAdd, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
+import { noteCards, noteCompareAssets, pdfDataUrl, refCandidates, type NoteCard } from "../lib/bridge";
 import type { ZoteroItem } from "../lib/types";
 import SelectionToolbar, { type SelectionInfo } from "./SelectionToolbar";
 import HighlightContextMenu from "./HighlightContextMenu";
@@ -94,6 +94,8 @@ interface Props {
   /** v0.13.5：外观/工具栏状态已提升至 EditorPane；PaperReader 消费同一份 chrome。 */
   chrome: PaperChrome;
   onInfo?: (message: string) => void;
+  /** v0.14.0：选区「加笔记」直接建立/打开批注线程，不再使用 Tauri 不支持的 window.prompt。 */
+  onOpenAnnotations?: () => void;
 }
 
 // —— v0.10.55 被引卡片栏：把笔记锚点标注到 DOM 并计算右側卡片位置 ——
@@ -197,7 +199,7 @@ const EMPTY_PAPER_DOC: PaperDoc = {
   complete: true,
 };
 
-export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree, chrome, onInfo }: Props) {
+export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenNote, lookupCite, pullCiteItem, refreshTree, chrome, onInfo, onOpenAnnotations }: Props) {
   // 流式分页渲染：首屏只同步渲染第一页，其余页在后台切片补齐（大文献打开不再卡住主线程）。
   const [doc, setDoc] = useState<PaperDoc>(EMPTY_PAPER_DOC);
   useLayoutEffect(() => {
@@ -686,7 +688,9 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   const handleSelHighlight = async (color: string): Promise<boolean> => {
     const snap = selToolbar;
     if (!snap) return false;
-    const added = await addHighlight(root, rel, snap.quote, color, "高亮", snap.md?.locator);
+    const added = await addHighlight(root, rel, snap.quote, color, "高亮", snap.md?.locator, {
+      anchor: snap.anchor,
+    });
     if (added) {
       const hls = await loadHighlights(root, rel);
       for (const el of pageRefs.current) if (el) applyHighlights(el, hls);
@@ -702,11 +706,14 @@ export default function PaperReader({ md, root, rel, fontSize, onChange, onOpenN
   const handleSelAddNote = async (): Promise<boolean> => {
     const snap = selToolbar;
     if (!snap) return false;
-    const comment = window.prompt("评注（直接追加到当前论文的阅读笔记；可留空取消）", "");
-    if (comment === null || !comment.trim()) return false;
-    const existing = noteCardList.find((c) => c.entry !== "fusion")?.note_rel;
-    await paragraphNoteAdd(root, rel, snap.anchor, snap.quote, comment.trim(), existing);
-    setNoteReload((n) => n + 1);
+    await addHighlight(root, rel, snap.quote, "#ffe58a", "高亮", snap.md?.locator, { anchor: snap.anchor });
+    const hls = await loadHighlights(root, rel);
+    for (const el of pageRefs.current) if (el) applyHighlights(el, hls);
+    setMdHighlightOverlay(scrollerRef.current, hls);
+    setSelToolbar(null);
+    window.getSelection()?.removeAllRanges();
+    onInfo?.("已建立批注引用，请在批注与讨论中填写内容");
+    onOpenAnnotations?.();
     return true;
   };
 

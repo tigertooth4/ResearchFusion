@@ -9,7 +9,17 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.61（2027-01-01）
+## 当前版本：v0.14.0（2027-01-01）
+
+### 批注线程与单文件快照历史（v0.14.0）
+
+- 选区「加笔记」不再依赖 WKWebView 不支持的 `window.prompt`：源码模式、渲染阅读与分页阅读都会为引文建立或复用带 `id` / `anchor` / `thread` 的批注线程，并打开「批注与讨论」面板；面板支持回复、标记已解决 / 重新打开，原引文已变化时明确提示。旧 `.rfhl.json` 高亮自动补齐线程结构。
+- 文档「页面操作」菜单新增「批注与讨论…」「历史版本…」。`GitDialog` 从文档进入时以 `git log --follow -- <file>` 只列该文档（含改名前的路径）的快照，选择提交后显示历史原文 / 与当前的逐行差异，并可从该版本恢复；恢复后提供一次「撤销恢复」，可写回恢复前的当前内容；「查看全部快照」仍保留整库快照树。
+- `search.rs` 新增 `git_log_file(root, rel, limit)` 命令与重命名追踪单测；`bridge.ts` 新增 `gitLogFile`。
+- RF 徽标现在真正回到欢迎主页（清空项目上下文），不再停在项目主页。
+- 验证：`tsc --noEmit`、`npm run test:math`、`npm run build`、`cargo test`（451 passed / 17 ignored）通过；Playwright mock 覆盖批注加载/回复/解决、文件历史 diff/恢复/撤销与模板清理，无 pageerror；`npm run tauri build` 成功（31.34 MiB），v0.14.0 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.61（2027-01-01）
 
 ### 左上角 RF 徽标回到主页（v0.13.61）
 

@@ -1459,6 +1459,12 @@ export async function gitLog(root: string, limit = 100): Promise<GitCommit[]> {
   return [];
 }
 
+/** v0.14.0：单篇文档的 git 历史（Rust 侧 `git log --follow`，包含重命名前路径）。 */
+export async function gitLogFile(root: string, rel: string, limit = 100): Promise<GitCommit[]> {
+  if (isTauri) return invoke<GitCommit[]>("git_log_file", { root, rel, limit });
+  return [];
+}
+
 export async function gitShowNames(root: string, rev: string): Promise<string[]> {
   if (isTauri) return invoke<string[]>("git_show_names", { root, rev });
   return [];
