@@ -109,6 +109,8 @@ interface Props {
   onNewProject: () => void;
   /** v0.13.18：设置入口从右下角状态栏移到侧栏右上角（⌘, 不变）。 */
   onOpenSettings: () => void;
+  /** v0.13.61：点击左上角 RF 徽标回到当前上下文的主页（有项目→项目主页，无项目→欢迎页）。 */
+  onHome: () => void;
   refreshTree: number;
   /** 点击树中文件：在编辑器中打开 */
   onOpenFile: (rel: string) => void;
@@ -438,6 +440,7 @@ export default function Sidebar(props: Props) {
     onBackgroundSync,
     syncBusy,
     onOpenSettings,
+    onHome,
     refreshTree,
     onOpenFile,
     onMutate,
@@ -1402,7 +1405,13 @@ export default function Sidebar(props: Props) {
       {toolsDock}
       {dockDialogs}
       <div className="notion-sidebar-top">
-        <div className="notion-brand-mark" role="img" aria-label="ResearchFusion">RF</div>
+        <button
+          type="button"
+          className="notion-brand-mark"
+          onClick={onHome}
+          title="回到主页"
+          aria-label="ResearchFusion 回到主页"
+        >RF</button>
         <button
           className="icon-button notion-sidebar-settings"
           onClick={onOpenSettings}

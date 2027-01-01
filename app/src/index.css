@@ -2334,6 +2334,8 @@ a.xref { text-decoration: none; }
   align-items: center;
   justify-content: center;
   border-radius: 999px;
+  border: 0;
+  padding: 0;
   background: linear-gradient(135deg, #7a29b0, #450e66);
   color: #fff;
   font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
@@ -2341,8 +2343,12 @@ a.xref { text-decoration: none; }
   font-weight: 800;
   letter-spacing: 0.01em;
   line-height: 1;
+  cursor: pointer;
   user-select: none;
 }
+.notion-brand-mark:hover { filter: brightness(1.08); }
+.notion-brand-mark:active { transform: scale(.96); }
+.notion-brand-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .notion-traffic-space { width: 108px; flex: 0 0 108px; }
 .notion-workspace-name { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 5px 6px; text-align: left; font-size: 13px; font-weight: 600; color: var(--ink); }
 .notion-workspace-name:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); }

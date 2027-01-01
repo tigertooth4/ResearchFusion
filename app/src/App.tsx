@@ -1487,6 +1487,12 @@ export default function App() {
           syncBusy={syncBusy}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onHome={() => {
+            setOpenFileReq(null);
+            setActiveFile(null);
+            setGalleryDir(null);
+            setHomeOpen(!!activeRoot);
+          }}
           refreshTree={refreshTree}
           onOpenFile={(rel) => {
             // v0.12.43：在画廊/列表里点击侧栏文件名必须回到编辑/阅读视图打开该 Markdown。
