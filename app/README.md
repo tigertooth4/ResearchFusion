@@ -9,7 +9,14 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.56（2027-01-01）
+## 当前版本：v0.13.57（2027-01-01）
+
+### 项目主页缩略图显示更多内容（v0.13.57）
+
+- 项目主页叠纸卡片内的 Markdown 缩略预览缩小字号（正文 8.5→4.9px、h1 15→8.2px、h2 12→6.8px、h3–h6 9→5.5px，并同步缩小代码、表格与公式），同一预览高度可显示约 3–4 倍的文档内容；卡片尺寸、交互和 cover/icon 页头不变。
+- 验证：`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；Playwright mock 断言正文计算字号 ≤5px、缩略图 textLength 由约 50 增至 1600+、全部 ProjectHome 交互继续通过，无 pageerror。`npm run tauri build` 成功并安装 v0.13.57。
+
+## 往期版本：v0.13.56（2027-01-01）
 
 ### 项目主页 Notion 式封面与图标页头（v0.13.56）
 
