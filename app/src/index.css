@@ -4516,7 +4516,7 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   z-index: 2;
   padding: 5px 10px;
   border: 1px solid rgba(255, 255, 255, 0.55);
-  border-radius: 5px;
+  border-radius: var(--rf-radius-md);
   background: rgba(20, 20, 20, 0.58);
   color: #fff;
   font-size: 11px;
