@@ -1498,7 +1498,10 @@ export default function Sidebar(props: Props) {
                       aria-label={expanded ? `折叠 ${project.name}` : `展开 ${project.name}`}
                       aria-expanded={expanded}
                       onClick={() => {
-                        onSelect(project.root);
+                        // 项目名负责打开项目主页；展开按钮只负责展开/收起。
+                        // 未选中项目时先切过去（项目主页出现，同时树随之展开）；
+                        // 已选中时不再调用 onSelect，避免从文件/阅读视图被强制跳回主页。
+                        if (!selected) onSelect(project.root);
                         setExpandedProjectRoot((current) => current === project.root ? null : project.root);
                       }}
                     >

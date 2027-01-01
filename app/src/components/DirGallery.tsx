@@ -13,7 +13,9 @@ import {
   pdfThumbDataUrl,
   pickFolder,
   projList,
+  projMove,
   projRename,
+  projTrash,
 } from "../lib/bridge";
 import { importFilesIntoDir } from "../lib/importFlow";
 import { bundleNodes, kindForRel, type BundleFacet, type BundleNode } from "../lib/bundleModel";
@@ -322,6 +324,9 @@ export default function DirGallery(props: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; node: BundleNode } | null>(null);
   const [drawerNode, setDrawerNode] = useState<BundleNode | null>(null);
   const [dragRel, setDragRel] = useState<string | null>(null);
+  const [dropRel, setDropRel] = useState<string | null>(null);
+  const [undoNotice, setUndoNotice] = useState<{ text: string; busy?: boolean; undo: () => Promise<void> } | null>(null);
+  const undoToastTimer = useRef<number | null>(null);
   // v0.12.6：翻卡改为「每次点击只转 180°」——spin 累计半圈数（偶数正面 / 奇数背面），
   // front/back 分别记录两面当前摆放的 facet 序号；隐藏那面始终是「可见面 + 1」，
   // 翻转完成后只在隐藏面换上下一张，可见内容不跳变。
@@ -741,6 +746,65 @@ export default function DirGallery(props: Props) {
     }
   };
 
+  const showUndoNotice = (text: string, undo: () => Promise<void>) => {
+    if (undoToastTimer.current !== null) window.clearTimeout(undoToastTimer.current);
+    setUndoNotice({ text, undo });
+    undoToastTimer.current = window.setTimeout(() => setUndoNotice(null), 9000);
+  };
+
+  useEffect(() => () => {
+    if (undoToastTimer.current !== null) window.clearTimeout(undoToastTimer.current);
+  }, []);
+
+  const dirOfRel = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
+  const baseNameOfRel = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1);
+  const canMoveToDir = (rel: string, targetDir: string) =>
+    dirOfRel(rel) !== targetDir && targetDir !== rel && !targetDir.startsWith(`${rel}/`);
+
+  const moveNodeTo = async (rel: string, targetDir: string) => {
+    if (!canMoveToDir(rel, targetDir)) return;
+    const name = baseNameOfRel(rel);
+    const target = targetDir ? `${targetDir}/${name}` : name;
+    try {
+      await projMove(root, rel, target);
+      onMutate();
+      setMenu(null);
+      onInfo(`已移动到 ${targetDir || "项目根目录"}：${name}`);
+      showUndoNotice(`已移动到 ${targetDir || "项目根目录"}：${name}`, async () => {
+        await projMove(root, target, rel);
+        onMutate();
+        onInfo(`已撤销移动：${name}`);
+      });
+    } catch (error) {
+      onError(`移动失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const trashNode = async (node: BundleNode) => {
+    setMenu(null);
+    try {
+      const trashRel = await projTrash(root, node.rel);
+      onMutate();
+      onInfo(`已移到回收站：${node.displayName}`);
+      showUndoNotice(`已移到回收站：${node.displayName}`, async () => {
+        await projMove(root, trashRel, node.rel);
+        onMutate();
+        onInfo(`已恢复：${node.displayName}`);
+      });
+    } catch (error) {
+      onError(`移到回收站失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const onDropIntoDir = (e: DragEvent, targetDir: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const src = dragRel ?? e.dataTransfer.getData("text/plain");
+    setDragRel(null);
+    setDropRel(null);
+    if (src && canMoveToDir(src, targetDir)) void moveNodeTo(src, targetDir);
+  };
+
   const openMenu = (e: ReactMouseEvent, node: BundleNode) => {
     e.stopPropagation();
     setDrawerNode(null);
@@ -761,6 +825,7 @@ export default function DirGallery(props: Props) {
     e.preventDefault();
     const src = dragRel ?? e.dataTransfer.getData("text/plain");
     setDragRel(null);
+    setDropRel(null);
     if (!src || src === target.rel) return;
     const rels = orderedNodes.map((n) => n.rel);
     const from = rels.indexOf(src);
@@ -834,16 +899,16 @@ export default function DirGallery(props: Props) {
 
   const dragHandle = (node: BundleNode) => (
     <span
-      className={`flex h-5 w-4 shrink-0 items-center justify-center rounded text-[12px] ${sort.key === "manual" ? "cursor-grab active:cursor-grabbing" : "opacity-35"}`}
+      className={`flex h-5 w-4 shrink-0 items-center justify-center rounded text-[12px] cursor-grab active:cursor-grabbing`}
       style={{ color: "var(--ink-tertiary)" }}
-      draggable={sort.key === "manual"}
+      draggable
       onDragStart={(e) => {
         e.dataTransfer.setData("text/plain", node.rel);
         e.dataTransfer.effectAllowed = "move";
         setDragRel(node.rel);
       }}
       onDragEnd={() => setDragRel(null)}
-      title={sort.key === "manual" ? "拖动手动排序" : "先点击「手动」恢复手动排序"}
+      title="拖动到其他目录，或放到条目上调整手动顺序"
       aria-label={`拖动 ${node.displayName}`}
     >
       ⠿
@@ -946,7 +1011,7 @@ export default function DirGallery(props: Props) {
   return (
     <div className="dir-gallery relative flex h-full min-h-0 flex-col" aria-label="Bundle 陈列">
       {/* 工具条：左内边距 40px，让位绝对定位的侧栏展开/收起按钮（与 .notion-tabs 同口径） */}
-      <div className="flex shrink-0 items-center gap-2 border-b pl-10 pr-4 py-2" style={{ borderColor: "var(--hairline)" }}>
+      <div className="flex shrink-0 items-center gap-2 border-b pl-[76px] pr-4 py-2" style={{ borderColor: "var(--hairline)" }}>
         <button className="icon-button" onClick={() => (dirRel ? onOpenGallery(parentRel) : onClose())} title={dirRel ? "上一级目录" : "关闭"} aria-label="返回">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="m15 18-6-6 6-6" />
@@ -1124,7 +1189,16 @@ export default function DirGallery(props: Props) {
             {orderedNodes.map((node) => {
               if (node.nodeType === "container") {
                 return (
-                  <button key={node.rel} className="sidebar-row grid w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px]" style={{ color: "var(--ink)", gridTemplateColumns: listGrid }} onClick={() => openNode(node)} title={node.rel}>
+                  <button
+                    key={node.rel}
+                    className={`sidebar-row grid w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] ${dropRel === node.rel ? "rf-drop-target" : ""}`}
+                    style={{ color: "var(--ink)", gridTemplateColumns: listGrid }}
+                    onClick={() => openNode(node)}
+                    onDragOver={(e) => { if (dragRel && canMoveToDir(dragRel, node.rel)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropRel(node.rel); } }}
+                    onDragLeave={() => setDropRel((r) => (r === node.rel ? null : r))}
+                    onDrop={(e) => onDropIntoDir(e, node.rel)}
+                    title={node.rel}
+                  >
                     {listCells(node)}
                   </button>
                 );
@@ -1160,7 +1234,10 @@ export default function DirGallery(props: Props) {
               if (node.nodeType === "container") {
                 // v0.12.3：容器卡片与条目卡片同构（封面角标 + 标题 + 信息行），目录角标取代 facet 气泡
                 return (
-                  <button key={node.rel} className="rf-gallery-card flex flex-col text-left" onClick={() => openNode(node)} title={node.rel}>
+                  <button key={node.rel} className={`rf-gallery-card flex flex-col text-left ${dropRel === node.rel ? "rf-drop-target" : ""}`} onClick={() => openNode(node)}
+                    onDragOver={(e) => { if (dragRel && canMoveToDir(dragRel, node.rel)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropRel(node.rel); } }}
+                    onDragLeave={() => setDropRel((r) => (r === node.rel ? null : r))}
+                    onDrop={(e) => onDropIntoDir(e, node.rel)} title={node.rel}>
                     <span className="relative block h-28 w-full shrink-0" style={{ background: "color-mix(in oklab, var(--accent) 7%, transparent)", color: "var(--accent)" }}>
                       <span className="absolute inset-0 flex items-center justify-center">
                         <svg viewBox="0 0 16 16" width="36" height="36" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" aria-hidden>
@@ -1189,7 +1266,10 @@ export default function DirGallery(props: Props) {
               // 下一次翻转落到的正是当前背对用户的那一面
               const incoming = n ? node.facets[((backUp ? backIndex : frontIndex) + 1) % n] : null;
               return (
-                <div key={node.rel} className={`rf-flip ${backUp ? "is-flipped" : ""}`}>
+                <div key={node.rel} className={`rf-flip ${backUp ? "is-flipped" : ""} ${dragRel === node.rel ? "opacity-60" : ""}`}
+                  draggable
+                  onDragStart={(e) => { e.dataTransfer.setData("text/plain", node.rel); e.dataTransfer.effectAllowed = "move"; setDragRel(node.rel); }}
+                  onDragEnd={() => { setDragRel(null); setDropRel(null); }}>
                   <div className="rf-flip-inner" style={{ transform: `rotateY(${spin * 180}deg)` }}>
                     {/* 正面（spin 偶数时朝向用户）；整卡 A4 高：上 3/4 缩略图，下 1/4 文献信息 */}
                     <div className="rf-flip-face rf-gallery-card w-full text-left" style={{ display: "grid", gridTemplateRows: "62fr 38fr", aspectRatio: "210 / 297" }}>
@@ -1280,7 +1360,10 @@ export default function DirGallery(props: Props) {
         >
           <p className="px-2 py-1 text-[10px]" style={{ color: "var(--ink-tertiary)" }}>{menu.node.displayName}</p>
           {menu.node.nodeType === "container" ? (
-            menuRow("进入目录", () => { setMenu(null); onOpenGallery(menu.node.rel); })
+            <>
+              {menuRow("进入目录", () => { setMenu(null); onOpenGallery(menu.node.rel); })}
+              {menuRow("移到回收站", () => { if (menu.node) void trashNode(menu.node); }, true)}
+            </>
           ) : (
             <>
               <p className="px-2 pt-1 text-[10px]" style={{ color: "var(--ink-tertiary)" }}>打开 facet</p>
@@ -1310,6 +1393,8 @@ export default function DirGallery(props: Props) {
               })}
               {menuRow("导出全部内容", () => { setMenu(null); void exportNodeAll(menu.node); })}
               {menuRow("查看 Bundle 内容", () => { setMenu(null); setDrawerNode(menu.node); })}
+              <div className="my-1 border-t" style={{ borderColor: "var(--hairline)" }} />
+              {menuRow("移到回收站", () => { if (menu.node) void trashNode(menu.node); }, true)}
             </>
           )}
         </div>
@@ -1395,6 +1480,22 @@ export default function DirGallery(props: Props) {
             </div>
           </div>
         </aside>
+      )}
+
+      {undoNotice && (
+        <div className="rf-undo-toast" role="status">
+          <span>{undoNotice.text}</span>
+          <button
+            className="rf-undo-toast-btn"
+            onClick={() => {
+              if (undoNotice.busy) return;
+              setUndoNotice({ ...undoNotice, busy: true });
+              void undoNotice.undo().catch((e) => onError(`撤销失败：${e instanceof Error ? e.message : String(e)}`)).finally(() => setUndoNotice(null));
+            }}
+          >
+            撤销
+          </button>
+        </div>
       )}
 
       {createDraft && (

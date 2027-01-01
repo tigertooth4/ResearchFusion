@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { projList } from "../lib/bridge";
+import { indexSearch, projList, projRead } from "../lib/bridge";
+import { loadFavs } from "../lib/favorites";
+import { loadRecentFiles } from "../lib/recentFiles";
 import type { FsItem } from "../lib/types";
 
 interface Command {
@@ -46,6 +48,10 @@ function fuzzyMatch(query: string, target: string): boolean {
 export default function CmdPalette({ open, onClose, root, onOpenFile, commands, picker }: Props) {
   const [q, setQ] = useState("");
   const [files, setFiles] = useState<string[]>([]);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [pinned, setPinned] = useState<string[]>([]);
+  const [contentHits, setContentHits] = useState<{ rel: string; snippet: string }[]>([]);
+  const [searching, setSearching] = useState(false);
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -55,11 +61,20 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
     setQ("");
     setIdx(0);
     setFiles([]);
+    setRecent([]);
+    setPinned([]);
+    setContentHits([]);
+    setSearching(false);
     inputRef.current?.focus();
     if (root && !picker) {
       let dead = false;
       projList(root).then((tree) => {
-        if (!dead) setFiles(flatten(tree, "", []));
+        if (dead) return;
+        const list = flatten(tree, "", []);
+        setFiles(list);
+        const all = new Set(list);
+        setRecent(loadRecentFiles().filter((f) => f.root === root && all.has(f.rel)).map((f) => f.rel));
+        setPinned((loadFavs()[root] ?? []).filter((f) => all.has(f)));
       });
       return () => {
         dead = true;
@@ -67,13 +82,74 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
     }
   }, [open, root, picker]);
 
+  // 首轮先用项目内全文索引（FTS5）；演示模式或索引无结果时回退为小范围本地检索。
+  useEffect(() => {
+    const term = q.trim();
+    if (!open || picker || !root || !term) {
+      setContentHits([]);
+      setSearching(false);
+      return;
+    }
+    let dead = false;
+    const timer = window.setTimeout(async () => {
+      setSearching(true);
+      let hits: { rel: string; snippet: string }[] = [];
+      try {
+        hits = await indexSearch(root, term, 12);
+        if (hits.length === 0) {
+          const candidates = files.filter((f) => /\.md$/i.test(f)).slice(0, 60);
+          const local = await Promise.all(candidates.map(async (rel) => {
+            try {
+              const text = await projRead(root, rel);
+              const low = text.toLowerCase();
+              const at = low.indexOf(term.toLowerCase());
+              if (at < 0) return null;
+              const start = Math.max(0, at - 60);
+              const end = Math.min(text.length, at + term.length + 100);
+              const flat = text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 220);
+              return { rel, snippet: flat };
+            } catch {
+              return null;
+            }
+          }));
+          hits = local.filter((x): x is { rel: string; snippet: string } => x !== null).slice(0, 12);
+        }
+      } catch {
+        hits = [];
+      }
+      if (!dead) {
+        setContentHits(hits);
+        setSearching(false);
+      }
+    }, 160);
+    return () => {
+      dead = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, root, picker, q, files]);
+
+  const term = q.trim();
   const matchedCmds = useMemo(
-    () => (q.trim() ? commands.filter((c) => fuzzyMatch(q.trim(), c.label)) : commands),
-    [q, commands],
+    () => (term ? commands.filter((c) => fuzzyMatch(term, c.label)) : commands),
+    [term, commands],
   );
+  const pinnedShown = useMemo(
+    () => (term ? pinned.filter((f) => fuzzyMatch(term, f)) : pinned.slice(0, 8)),
+    [term, pinned],
+  );
+  const recentShown = useMemo(
+    () => (term ? recent.filter((f) => fuzzyMatch(term, f)) : recent).filter((f) => !pinnedShown.includes(f)),
+    [term, recent, pinnedShown],
+  );
+  const shownCore = useMemo(() => new Set([...pinnedShown, ...recentShown]), [pinnedShown, recentShown]);
   const matchedFiles = useMemo(
-    () => (q.trim() ? files.filter((f) => fuzzyMatch(q.trim(), f)) : files).slice(0, 50),
-    [q, files],
+    () => (term ? files.filter((f) => fuzzyMatch(term, f)) : files).filter((f) => !shownCore.has(f)).slice(0, 50),
+    [term, files, shownCore],
+  );
+  const shownFiles = useMemo(() => new Set(matchedFiles), [matchedFiles]);
+  const matchedContent = useMemo(
+    () => contentHits.filter((h) => !shownFiles.has(h.rel)).slice(0, 12),
+    [contentHits, shownFiles],
   );
   const matchedPicker = useMemo(
     () =>
@@ -84,33 +160,35 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
         : [],
     [q, picker],
   );
-  const total = picker ? matchedPicker.length : matchedCmds.length + matchedFiles.length;
+
+  // Flat runnable rows in the exact visual order (for keyboard navigation).
+  const flat = useMemo<(() => void)[]>(() => {
+    if (picker) return matchedPicker.map((it) => it.run);
+    const out: (() => void)[] = [];
+    for (const c of matchedCmds) out.push(c.run);
+    for (const f of pinnedShown) out.push(() => onOpenFile(f));
+    for (const f of recentShown) out.push(() => onOpenFile(f));
+    for (const f of matchedFiles) out.push(() => onOpenFile(f));
+    for (const h of matchedContent) out.push(() => onOpenFile(h.rel));
+    return out;
+  }, [picker, matchedPicker, matchedCmds, pinnedShown, recentShown, matchedFiles, matchedContent, onOpenFile]);
+  const total = flat.length;
 
   useEffect(() => {
     setIdx(0);
   }, [q]);
 
+  useEffect(() => {
+    setIdx((i) => (total === 0 ? 0 : Math.min(i, total - 1)));
+  }, [total]);
+
   if (!open) return null;
 
   const pick = (i: number) => {
-    if (picker) {
-      const it = matchedPicker[i];
-      if (it) {
-        onClose();
-        it.run();
-      }
-      return;
-    }
-    if (i < matchedCmds.length) {
-      onClose();
-      matchedCmds[i].run();
-    } else {
-      const f = matchedFiles[i - matchedCmds.length];
-      if (f) {
-        onClose();
-        onOpenFile(f);
-      }
-    }
+    const run = flat[i];
+    if (!run) return;
+    onClose();
+    run();
   };
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -123,6 +201,18 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setIdx((i) => Math.max(i - 1, 0));
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      setIdx((i) => Math.min(i + 8, total - 1));
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      setIdx((i) => Math.max(i - 8, 0));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setIdx(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setIdx(Math.max(total - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
       pick(idx);
@@ -130,6 +220,31 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
   };
 
   let row = -1;
+  const rowStyle = (i: number) => ({
+    background: i === idx ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "transparent",
+    color: "var(--ink)",
+  });
+  const sectionLabel = (text: string, key: string) => (
+    <p key={key} className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
+      {text}
+    </p>
+  );
+  const fileRow = (f: string, prefix = "", mono = true) => {
+    row += 1;
+    const i = row;
+    return (
+      <button
+        key={`${prefix}:${f}`}
+        data-palette-row="file"
+        className="block w-full truncate px-3 py-1.5 text-left text-[12px]"
+        style={{ ...rowStyle(i), fontFamily: mono ? "monospace" : undefined }}
+        onMouseEnter={() => setIdx(i)}
+        onClick={() => pick(i)}
+      >
+        {prefix}{f}
+      </button>
+    );
+  };
 
   return (
     <div
@@ -147,7 +262,7 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
           ref={inputRef}
           className="border-b bg-transparent px-4 py-3 text-[14px] outline-none"
           style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
-          placeholder="输入以过滤：命令 或 文件路径（↑↓ 选择，回车执行）"
+          placeholder="搜索文件、标题、全文或命令（↑↓ / PgUp PgDn，回车打开）"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
@@ -155,9 +270,7 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
         <div className="min-h-0 flex-1 overflow-y-auto py-1">
           {picker && (
             <>
-              <p className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
-                {picker.title}
-              </p>
+              {sectionLabel(picker.title, "picker")}
               {matchedPicker.map((it) => {
                 row += 1;
                 const i = row;
@@ -165,10 +278,7 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
                   <button
                     key={it.id}
                     className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px]"
-                    style={{
-                      background: i === idx ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "transparent",
-                      color: "var(--ink)",
-                    }}
+                    style={rowStyle(i)}
                     onMouseEnter={() => setIdx(i)}
                     onClick={() => pick(i)}
                   >
@@ -179,22 +289,16 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
               })}
             </>
           )}
-          {!picker && matchedCmds.length > 0 && (
-            <p className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
-              命令
-            </p>
-          )}
-          {matchedCmds.map((c) => {
+          {!picker && matchedCmds.length > 0 && sectionLabel("命令", "cmds")}
+          {!picker && matchedCmds.map((c) => {
             row += 1;
             const i = row;
             return (
               <button
                 key={c.id}
+                data-palette-row="command"
                 className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px]"
-                style={{
-                  background: i === idx ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "transparent",
-                  color: "var(--ink)",
-                }}
+                style={rowStyle(i)}
                 onMouseEnter={() => setIdx(i)}
                 onClick={() => pick(i)}
               >
@@ -203,34 +307,41 @@ export default function CmdPalette({ open, onClose, root, onOpenFile, commands, 
               </button>
             );
           })}
-          {matchedFiles.length > 0 && (
-            <p className="px-3 pb-0.5 pt-1 text-[10px]" style={{ color: "var(--ink-secondary)" }}>
-              文件
-            </p>
-          )}
-          {matchedFiles.map((f) => {
+          {!picker && pinnedShown.length > 0 && sectionLabel("收藏", "pinned")}
+          {!picker && pinnedShown.map((f) => fileRow(f, "★ "))}
+          {!picker && recentShown.length > 0 && sectionLabel("最近", "recent")}
+          {!picker && recentShown.map((f) => fileRow(f, "↺ "))}
+          {!picker && matchedFiles.length > 0 && sectionLabel("文件", "files")}
+          {!picker && matchedFiles.map((f) => fileRow(f))}
+          {!picker && term && matchedContent.length > 0 && sectionLabel("全文", "content")}
+          {!picker && matchedContent.map((h) => {
             row += 1;
             const i = row;
             return (
               <button
-                key={f}
-                className="block w-full truncate px-3 py-1.5 text-left font-mono text-[12px]"
-                style={{
-                  background: i === idx ? "color-mix(in srgb, var(--accent) 10%, transparent)" : "transparent",
-                  color: "var(--ink)",
-                }}
+                key={`hit:${h.rel}`}
+                data-palette-row="content"
+                className="block w-full px-3 py-1.5 text-left"
+                style={rowStyle(i)}
                 onMouseEnter={() => setIdx(i)}
                 onClick={() => pick(i)}
               >
-                {f}
+                <span className="block truncate font-mono text-[11px]" style={{ color: "var(--ink)" }}>{h.rel}</span>
+                <span className="mt-0.5 block truncate text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+                  {h.snippet.replace(/[⟦⟧]/g, "")}
+                </span>
               </button>
             );
           })}
-          {total === 0 && (
-            <p className="px-3 py-4 text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-              无匹配项
-            </p>
+          {!picker && term && searching && total === 0 && (
+            <p className="px-3 py-4 text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>正在搜索全文…</p>
           )}
+          {total === 0 && !searching && (
+            <p className="px-3 py-4 text-center text-[12px]" style={{ color: "var(--ink-secondary)" }}>无匹配项</p>
+          )}
+        </div>
+        <div className="border-t px-3 py-1.5 text-[10px]" style={{ borderColor: "var(--hairline)", color: "var(--ink-tertiary)" }}>
+          {total > 0 ? `${idx + 1} / ${total} · ` : ""}↑↓ 移动 · Enter 打开 · Esc 关闭
         </div>
       </div>
     </div>

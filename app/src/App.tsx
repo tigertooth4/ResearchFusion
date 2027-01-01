@@ -6,6 +6,7 @@ import { blocksLabelBackfill } from "./lib/bridge";
 import EditorPane from "./components/EditorPane";
 import ChatPanel from "./components/ChatPanel";
 import DirGallery from "./components/DirGallery";
+import ProjectHome from "./components/ProjectHome";
 import StatusBar from "./components/StatusBar";
 import ProjectSyncDialog from "./components/ProjectSyncDialog";
 import ProjectAppearanceDialog from "./components/ProjectAppearanceDialog";
@@ -116,6 +117,8 @@ export default function App() {
   projectsRef.current = projects;
   const [activeRoot, setActiveRoot] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
+  /** Quiet 阶段3：专注模式临时收起侧栏与状态栏，不修改用户原来的侧栏折叠偏好。 */
+  const [focusMode, setFocusMode] = useState(false);
   // v0.11.66：顶部「新建页面」按钮信号（Sidebar 监听递增，在活动项目根目录发起新建文件）
   // v0.12.3：顶部「新建页面」按钮撤除（用户定案）——newPageSignal 信号线随之退役，
   // 新建文件统一走停靠坞按钮（ dock 内 beginEdit 路径）
@@ -143,6 +146,8 @@ export default function App() {
   const [palettePicker, setPalettePicker] = useState<{ title: string; items: { id: string; label: string; hint?: string; run: () => void }[] } | null>(null);
   /** v0.11.94：目录画廊——非 null 时主栏显示画廊（子目录的列表/卡片两种显示） */
   const [galleryDir, setGalleryDir] = useState<string | null>(null);
+  /** 项目名/项目图标打开的是项目内容主页；文件与目录由明确动作打开。 */
+  const [homeOpen, setHomeOpen] = useState(false);
   /** v0.11.94：AI 独立入口聚焦信号（侧栏「AI 助理」/停靠坞「问 AI」/⌘J → 展开面板并聚焦输入） */
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
   /** 设置对话框的主题/配色即时预览（未保存）；null = 用已保存的设置 */
@@ -404,6 +409,15 @@ export default function App() {
   }, []);
 
   const active = projects.find((p) => p.root === activeRoot) ?? null;
+
+  // 每个项目首次成为当前项目（包括从“打开项目”回来）都先落在一页项目主页。
+  // 已经打开文件时由下面 openFileReq 的 effect 立即切回编辑/阅读视图。
+  useEffect(() => {
+    if (activeRoot) setHomeOpen(true);
+  }, [activeRoot]);
+  useEffect(() => {
+    if (openFileReq) setHomeOpen(false);
+  }, [openFileReq]);
 
   const bumpTree = useCallback(() => {
     setRefreshTree((n) => n + 1);
@@ -717,8 +731,13 @@ export default function App() {
   // 全局快捷键（⌘, 设置 / ⌘O 打开 / ⌘N 新建 / ⌘S 保存即快照由编辑器内处理）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
+      if (e.altKey && !e.metaKey && !e.ctrlKey && k === "z") {
+        e.preventDefault();
+        setFocusMode((value) => !value);
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
       if (k === ",") {
         e.preventDefault();
         setSettingsOpen(true);
@@ -1196,6 +1215,7 @@ export default function App() {
     () =>
       [
         { id: "settings", label: "打开设置", hint: "⌘,", run: () => setSettingsOpen(true) },
+        { id: "focus", label: focusMode ? "退出专注模式（显示侧栏和状态栏）" : "专注模式（隐藏侧栏和状态栏）", hint: "⌥Z", run: () => setFocusMode((value) => !value) },
         { id: "open", label: "打开项目目录", hint: "⌘O", run: () => void openProject() },
         { id: "new", label: "新建项目", hint: "⌘N", run: () => setNewProjectOpen(true) },
         activeRoot
@@ -1261,8 +1281,9 @@ export default function App() {
             }
           : null,
       ].filter((c): c is NonNullable<typeof c> => c !== null),
-    [activeRoot, openProject, activeFile],
+    [activeRoot, openProject, activeFile, focusMode],
   );
+  const chromeHidden = sidebarCollapsed || focusMode;
 
   return (
     <div className="relative h-full w-full overflow-hidden">
@@ -1400,19 +1421,20 @@ export default function App() {
       )}
 
       <div
-        className={`notion-app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}
+        className={`notion-app ${chromeHidden ? "is-sidebar-collapsed" : ""} ${focusMode ? "is-focus-mode" : ""}`}
         style={{
-          "--sidebar-width": sidebarCollapsed ? "0px" : `${sidebarWidth}px`,
+          "--sidebar-width": chromeHidden ? "0px" : `${sidebarWidth}px`,
         } as React.CSSProperties}
       >
         <Sidebar
           projects={projects}
           activeRoot={activeRoot}
-          collapsed={sidebarCollapsed}
+          collapsed={chromeHidden}
           onSelect={(root) => {
             setOpenFileReq(null);
             setActiveFile(null);
             setGalleryDir(null); // v0.11.94：切项目时收起画廊
+            setHomeOpen(true);
             setActiveRoot(root);
             setProjects((items) => items.map((item) => (item.root === root ? { ...item, lastOpenedAt: Date.now() } : item)));
           }}
@@ -1469,6 +1491,7 @@ export default function App() {
           onOpenFile={(rel) => {
             // v0.12.43：在画廊/列表里点击侧栏文件名必须回到编辑/阅读视图打开该 Markdown。
             setGalleryDir(null);
+            setHomeOpen(false);
             setOpenFileReq({ rel, n: Date.now() });
           }}
           onMutate={bumpTree}
@@ -1480,7 +1503,10 @@ export default function App() {
           onInfo={setInfo}
           toolsDockEl={toolsDockEl}
           recentFiles={recentFiles}
-          onOpenGallery={(rel) => setGalleryDir(rel)}
+          onOpenGallery={(rel) => {
+            setHomeOpen(false);
+            setGalleryDir(rel);
+          }}
           aiOpen={askAiOpen}
           onToggleAi={() => {
             // v0.13.21：停靠坞按钮仍是开关式——打开时聚焦输入框；关闭 X 也走同一状态。
@@ -1498,13 +1524,28 @@ export default function App() {
           <div className="notion-topbar-cluster">
             <button
               className="notion-sidebar-toggle icon-button"
-              onClick={() => setSidebarCollapsed((value) => !value)}
-              title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
-              aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+              onClick={() => {
+                if (focusMode) setFocusMode(false);
+                else setSidebarCollapsed((value) => !value);
+              }}
+              title={focusMode ? "退出专注模式（Alt+Z）" : sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+              aria-label={focusMode ? "退出专注模式" : sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
             >
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <rect x="3" y="4.5" width="18" height="15" rx="1" />
                 <path d="M9 4.5v15" />
+              </svg>
+            </button>
+            <button
+              className="notion-sidebar-toggle icon-button notion-focus-toggle"
+              onClick={() => setFocusMode((value) => !value)}
+              title={focusMode ? "退出专注模式（Alt+Z）" : "专注模式（Alt+Z）：隐藏侧栏与状态栏"}
+              aria-label={focusMode ? "退出专注模式" : "专注模式"}
+              aria-pressed={focusMode}
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
+                <rect x="8" y="8" width="8" height="8" rx="1" />
               </svg>
             </button>
           </div>
@@ -1517,9 +1558,13 @@ export default function App() {
                 root={active.root}
                 projectName={active.name}
                 dirRel={galleryDir}
-                onClose={() => setGalleryDir(null)}
+                onClose={() => {
+                  setGalleryDir(null);
+                  setHomeOpen(true);
+                }}
                 onOpenFile={(rel) => {
                   setGalleryDir(null);
+                  setHomeOpen(false);
                   setOpenFileReq({ rel, n: Date.now() });
                 }}
                 onOpenGallery={(rel) => setGalleryDir(rel)}
@@ -1528,6 +1573,24 @@ export default function App() {
                 onInfo={setInfo}
                 pdfEngine={pdfEngine}
                 refreshTree={refreshTree}
+              />
+            ) : active && homeOpen ? (
+              <ProjectHome
+                key={active.root}
+                root={active.root}
+                project={active}
+                refreshTree={refreshTree}
+                onOpenFile={(rel) => {
+                  setGalleryDir(null);
+                  setHomeOpen(false);
+                  setOpenFileReq({ rel, n: Date.now() });
+                }}
+                onOpenGallery={(rel) => {
+                  setHomeOpen(false);
+                  setGalleryDir(rel);
+                }}
+                onOpenPalette={() => setPaletteOpen(true)}
+                onError={setError}
               />
             ) : active ? (
               <EditorPane
@@ -1553,7 +1616,10 @@ export default function App() {
                 onInfo={setInfo}
                 onOpenFile={(rel) => setOpenFileReq({ rel, n: Date.now() })}
                 onActiveTabChange={handleActiveFile}
-                onOpenGallery={(rel) => setGalleryDir(rel)}
+                onOpenGallery={(rel) => {
+                  setHomeOpen(false);
+                  setGalleryDir(rel);
+                }}
                 onEditProjectAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
                 onOpenPalette={() => setPaletteOpen(true)}
               />
@@ -1590,7 +1656,7 @@ export default function App() {
           }
         />
 
-        {!sidebarCollapsed && (
+        {!chromeHidden && (
           <div
             className="column-resize-handle column-resize-left"
             role="separator"

@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.54（2026-12-31）
+## 当前版本：v0.13.55（2027-01-01）
+
+### 项目内容主页、目录整理与全局搜索（v0.13.55，Quiet 阶段 1+2+3）
+
+- 项目主页：点击侧栏项目名先进入安静式主页——每个顶层目录显示为 3 层叠纸卡片，抽取至多 3 个 Markdown 文首渲染只读缩略预览；带项目内卡片/列表切换、最近/名称/数量/手动排序及目录条目数。侧栏 chevron 只展开/收起树，不再重置主页。打开文件或画廊时自动离开主页。
+- 整理与撤销：`proj_move` 支持目录移动（`DirGallery` 可拖卡片到容器，防自嵌套/同目录）；新增 `proj_trash`（移到项目 `.researchfusion/trash`，可撤销恢复），画廊底部显示 9 秒撤销 toast；顶部显示目录面包屑、拖拽目标和错误提示。
+- 统一搜索与专注：⌘K 命令面板增加收藏／最近／当前项目 Markdown 全文（`index_search`，无索引时回退本地 `proj_read`）分区、命中片段与键盘 PageUp/PageDown/Home/End；新增 Alt+Z 专注模式（隐藏侧栏、状态栏），命令面板和侧栏都有入口。
+- 验证：`npx tsc --noEmit`、`npm run test:math`、`npm run build` 通过；Playwright mock 校验首页卡片/预览、目录移动与撤销、移到回收站与恢复、全文搜索命中并 Enter 打开、⌘K 面板分区及 Alt+Z 专注开关，无 pageerror。`npm run tauri build` 成功后将 v0.13.55 安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.13.54（2026-12-31）
 
 ### 空目录也显示条目数（v0.13.54）
 

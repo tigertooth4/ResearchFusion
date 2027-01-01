@@ -670,6 +670,57 @@ fn proj_rename(root: String, rel: String, new_name: String) -> Result<(), String
 }
 
 #[tauri::command]
+fn proj_move(root: String, from: String, to: String) -> Result<(), String> {
+    if from.is_empty() || to.is_empty() {
+        return Err("源路径和目标路径都不能为空".into());
+    }
+    if from == to {
+        return Ok(());
+    }
+    let src = proj_abs(&root, &from)?;
+    let dst = proj_abs(&root, &to)?;
+    if !src.exists() {
+        return Err(format!("路径不存在: {from}"));
+    }
+    if dst.starts_with(&src) {
+        return Err("不能将条目移动到自身或其子目录".into());
+    }
+    if dst.exists() {
+        return Err(format!("目标位置已存在同名项: {to}"));
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    }
+    fs::rename(&src, &dst).map_err(|e| format!("移动失败 {from} → {to}: {e}"))
+}
+
+/// 将文件或整包目录移到项目内的 .researchfusion/trash，并返回可恢复的回收站相对路径。
+#[tauri::command]
+fn proj_trash(root: String, rel: String) -> Result<String, String> {
+    if rel.is_empty() {
+        return Err("不允许删除项目根目录".into());
+    }
+    let src = proj_abs(&root, &rel)?;
+    if !src.exists() {
+        return Err(format!("路径不存在: {rel}"));
+    }
+    let name = src.file_name().ok_or_else(|| "无法确定条目名称".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dest_rel = format!(".researchfusion/trash/{stamp}-{}/{}", std::process::id(), rel);
+    let dest = proj_abs(&root, &dest_rel)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建回收站目录失败: {e}"))?;
+    }
+    // 保留原文件名；undo 用原 rel 反填整个项目内路径，不使用这里的垃圾名。
+    let _ = name;
+    fs::rename(&src, &dest).map_err(|e| format!("移入回收站失败: {e}"))?;
+    Ok(dest_rel)
+}
+
+#[tauri::command]
 fn proj_remove(root: String, rel: String) -> Result<(), String> {
     if rel.is_empty() {
         return Err("不允许删除项目根目录".into());
@@ -5741,6 +5792,8 @@ fn main() {
             note_cards,
             proj_mkdir,
             proj_remove,
+            proj_move,
+            proj_trash,
             proj_delete,
             proj_rename,
             proj_duplicate,

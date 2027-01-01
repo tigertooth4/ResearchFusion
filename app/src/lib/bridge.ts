@@ -168,6 +168,18 @@ export async function projRemove(root: string, rel: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_remove", { root, rel });
 }
 
+/** 将文件或 bundle 移到项目内另一个路径（含目标文件名）；由原生 rename 原子完成。 */
+export async function projMove(root: string, from: string, to: string): Promise<void> {
+  if (isTauri) return invoke<void>("proj_move", { root, from, to });
+  throw new Error("浏览器演示模式不支持移动条目");
+}
+
+/** 将条目移入项目内 .researchfusion/trash，返回可传给 projMove 的回收站相对路径。 */
+export async function projTrash(root: string, rel: string): Promise<string> {
+  if (isTauri) return invoke<string>("proj_trash", { root, rel });
+  throw new Error("浏览器演示模式不支持回收站");
+}
+
 /** 永久删除整个项目目录；仅从列表移除请由调用方直接更新项目记录。 */
 export async function projDelete(root: string): Promise<void> {
   if (isTauri) return invoke<void>("proj_delete", { root });
