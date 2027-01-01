@@ -4509,6 +4509,10 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   background: #dfe7dd;
 }
 .rf-home-cover.has-cover { background-size: cover; background-position: center; }
+.rf-home-cover .notion-cover-edit {
+  opacity: 1;
+  translate: 0;
+}
 .rf-home-page {
   width: 100%;
   max-width: 1240px;

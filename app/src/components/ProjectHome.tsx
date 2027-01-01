@@ -275,7 +275,7 @@ export default function ProjectHome({
               className="notion-cover-edit"
               onClick={() => onEditAppearance("cover")}
             >
-              更换封面
+              更换背景
             </button>
           )}
         </div>

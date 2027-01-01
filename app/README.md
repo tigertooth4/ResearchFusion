@@ -9,7 +9,14 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.57（2027-01-01）
+## 当前版本：v0.13.58（2027-01-01）
+
+### 项目主页封面右下角常显「更换背景」（v0.13.58）
+
+- 项目主页的封面右下角现在始终显示「更换背景」按钮（无需 hover），点击继续打开既有的封面设置对话框。
+- 验证：Playwright mock 断言按钮可见、位于封面右下 12px/14px 边距处；ProjectHome 的 cover/icon/thumbnails 回归继续通过，无 pageerror；`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；`npm run tauri build` 成功并安装 v0.13.58。
+
+## 往期版本：v0.13.57（2027-01-01）
 
 ### 项目主页缩略图显示更多内容（v0.13.57）
 
