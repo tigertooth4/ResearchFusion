@@ -1590,6 +1590,7 @@ export default function App() {
                   setGalleryDir(rel);
                 }}
                 onOpenPalette={() => setPaletteOpen(true)}
+                onEditAppearance={(tab) => setAppearanceRequest({ root: active.root, tab })}
                 onError={setError}
               />
             ) : active ? (

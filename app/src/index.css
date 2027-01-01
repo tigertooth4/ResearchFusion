@@ -4475,17 +4475,7 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   border-bottom: 1px solid var(--rf-color-hairline);
   background: var(--rf-color-canvas);
 }
-.rf-home-toolbar-trail {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-tertiary);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.rf-home-toolbar-actions { display: flex; align-items: center; gap: 8px; }
+.rf-home-toolbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .rf-home-tool,
 .rf-home-search {
   display: inline-flex;
@@ -4512,6 +4502,13 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   font-size: 10px;
 }
 .rf-home-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.rf-home-cover {
+  position: relative;
+  height: 190px;
+  overflow: hidden;
+  background: #dfe7dd;
+}
+.rf-home-cover.has-cover { background-size: cover; background-position: center; }
 .rf-home-page {
   width: 100%;
   max-width: 1240px;
@@ -4534,6 +4531,24 @@ mark.rf-hl { color: #1c1a17; border-radius: 2px; padding: 0 1px; }
   gap: 18px;
   flex-wrap: wrap;
 }
+.rf-home-identity { display: flex; min-width: 0; align-items: center; gap: 14px; }
+.rf-home-icon {
+  display: inline-flex;
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--rf-color-surface);
+  color: var(--rf-color-ink);
+  font-family: Georgia, "Songti SC", serif;
+  font-size: 27px;
+  cursor: pointer;
+}
+.rf-home-icon:hover { border-color: var(--rf-color-hairline-strong); }
+.rf-home-title-row .rf-home-icon .tabler-icon { font-size: 26px; }
 .rf-home-title {
   margin: 0;
   color: var(--rf-color-ink);

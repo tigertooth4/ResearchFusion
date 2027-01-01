@@ -9,7 +9,15 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.13.55（2027-01-01）
+## 当前版本：v0.13.56（2027-01-01）
+
+### 项目主页 Notion 式封面与图标页头（v0.13.56）
+
+- 移除项目主页顶栏重复的「项目主页 · 科研课题」trail 和大写 eyebrow，修复它与侧栏切换/专注按钮的重叠。
+- 项目主页补回 Notion 式页头：读取项目 `.cover.jpg` 作为 190px 全宽封面（无封面时显示默认网格/轨道 banner），在标题左侧显示项目图标（Tabler 图标或字母回退），并通过「更换封面」「更换项目图标」继续打开原有 ProjectAppearanceDialog。
+- 回归：Playwright mock 断言无 trail/eyebrow、无顶栏重叠、cover 与 scroll 等宽（1192px）、背景图已应用、项目图标存在；其余 ProjectHome 卡片/列表/打开文件流程继续通过，无 pageerror；`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；`npm run tauri build` 成功并安装 v0.13.56。
+
+## 往期版本：v0.13.55（2027-01-01）
 
 ### 项目内容主页、目录整理与全局搜索（v0.13.55，Quiet 阶段 1+2+3）
 

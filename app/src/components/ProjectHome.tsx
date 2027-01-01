@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { projList, projRead } from "../lib/bridge";
+import { coverDataUrl, projList, projRead } from "../lib/bridge";
 import { splitFrontMatter } from "../lib/frontMatter";
 import { renderMdThumb } from "../lib/markdownRender";
+import { tablerName } from "../lib/projectAppearance";
 import type { FsItem, ProjectMeta } from "../lib/types";
+import TablerIcon from "./TablerIcon";
 
 interface ProjectHomeProps {
   root: string;
@@ -11,6 +13,7 @@ interface ProjectHomeProps {
   onOpenFile: (rel: string) => void;
   onOpenGallery: (rel: string) => void;
   onOpenPalette: () => void;
+  onEditAppearance?: (tab: "icon" | "cover") => void;
   onError: (message: string) => void;
 }
 
@@ -132,6 +135,7 @@ export default function ProjectHome({
   onOpenFile,
   onOpenGallery,
   onOpenPalette,
+  onEditAppearance,
   onError,
 }: ProjectHomeProps) {
   const prefView = `${HOME_PREF_VIEW}.${root}`;
@@ -143,6 +147,7 @@ export default function ProjectHome({
   const [previews, setPreviews] = useState<Record<string, PreviewDoc[]>>({});
   const [previewsLoading, setPreviewsLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [cover, setCover] = useState<string | null>(null);
 
   const setView = (next: HomeView) => {
     setViewState(next);
@@ -175,6 +180,20 @@ export default function ProjectHome({
       alive = false;
     };
   }, [root, refreshTree, onError]);
+
+  useEffect(() => {
+    let alive = true;
+    void coverDataUrl(root)
+      .then((url) => {
+        if (alive) setCover(url);
+      })
+      .catch(() => {
+        if (alive) setCover(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [root, refreshTree]);
 
   const folders = useMemo(() => tree.filter((item) => item.kind === "dir"), [tree]);
   const files = useMemo(() => tree.filter((item) => item.kind === "file"), [tree]);
@@ -225,11 +244,6 @@ export default function ProjectHome({
   return (
     <div className="rf-home">
       <div className="rf-home-toolbar">
-        <div className="rf-home-toolbar-trail">
-          <span>项目主页</span>
-          <span aria-hidden>·</span>
-          <span>{project.type}</span>
-        </div>
         <div className="rf-home-toolbar-actions">
           <button type="button" className="rf-home-tool" onClick={onOpenGallery.bind(null, "")}>
             全部内容
@@ -243,11 +257,47 @@ export default function ProjectHome({
       </div>
 
       <div className="rf-home-scroll">
+        <div
+          className={`rf-home-cover ${cover ? "has-cover" : ""}`}
+          style={cover ? { backgroundImage: `url(${cover})` } : undefined}
+        >
+          {!cover && (
+            <>
+              <div className="notion-banner-orbit notion-banner-orbit-one" />
+              <div className="notion-banner-orbit notion-banner-orbit-two" />
+              <div className="notion-banner-grid" />
+              <span className="notion-banner-caption">RESEARCH · CONNECT · DISCOVER</span>
+            </>
+          )}
+          {onEditAppearance && (
+            <button
+              type="button"
+              className="notion-cover-edit"
+              onClick={() => onEditAppearance("cover")}
+            >
+              更换封面
+            </button>
+          )}
+        </div>
         <div className="rf-home-page">
           <header className="rf-home-head">
-            <div className="rf-home-eyebrow">ResearchFusion · Project Home</div>
             <div className="rf-home-title-row">
-              <h1 className="rf-home-title">{project.name}</h1>
+              <div className="rf-home-identity">
+                <button
+                  type="button"
+                  className="rf-home-icon"
+                  onClick={() => onEditAppearance?.("icon")}
+                  title={onEditAppearance ? "更换项目图标" : project.name}
+                  aria-label={onEditAppearance ? "更换项目图标" : project.name}
+                >
+                  {tablerName(project.icon) ? (
+                    <TablerIcon icon={project.icon} size={26} />
+                  ) : (
+                    project.icon || project.name.slice(0, 1).toUpperCase()
+                  )}
+                </button>
+                <h1 className="rf-home-title">{project.name}</h1>
+              </div>
               <div className="rf-home-controls">
                 <div className="rf-home-viewswitch" role="group" aria-label="目录显示方式">
                   <button type="button" aria-label="卡片视图" aria-pressed={view === "cards"} className={view === "cards" ? "is-active" : ""} onClick={() => setView("cards")}>
