@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.14.0（2027-01-01）
+## 当前版本：v0.15.0（2027-01-02）
+
+### 参考文献核验（v0.15.0）
+
+- 新增原生参考文献核验（不调用 LLM、不读取 Zotero 库）：解析 DOI / arXiv / PMID / ISBN、作者-年份、GB/T 7714 等常见引文，联网查询 Crossref、DataCite、arXiv、PubMed、OpenAlex，逐字段比对题名、作者、年份、出处、卷期页等，给出「已核实 / 需人工核对 / 无法匹配」三态并保留每条查询轨迹。
+- 文档「页面操作」菜单新增「核验参考文献…」：先用现有 `extractReferences` 从当前文档的参考文献区预填，也支持手工粘贴/修改；结果面板支持三态筛选、查看解析字段与候选来源、逐字段差异、复制 JSON 报告。命令面板同时提供「核验参考文献」入口，无当前文档时应显式选择文件。
+- 修复引用解析细节：仅从参考文献正文（剥离 DOI/arXiv/PMID/URL 标识符后）推断年份，避免 arXiv:1706.03762 被误判为 1706 年；Crossref 年份优先使用 `published-print`，解决期刊按纸本年份（如 2024）引用却因 online-first `issued` 年份（2023）而被误报年份差异的问题。
+- 验证：Rust 全量 456 passed / 18 ignored（含新增引用核验离线单测）；真实网络 smoke（Crossref/OpenAlex/arXiv/PubMed/DataCite）验证两条真实文献均为 verified；`tsc --noEmit`、`npm run test:math`、`npm run build` 通过；Playwright mock 覆盖页面菜单、2 条预填、开始核验、三态计数/筛选、查询轨迹、复制 JSON 报告、修改/空输入禁用、失败重试与 Esc 关闭，无 pageerror；`npm run tauri build` 成功（31.51 MiB），v0.15.0 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.14.0（2027-01-01）
 
 ### 批注线程与单文件快照历史（v0.14.0）
 

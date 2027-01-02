@@ -9,6 +9,7 @@ mod agent;
 mod audit;
 mod dav;
 mod davsync;
+mod citation_verify;
 mod engine;
 mod envseg;
 mod evidence;
@@ -4338,6 +4339,15 @@ async fn research_review(
     .map_err(|e| format!("研究复盘任务失败：{e}"))?
 }
 
+// ---------- v0.15.0：原生引用核验 ----------
+
+#[tauri::command]
+async fn citation_verify(references: Vec<String>) -> Result<citation_verify::CitationVerifyResult, String> {
+    tauri::async_runtime::spawn_blocking(move || citation_verify::verify_references(&references))
+        .await
+        .map_err(|e| format!("引用核验任务失败：{e}"))?
+}
+
 // ---------- v0.13.52：文献在线检索 / 证据图落盘 / 外部链接 ----------
 
 #[tauri::command]
@@ -5871,6 +5881,7 @@ fn main() {
             proof_audit,
             note_draft,
             research_review,
+            citation_verify,
             lit_search,
             write_png_data_url,
             open_external_url,

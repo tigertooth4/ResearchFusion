@@ -5253,6 +5253,21 @@ export default function EditorPane({ project, zoteroDir, editorTheme, editorPale
           <div className="my-1 border-t border-[var(--border)]" />
           <button className="notion-menu-item" onClick={() => { toggleOutline(); setPageMenu(null); }}>页面大纲</button>
           <button className="notion-menu-item" onClick={() => { setPageMenu(null); setAnnOpen(true); }}>批注与讨论…</button>
+          <button
+            className="notion-menu-item"
+            onClick={() => {
+              setPageMenu(null);
+              window.dispatchEvent(new CustomEvent("rf-verify-references", {
+                detail: {
+                  root: project.root,
+                  rel: active,
+                  references: extractReferences(contentRef.current).entries.map((e) => e.text),
+                },
+              }));
+            }}
+          >
+            核验参考文献…
+          </button>
           {onOpenHistory && <button className="notion-menu-item" onClick={() => { setPageMenu(null); onOpenHistory(active); }}>历史版本…</button>}
           {!isMediaTab && <button className="notion-menu-item" onClick={() => { setPageMenu(null); void runEnvRefine(); }}>AI 环境识别</button>}
           {activeTab && isReadOnlyRel(activeTab.rel) && <button className="notion-menu-item" onClick={() => { setFusionOn((value) => !value); setPageMenu(null); }}>{fusionActive ? "关闭融合视图" : "融合视图"}</button>}

@@ -2147,3 +2147,89 @@ export async function speechCancel(): Promise<void> {
   if (!isTauri) return;
   return invoke("speech_cancel");
 }
+
+/** v0.15.0：参考文献核验（PaperSeek 思路的原生确定性移植；不调用 LLM）。 */
+export interface CitationFieldCheck {
+  field: string;
+  cited: string;
+  found: string;
+  status: "match" | "partial" | "mismatch" | "missing";
+  note?: string;
+}
+
+export interface CitationCandidate {
+  sources: string[];
+  via: string[];
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  volume: string;
+  issue: string;
+  pages: string;
+  publisher: string;
+  doi: string;
+  arxiv: string;
+  pmid: string;
+  kind: string;
+  url: string;
+  titleSimilarity: number;
+  strongMatch: boolean;
+  fields: CitationFieldCheck[];
+  matchedFields: string[];
+  differences: string[];
+  missing: string[];
+}
+
+export interface CitationParsedReference {
+  style: string;
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  doi: string;
+  arxiv: string;
+  pmid: string;
+  volume: string;
+  issue: string;
+  pages: string;
+  publisher: string;
+  isbn: string;
+  kind: string;
+  uncertain: boolean;
+}
+
+export interface CitationLookupCheck {
+  source: string;
+  via: string;
+  query: string;
+  status: "found" | "no_match" | "unavailable";
+  count: number;
+  note?: string;
+}
+
+export type CitationVerdict = "verified" | "needs_review" | "not_found";
+
+export interface ReferenceVerification {
+  row: number;
+  raw: string;
+  parsed: CitationParsedReference;
+  verdict: CitationVerdict;
+  summary: string;
+  issues: string[];
+  candidates: CitationCandidate[];
+  checks: CitationLookupCheck[];
+}
+
+export interface CitationVerifyResult {
+  total: number;
+  verified: number;
+  needsReview: number;
+  notFound: number;
+  references: ReferenceVerification[];
+}
+
+export async function citationVerify(references: string[]): Promise<CitationVerifyResult> {
+  if (!isTauri) throw new Error("浏览器演示模式不支持联网引用核验");
+  return invoke<CitationVerifyResult>("citation_verify", { references });
+}

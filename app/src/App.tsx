@@ -16,6 +16,7 @@ import SettingsDialog from "./components/SettingsDialog";
 import NewProjectDialog from "./components/NewProjectDialog";
 import ZoteroDialog from "./components/ZoteroDialog";
 import GitDialog from "./components/GitDialog";
+import CitationVerifyDialog from "./components/CitationVerifyDialog";
 import Welcome from "./components/Welcome";
 import {
   buildOcrNoteText,
@@ -58,6 +59,7 @@ import {
 import { onOcrDone, onProofreadEvent, startProofreadListener } from "./lib/proofreadBus";
 import { migrateLiteratureFusion } from "./lib/literatureFusion";
 import { isLiteratureDisplayRel } from "./lib/bundleNames";
+import { extractReferences } from "./lib/paper";
 import ProofreadDialog from "./components/ProofreadDialog";
 import ProposalCenter from "./components/ProposalCenter";
 import RunDialog from "./components/RunDialog";
@@ -140,6 +142,8 @@ export default function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [zoteroOpen, setZoteroOpen] = useState(false);
   const [litSearchOpen, setLitSearchOpen] = useState(false);
+  /** v0.15.0：引用核验对话框（当前文档参考文文献或用户粘贴，不依赖 Zotero）。 */
+  const [citationVerifySeed, setCitationVerifySeed] = useState<{ root: string; rel?: string; references: string[] } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   /** v0.14.0：null=全部快照；字符串=只列该文档（含重命名）的 git 历史。 */
   const [historyRel, setHistoryRel] = useState<string | null>(null);
@@ -272,6 +276,30 @@ export default function App() {
   activeFileRef.current = activeFile;
   const activeRootRef = useRef<string | null>(null);
   activeRootRef.current = activeRoot;
+  /** v0.15.0：EditorPane 页面菜单或 ⌘K 打开引用核验；事件可携带已提取的 references。 */
+  useEffect(() => {
+    const onVerify = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ root?: string; rel?: string; references?: string[] }>).detail;
+      const root = detail?.root || activeRootRef.current;
+      if (!root) return;
+      const rel = detail?.rel || activeFileRef.current || "";
+      const references = detail?.references;
+      if (Array.isArray(references)) {
+        setCitationVerifySeed({ root, rel: rel || undefined, references });
+        return;
+      }
+      setError(null);
+      if (!rel) {
+        setCitationVerifySeed({ root, references: [] });
+        return;
+      }
+      void projRead(root, rel)
+        .then((text) => setCitationVerifySeed({ root, rel, references: extractReferences(text).entries.map((e) => e.text) }))
+        .catch((err) => setError(`读取参考文献失败：${errText(err)}`));
+    };
+    window.addEventListener("rf-verify-references", onVerify);
+    return () => window.removeEventListener("rf-verify-references", onVerify);
+  }, [setError]);
   /** v0.11.71：活动标签上报——记入 Recent（跳过项目切换后的挂载恢复上报） */
   const handleActiveFile = useCallback(
     (rel: string | null) => {
@@ -1229,6 +1257,29 @@ export default function App() {
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
         { id: "lit-search", label: "在线检索文献（arXiv 为主，OpenAlex / PubMed 补充）", run: () => setLitSearchOpen(true) },
+        {
+          id: "citation-verify",
+          label: "核验参考文献（当前文档 · 不调用 LLM）",
+          hint: "Crossref / OpenAlex / arXiv / PubMed / DataCite",
+          run: () => {
+            if (!activeRoot) {
+              window.dispatchEvent(new CustomEvent("rf-verify-references", { detail: {} }));
+              return;
+            }
+            void projRead(activeRoot, activeFile || "")
+              .then((text) => {
+                const references = activeFile ? extractReferences(text).entries.map((e) => e.text) : [];
+                window.dispatchEvent(new CustomEvent("rf-verify-references", {
+                  detail: { root: activeRoot, rel: activeFile || undefined, references },
+                }));
+              })
+              .catch(() => {
+                window.dispatchEvent(new CustomEvent("rf-verify-references", {
+                  detail: { root: activeRoot, rel: activeFile || undefined, references: [] },
+                }));
+              });
+          },
+        },
         { id: "webdav", label: "WebDAV与同步设置…", run: () => setSettingsOpen(true) },
         { id: "history", label: "git 快照历史", run: () => { setHistoryRel(null); setHistoryOpen(true); } },
         activeRoot
@@ -1415,6 +1466,14 @@ export default function App() {
         <RunDialog root={runOpen.root} runId={runOpen.runId} onClose={() => setRunOpen(null)} />
       )}
       {litSearchOpen && <LitSearchDialog onClose={() => setLitSearchOpen(false)} />}
+      {citationVerifySeed && (
+        <CitationVerifyDialog
+          projectName={projects.find((p) => p.root === citationVerifySeed.root)?.name ?? citationVerifySeed.root.split(/[\\/]/).pop() ?? "项目"}
+          initialReferences={citationVerifySeed.references}
+          sourceLabel={citationVerifySeed.rel}
+          onClose={() => setCitationVerifySeed(null)}
+        />
+      )}
       {proposalOpen && activeRoot && (
         <ProposalCenter
           root={activeRoot}
