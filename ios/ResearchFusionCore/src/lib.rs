@@ -172,6 +172,15 @@ pub mod search {
     include!(concat!(env!("OUT_DIR"), "/shared_search.rs"));
 }
 
+// v0.15.0 / v0.9.19：桌面引文核验与问题驱动多轮文献检索直接复用同一份算法。
+pub mod litsearch {
+    include!(concat!(env!("OUT_DIR"), "/shared_litsearch.rs"));
+}
+
+pub mod citation_verify {
+    include!(concat!(env!("OUT_DIR"), "/shared_citation_verify.rs"));
+}
+
 pub mod dav {
     include!(concat!(env!("OUT_DIR"), "/shared_dav.rs"));
 }
@@ -612,6 +621,45 @@ pub extern "C" fn rf_rebuild_index_json(root: *const c_char) -> *mut c_char {
     ffi_json(|| {
         let stats = search::index_rebuild_work(string_arg(root)?)?;
         Ok(json!({ "files": stats.files, "docs": stats.docs }))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IosSmartLitSearchRequest {
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    budget: Option<String>,
+    #[serde(default)]
+    sources: Option<Vec<String>>,
+    #[serde(default)]
+    llm: Option<litsearch::LlmSearchConfig>,
+}
+
+#[no_mangle]
+pub extern "C" fn rf_citation_verify_json(references_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let references: Vec<String> = json_arg(references_json)?;
+        let result = citation_verify::verify_references(&references)?;
+        json_value(result)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn rf_lit_search_smart_json(request_json: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        let request: IosSmartLitSearchRequest = json_arg(request_json)?;
+        let budget = request.budget.as_deref().unwrap_or("balanced");
+        let result = litsearch::search_literature_smart(
+            &request.query,
+            request.limit.unwrap_or(10),
+            budget,
+            request.sources.as_deref(),
+            request.llm.as_ref(),
+        );
+        json_value(result)
     })
 }
 

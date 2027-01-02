@@ -849,6 +849,46 @@ enum CoreService {
         }.value
     }
 
+    /// v0.9.19: 桌面 v0.15.0 的参考文献多源核验；只走 Crossref / OpenAlex / arXiv / PubMed / DataCite。
+    static func citationVerify(references: [String]) async throws -> CitationVerifyResult {
+        let json = try encode(references)
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try json.withCString { pointer in
+                try decode(rf_citation_verify_json(pointer))
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
+    /// v0.9.19: 桌面 v0.16.0 的问题驱动多轮检索；llm 为 nil 时仍会做本地查询规划与理由评分。
+    static func litSearchSmart(
+        query: String,
+        budget: String = "balanced",
+        limit: Int = 10,
+        llm: LlmConfiguration? = nil
+    ) async throws -> SmartLitSearchResult {
+        let request = SmartLitSearchRequest(
+            query: query,
+            limit: limit,
+            budget: budget,
+            sources: nil,
+            llm: llm?.isConfigured == true ? llm : nil
+        )
+        let json = try encode(request)
+        return try await Task.detached(priority: .userInitiated) {
+            #if canImport(ResearchFusionCore)
+            return try json.withCString { pointer in
+                try decode(rf_lit_search_smart_json(pointer))
+            }
+            #else
+            throw CoreServiceError.unavailable
+            #endif
+        }.value
+    }
+
     #if canImport(ResearchFusionCore)
     private static func decode<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) throws -> T {
         guard let pointer else { throw CoreServiceError.emptyResponse }

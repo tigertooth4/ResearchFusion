@@ -485,6 +485,8 @@ struct HomeView: View {
     @State private var showImporter = false
     @State private var showSettings = false
     @State private var showSync = false
+    @State private var showCitationVerify = false
+    @State private var showSmartLitSearch = false
     @State private var showChats = false
     @State private var pendingMirror: WebDAVMirrorMode?
     @State private var pendingMirrorProject: ResearchProject?
@@ -572,6 +574,17 @@ struct HomeView: View {
         return nil
     }
 
+    /// 桌面版 v0.15.0 / v0.16.0 的文献研究工具。
+    @ViewBuilder
+    private var researchMenuItems: some View {
+        Button { showCitationVerify = true } label: {
+            Label("引用核验…", systemImage: "checkmark.seal")
+        }
+        Button { showSmartLitSearch = true } label: {
+            Label("文献检索…", systemImage: "text.magnifyingglass")
+        }
+    }
+
     private func createGlobalNote() {
         guard let project = currentContextProject else { return }
         let name = globalNoteName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -651,6 +664,28 @@ struct HomeView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(RFTheme.canvas)
+        }
+        .sheet(isPresented: $showCitationVerify) {
+            CitationVerifySheet(initialReferences: [])
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(RFTheme.canvas)
+        }
+        .sheet(isPresented: $showSmartLitSearch) {
+            SmartLitSearchSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(RFTheme.canvas)
+        }
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RF_DEBUG_CITATION"] == "1" {
+                showCitationVerify = true
+            }
+            if ProcessInfo.processInfo.environment["RF_DEBUG_LITSEARCH"] == "1" {
+                showSmartLitSearch = true
+            }
+            #endif
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -1029,6 +1064,8 @@ struct HomeView: View {
                     Button { showSync = true } label: {
                         Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    Divider()
+                    researchMenuItems
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 16, weight: .bold))
@@ -1564,6 +1601,8 @@ struct HomeView: View {
                 Button { showSync = true } label: {
                     Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
                 }
+                Divider()
+                researchMenuItems
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .bold))
@@ -1820,6 +1859,8 @@ struct HomeView: View {
                 Button { showSync = true } label: {
                     Label("逐个项目同步…", systemImage: "arrow.triangle.2.circlepath")
                 }
+                Divider()
+                researchMenuItems
             } label: {
                 quickToolLabel(symbol: "ellipsis", title: "更多")
             }

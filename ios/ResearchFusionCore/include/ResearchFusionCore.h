@@ -89,6 +89,11 @@ char *rf_proposal_decide_json(const char *root, const char *id, int accept);
 char *rf_proof_audit_json(const char *root, const char *rel, const char *focus,
                          const char *base_url, const char *api_key, const char *model);
 
+/// v0.9.19 / 桌面 v0.15.0：参考文献多源核验。references_json 是字符串数组，返回 CitationVerifyResult JSON。
+char *rf_citation_verify_json(const char *references_json);
+/// v0.9.19 / 桌面 v0.16.0：问题驱动多轮文献检索。request_json 含 query/limit/budget/sources/llm，返回 SmartLitSearchResult JSON。
+char *rf_lit_search_smart_json(const char *request_json);
+
 void rf_free_string(char *value);
 
 #endif

@@ -1,8 +1,17 @@
 # ResearchFusion iOS
 
-ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.18**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
+ResearchFusion 的原生 iPhone／iPad 客户端，当前版本 **v0.9.19**。界面使用 SwiftUI，项目文件本地优先保存；搜索、WebDAV、Zotero、SoMark 转换与 AI Agent 复用桌面端 Rust 实现，论文阅读复用桌面端 TypeScript／KaTeX 管线。
 
-## 当前版本：v0.9.18（2027-01-01）
+## 当前版本：v0.9.19（2027-01-02）
+
+### 引用核验与问题驱动文献检索（v0.9.19，桌面 v0.15.0 / v0.16.0）
+
+- `ResearchFusionCore` 构建与 C ABI 接入桌面共享的 `citation_verify` 和 `litsearch`：`rf_citation_verify_json`（字符串数组 → 三态核验结果）与 `rf_lit_search_smart_json`（问题、预算、来源、可选 LLM 配置 → 多轮查询与评分结果），并保留纯规则/无 LLM 路径。
+- `CoreService` 新增 `citationVerify(references:)` 与 `litSearchSmart(query:budget:limit:llm:)`。新增 SwiftUI `CitationVerifySheet`：逐行参考文献输入、三态筛选（全部/已核实/需人工核对/无法匹配）、候选记录与字段差异、查询轨迹；从 Markdown 文档进入时用 References 自动预填。新增 `SmartLitSearchSheet`：研究问题、快速/平衡/深度预算、LLM 规划与评分理由开关（未配置时明确提示本地启发式）、检索路径、带理由的相关性分数、打开链接与复制引用。
+- 入口：HomeView 的 iPad、iPhone 与悬浮更多菜单都加入「引用核验…」「文献检索…」；打开 Markdown 文档时导航栏增加「研究工具」菜单（引用核验当前文档 / 问题驱动文献检索…）。
+- 验证：`zsh ios/scripts/build-rust.sh` 生成 XCFramework；`xcodebuild` iPhone 模拟器 Debug 构建 **BUILD SUCCEEDED**；`DEBUG` 环境变量 `RF_DEBUG_CITATION` / `RF_DEBUG_LITSEARCH` 截图确认两个表格页可呈现。`cargo test --manifest-path ios/ResearchFusionCore/Cargo.toml -- --test-threads=1`：347 passed / 6 ignored；新增 citation_verify 5 tests、litsearch 9 tests 全部通过。真机 Debug **BUILD SUCCEEDED**；iPhone、iPad 已通过 `devicectl` 安装并读出 v0.9.19，启动时两台设备均处于锁定状态。
+
+## 往期版本：v0.9.18（2027-01-01）
 
 ### 同步桌面 v0.14.0 共享核心（v0.9.18）
 

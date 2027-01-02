@@ -7,6 +7,7 @@ fn main() {
     let modules = [
         "search", "dav", "davsync", "zotweb", "agent", "engine", "imaging", "templates", "terms",
         "refanchor", "proposals", "jobs", "audit", "research_dir", "ocr_quality", "runs", "skills",
+        "litsearch", "citation_verify",
     ];
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for module in modules {

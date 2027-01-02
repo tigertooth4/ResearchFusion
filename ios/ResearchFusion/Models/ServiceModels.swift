@@ -582,6 +582,130 @@ struct ReaderParagraphNoteResult: Decodable {
     }
 }
 
+// MARK: - v0.9.19: 桌面 v0.15.0 citation verification / v0.16.0 smart literature search
+
+struct CitationFieldCheck: Decodable, Sendable {
+    let field: String
+    let cited: String
+    let found: String
+    let status: String
+    let note: String?
+}
+
+struct CitationLookupCheck: Decodable, Sendable {
+    let source: String
+    let via: String
+    let query: String
+    let status: String
+    let count: Int
+    let note: String?
+}
+
+struct ParsedReference: Decodable, Sendable {
+    let style: String
+    let title: String
+    let authors: String
+    let year: String
+    let venue: String
+    let doi: String
+    let arxiv: String
+    let pmid: String
+    let volume: String
+    let issue: String
+    let pages: String
+    let publisher: String
+    let isbn: String
+    let kind: String
+    let uncertain: Bool
+}
+
+struct CitationCandidate: Decodable, Sendable {
+    let sources: [String]
+    let via: [String]
+    let title: String
+    let authors: String
+    let year: String
+    let venue: String
+    let volume: String
+    let issue: String
+    let pages: String
+    let publisher: String
+    let doi: String
+    let arxiv: String
+    let pmid: String
+    let kind: String
+    let url: String
+    let titleSimilarity: Double
+    let strongMatch: Bool
+    let fields: [CitationFieldCheck]
+    let matchedFields: [String]
+    let differences: [String]
+    let missing: [String]
+}
+
+struct ReferenceVerification: Decodable, Sendable {
+    let row: Int
+    let raw: String
+    let parsed: ParsedReference
+    let verdict: String
+    let summary: String
+    let issues: [String]
+    let candidates: [CitationCandidate]
+    let checks: [CitationLookupCheck]
+}
+
+struct CitationVerifyResult: Decodable, Sendable {
+    let total: Int
+    let verified: Int
+    let needsReview: Int
+    let notFound: Int
+    let references: [ReferenceVerification]
+}
+
+struct RankedLitHit: Decodable, Sendable {
+    let source: String
+    let id: String
+    let title: String
+    let authors: String
+    let year: String
+    let venue: String
+    let url: String
+    let doi: String
+    let abstractText: String
+    let citedBy: UInt64?
+    let score: Double
+    let reasons: [String]
+}
+
+struct LitSearchStep: Decodable, Sendable {
+    let iteration: Int
+    let action: String
+    let query: String
+    let purpose: String
+    let resultCount: Int
+    let added: Int
+    let total: Int
+}
+
+struct SmartLitSearchResult: Decodable, Sendable {
+    let hits: [RankedLitHit]
+    let steps: [LitSearchStep]
+    let errors: [String]
+    let notes: [String]
+    let sources: [String]
+    let budget: String
+    let usedLlm: Bool
+    let candidateCount: Int
+}
+
+struct SmartLitSearchRequest: Encodable {
+    let query: String
+    let limit: Int
+    let budget: String
+    let sources: [String]?
+    let llm: LlmConfiguration?
+}
+
 enum CoreServiceError: LocalizedError {
     case unavailable
     case emptyResponse

@@ -56,6 +56,9 @@ struct DocumentView: View {
     /// v0.9.2（Phase 2 / M2）：研究台（对照矩阵 / 阅读路径 / 研究看板）与原页灯箱。
     @State private var showResearchHub = false
     @State private var originalPageRequest: M2OriginalPageRequest?
+    /// v0.9.19：桌面 v0.15.0 / v0.16.0 的文献研究工具。
+    @State private var showCitationVerify = false
+    @State private var showSmartLitSearch = false
 
     private var kind: DocumentKind { DocumentKind(filename: file.name) }
     private var hasChanges: Bool { content != savedContent }
@@ -131,6 +134,18 @@ struct DocumentView: View {
         .sheet(item: $originalPageRequest) { request in
             M2OriginalPageLightbox(request: request)
         }
+        .sheet(isPresented: $showCitationVerify) {
+            CitationVerifySheet(initialReferences: CitationReferenceExtractor.references(from: content))
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(RFTheme.canvas)
+        }
+        .sheet(isPresented: $showSmartLitSearch) {
+            SmartLitSearchSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(RFTheme.canvas)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .padOriginalPageRequest)) { note in
             guard let raw = note.userInfo?["page"] as? Int ?? (note.userInfo?["page"] as? NSNumber)?.intValue else { return }
             guard let pdf = store.repository.originalPDF(project: project, file: file) else {
@@ -164,6 +179,21 @@ struct DocumentView: View {
             if let fileURL {
                 ToolbarItem(placement: .secondaryAction) {
                     ShareLink(item: fileURL) { Label("分享文件", systemImage: "square.and.arrow.up") }
+                }
+            }
+            if kind == .markdown {
+                ToolbarItem(placement: .secondaryAction) {
+                    Menu {
+                        Button { showCitationVerify = true } label: {
+                            Label("引用核验当前文档", systemImage: "checkmark.seal")
+                        }
+                        Button { showSmartLitSearch = true } label: {
+                            Label("问题驱动文献检索…", systemImage: "text.magnifyingglass")
+                        }
+                    } label: {
+                        Label("研究工具", systemImage: "sparkles")
+                    }
+                    .accessibilityLabel("研究工具")
                 }
             }
         }
