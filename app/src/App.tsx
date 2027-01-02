@@ -1256,7 +1256,7 @@ export default function App() {
             }
           : null,
         { id: "zotero", label: "从 Zotero 导入文献", run: () => setZoteroOpen(true) },
-        { id: "lit-search", label: "在线检索文献（arXiv 为主，OpenAlex / PubMed 补充）", run: () => setLitSearchOpen(true) },
+        { id: "lit-search", label: "文献检索（问题驱动多轮检索与相关性评分）", run: () => setLitSearchOpen(true) },
         {
           id: "citation-verify",
           label: "核验参考文献（当前文档 · 不调用 LLM）",

@@ -4363,6 +4363,28 @@ async fn lit_search(
     .map_err(|e| format!("文献检索任务失败：{e}"))
 }
 
+/// v0.16.0：问题驱动多轮文献检索 + BM25/覆盖度/时效/影响力融合评分（可选 LLM 查询规划与评分理由）。
+#[tauri::command]
+async fn lit_search_smart(
+    query: String,
+    limit: Option<usize>,
+    budget: Option<String>,
+    sources: Option<Vec<String>>,
+    llm: Option<litsearch::LlmSearchConfig>,
+) -> Result<litsearch::SmartLitSearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        litsearch::search_literature_smart(
+            &query,
+            limit.unwrap_or(10),
+            budget.as_deref().unwrap_or("balanced"),
+            sources.as_deref(),
+            llm.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("智能文献检索任务失败：{e}"))
+}
+
 /// 把前端 canvas 裁剪出的 PNG data URL 保存为项目内证据图（如 `<bundle>/evidence/figure-p3-xxx.png`）。
 #[tauri::command]
 fn write_png_data_url(root: String, rel: String, data_url: String) -> Result<String, String> {
@@ -5883,6 +5905,7 @@ fn main() {
             research_review,
             citation_verify,
             lit_search,
+            lit_search_smart,
             write_png_data_url,
             open_external_url,
             runs_list,

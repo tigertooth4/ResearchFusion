@@ -9,7 +9,16 @@
 
 > 命名沿革：Research-Hub → ResearchFusion → FusionNotes（v0.10.18）→ **ResearchFusion**（v0.10.68 起，用户决策改回）。
 
-## 当前版本：v0.15.0（2027-01-02）
+## 当前版本：v0.16.0（2027-01-02）
+
+### 问题驱动文献检索与相关性评分（v0.16.0）
+
+- 新增 `lit_search_smart`：按问题生成多轮查询（fast 2 轮 / balanced 3 轮 / deep 4 轮），调用 arXiv、OpenAlex、PubMed 并保留每轮 query、purpose、resultCount、added、total；跨来源去重后给出 0–10 相关性分数与可读理由（覆盖、BM25、时间、被引作背景参考、来源先验），高分为「较相关」、低分为「建议复核」，并提示被引仅作影响力参考。
+- 配置 LLM 时，由 LLM 生成查询规划并对候选按绝对 rubric 打分/写理由；未配置或调用失败时自动回退本地算法并明确说明。LLM 配置沿用现有 API Key/模型，不额外硬编码。
+- 重写 `LitSearchDialog`：问题输入、预算、LLM 开关、开始检索、三态筛选、折叠的检索路径与评分说明、每篇理由/摘要、打开链接/复制引用/问 AI 解读（附带评分与理由）；命令面板入口更新为「问题驱动」描述。Esc 在窗口任意焦点处都能关闭。
+- 验证：`tsc --noEmit`、`npm run test:math`、`npm run build`、Rust `458 passed / 19 ignored`（`--test-threads=1`，含新查询规划与本地排序单测及真网 smoke：2 轮 10 候选 5 命中）通过；Playwright mock 覆盖 ⌘K 入口、deep 预算与 LLM 参数传递、多轮步骤/评分/理由、筛选、复制、Esc 关闭，无 pageerror；`npm run tauri build` 成功，v0.16.0 已安装到 `/Applications/ResearchFusion.app` 并启动确认。
+
+## 往期版本：v0.15.0（2027-01-02）
 
 ### 参考文献核验（v0.15.0）
 

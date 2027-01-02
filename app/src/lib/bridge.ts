@@ -2053,9 +2053,66 @@ export interface LitSearchResult {
   sources: string[];
 }
 
+export type LitSearchBudget = "fast" | "balanced" | "deep";
+
+export interface LitSearchStep {
+  iteration: number;
+  action: "initial" | "broaden" | "narrow" | string;
+  query: string;
+  purpose: string;
+  resultCount: number;
+  added: number;
+  total: number;
+}
+
+/** 带本地融合评分（可选 LLM 相关性评分）的文献结果。 */
+export interface RankedLitHit extends LitHit {
+  score: number;
+  reasons: string[];
+}
+
+export interface SmartLitSearchResult {
+  hits: RankedLitHit[];
+  steps: LitSearchStep[];
+  errors: string[];
+  notes: string[];
+  sources: string[];
+  budget: string;
+  usedLlm: boolean;
+  candidateCount: number;
+}
+
+export interface LitSearchLlmConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
 export async function litSearch(query: string, limit = 10): Promise<LitSearchResult> {
   if (!isTauri) return { hits: [], errors: ["浏览器演示模式不支持在线文献检索"], sources: [] };
   return invoke<LitSearchResult>("lit_search", { query, limit });
+}
+
+/** v0.16.0：问题驱动多轮检索 + 融合评分；llm 为 null 时纯本地排序。 */
+export async function litSearchSmart(
+  query: string,
+  limit = 10,
+  budget: LitSearchBudget = "balanced",
+  llm: LitSearchLlmConfig | null = null,
+): Promise<SmartLitSearchResult> {
+  if (!isTauri) {
+    return {
+      hits: [],
+      steps: [],
+      errors: ["浏览器演示模式不支持在线文献检索"],
+      notes: [],
+      sources: [],
+      budget,
+      usedLlm: false,
+      candidateCount: 0,
+    };
+  }
+  return invoke<SmartLitSearchResult>("lit_search_smart", { query, limit, budget, llm });
 }
 
 /** 保存 canvas 裁剪出的 PNG data URL 到项目内相对路径（如 bundle/evidence/figure-p3-xxx.png）。 */
